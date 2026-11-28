@@ -350,9 +350,10 @@ describe('followUp', () => {
         { 9: [handoffOn(7, 'technical-refinement', { issues: [5, 8] })] },
         { extra: [['GET', /^\/repos\/octo\/app\/issues\/8$/, { number: 8, state: 'closed' }]] }
       );
-      await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent);
+      const summary = (await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent)).join('\n');
       const [edit] = patched(api, 7);
       assert.match(edit.body.body, /issues=5 state=open/);
+      assert.match(summary, /Dropped sub-issues from the open technical-refinement handoff on #9: #8 closed\./);
       assert.match(edit.body.body, /sub-issue #5\) and needs a human/);
     });
 
@@ -784,6 +785,15 @@ describe('resume', () => {
       const api = fakeApi(failing, parents({ 4: 9 }));
       await assert.rejects(resume(ctx(), api, silent, issueEvent(4)), /boom/);
       assert.match(parentComments[0].body, /issues=4,5 state=open/);
+    });
+
+    it('keeps the parent\'s own handoff open when its last sub-issue resumes', async () => {
+      const own = { id: 80, user: { login: 'agent[bot]', type: 'Bot' }, body: buildHandoff({ stage: 'technical-refinement', milestone: 'M1', issue: 9, workflow: 'ai-tech.yml', issues: [4] }) };
+      const parentComments = [own];
+      const api = fakeApi(issueRoutes(4, [], parentComments), parents({ 4: 9 }));
+      await resume(ctx(), api, silent, issueEvent(4));
+      assert.equal(posts(api, /dispatches$/)[0].body.inputs.issue, '4');
+      assert.match(parentComments[0].body, /issue=9 .*issues= state=open/);
     });
 
     it('rejects a sub-issue a parallel resume already took off the handoff', async () => {

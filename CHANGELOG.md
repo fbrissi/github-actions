@@ -24,6 +24,10 @@ merging a pull request that adds one tags the release and moves the major tag.
   behind. Handoffs of failed runs, loops, and dispatch problems stay open. Pair with fbrissi/ai-skills `v0.19.0`, whose refinement keeps the original issue as the parent
   and asks the questions there.
 
+- **Install retries:** the `install-command` step of AI Task, Code Review, PR Fix, and QA reruns the same command up to two
+  more times, 15 seconds apart, with a warning per retry, so a transient registry error (`EHOSTUNREACH`) no longer fails
+  the run and hands it off to a person. A command that fails three times still fails the job.
+
 ## v1.25.0
 
 - **Campaign assets in social content:** the social workflows default `skills-ref` to fbrissi/ai-skills `v0.18.0`. A profile

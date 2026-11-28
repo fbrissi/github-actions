@@ -529,14 +529,21 @@ export async function followUp(input, api, log) {
           if (!isOpenHandoff(fresh)) continue;
           const listed = parseIssueList(parseResumeMarker(fresh)?.issues);
           const rest = [];
-          for (const number of listed) if (!unblocked.has(number) && !(await isClosed(number))) rest.push(number);
+          const closed = [];
+          for (const number of listed) {
+            if (unblocked.has(number)) continue;
+            if (await isClosed(number)) closed.push(number);
+            else rest.push(number);
+          }
           let body;
           if (rest.length === 0 && !stillBlocked.has(issue.number)) {
             body = setHandoffState(fresh, 'resolved', line);
             summary.push(`Resolved the open ${ctx.task} handoff on #${issue.number}: no longer blocked.`);
           } else if (rest.length < listed.length) {
             body = setHandoffIssues(fresh, rest);
-            summary.push(`Dropped ${issueRefs(listed.filter((number) => !rest.includes(number)))} from the open ${ctx.task} handoff on #${issue.number}: no longer blocked.`);
+            const dropped = listed.filter((number) => !rest.includes(number) && !closed.includes(number));
+            const reasons = [dropped.length > 0 && `${issueRefs(dropped)} no longer blocked`, closed.length > 0 && `${issueRefs(closed)} closed`].filter(Boolean);
+            summary.push(`Dropped sub-issues from the open ${ctx.task} handoff on #${issue.number}: ${reasons.join('; ')}.`);
           } else {
             continue;
           }
@@ -820,7 +827,8 @@ export async function resume(ctx, api, log, event) {
       return reject(`#${target} was already resumed from the handoff on #${parent}.`);
     }
     const rest = listed.filter((item) => item !== Number(target));
-    closes = rest.length === 0;
+    // The parent's own handoff (the parent is blocked too) waits for the parent's questions: only drop the sub-issue.
+    closes = rest.length === 0 && Number(parseResumeMarker(originalBody)?.issue) !== parent;
     await api.request('PATCH', `/repos/${repo}/issues/comments/${handoff.id}`, {
       body: closes ? setHandoffState(originalBody, 'resumed', `Resumed by ${by}.`) : setHandoffIssues(originalBody, rest)
     });

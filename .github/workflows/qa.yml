@@ -359,7 +359,17 @@ jobs:
         if: ${{ inputs.install-command != '' && steps.dependency-cache.outputs.cache-hit != 'true' }}
         env:
           INSTALL_COMMAND: ${{ inputs.install-command }}
-        run: bash -euo pipefail -c "$INSTALL_COMMAND"
+        run: |
+          # A transient network error (a registry briefly unreachable) should not stop the run: retry the same command.
+          for attempt in 1 2 3; do
+            if bash -euo pipefail -c "$INSTALL_COMMAND"; then exit 0; fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::The install command failed (attempt $attempt of 3); retrying in ${INSTALL_RETRY_DELAY:-15} seconds."
+              sleep "${INSTALL_RETRY_DELAY:-15}"
+            fi
+          done
+          echo "::error::The install command failed 3 times."
+          exit 1
 
       - name: Save dependency cache
         if: ${{ inputs.save-dependency-cache && inputs.dependency-cache-path != '' && inputs.install-command != '' && steps.dependency-cache.outputs.cache-hit != 'true' }}

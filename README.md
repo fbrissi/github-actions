@@ -173,7 +173,7 @@ already cancels an older review of the same pull request.
 | `job-timeout-minutes` | `30` | Review job timeout. |
 | `node-version` | `""` | Node.js version for actions/setup-node; empty skips it. |
 | `node-cache` | `""` | `npm`, `yarn`, or `pnpm` cache for actions/setup-node. Only used with `save-dependency-cache`. |
-| `install-command` | `""` | Dependency install command; empty skips it. |
+| `install-command` | `""` | Dependency install command; empty skips it. A failure is retried twice, 15 seconds apart, before the job fails. |
 | `dependency-cache-path` | `""` | Paths cached around `install-command` (for example `node_modules`). |
 | `dependency-cache-prefix` | `code-review-deps-v1` | Cache key prefix; the key is `<prefix>-<os>-<arch>-<hash>`. A quality workflow can pre-warm the same key. |
 | `dependency-cache-files` | `**/{package-lock.json,yarn.lock,pnpm-lock.yaml}` | Files hashed into the cache key. |
@@ -860,7 +860,8 @@ blocked. Handoffs of other stages, of issues still blocked, and of failed runs, 
 resolved handoff is closed like a resumed one. Resolution is best effort: the comment is read again right before each
 edit, but GitHub has no conditional edit, and a failed edit is only a warning. Only issues the run loaded are checked,
 so a parent outside the milestone (or outside a scoped run) keeps its handoff until it is resumed. Handoffs posted before
-`v1.26.0` have no marker and are never resolved this way; resume or close them by hand.
+`v1.26.0` have no marker and are never resolved this way; resume or close them by hand. A sub-issue listed on a parent
+outside the run's issues (for example a parent in another milestone) is not dropped while it stays open.
 
 ### Resume
 
@@ -1544,7 +1545,7 @@ Task parameters are the [`ai-task` action inputs](actions/ai-task/README.md#inpu
 | `job-timeout-minutes` | `60` | Task job timeout. |
 | `node-version` | `""` | Node.js version for actions/setup-node; empty skips it. |
 | `node-cache` | `""` | `npm`, `yarn`, or `pnpm` cache for actions/setup-node. Only used with `save-dependency-cache`. |
-| `install-command` | `""` | Dependency install command; empty skips it. |
+| `install-command` | `""` | Dependency install command; empty skips it. A failure is retried twice, 15 seconds apart, before the job fails. |
 | `dependency-cache-path` | `""` | Paths cached around `install-command`. |
 | `dependency-cache-prefix` | `ai-task-deps-v1` | Cache key prefix; the key is `<prefix>-<os>-<arch>-<hash>`. |
 | `dependency-cache-files` | `**/{package-lock.json,yarn.lock,pnpm-lock.yaml}` | Files hashed into the cache key. |
