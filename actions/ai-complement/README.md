@@ -48,3 +48,5 @@ ai-complement-dispatch: <stage> [issue=<n> | pr=<n>] [-- <note>]
 - The milestone comes from the issue and `requested_by` is the commenter. The run's `instructions` are the person's
   request, followed by the agent's note (at most 500 characters) marked as data.
 - Each line is checked like a resume marker; an invalid line is reported, never dispatched.
+- Unlike `/ai-resume merge-decision`, a dispatched `merge-decision` posts no redecide marker: without new commits the
+  merge gate skips a head it already decided.

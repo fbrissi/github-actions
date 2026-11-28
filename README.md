@@ -2255,8 +2255,9 @@ and grant per job:
   stage dispatches are validated against the scoped stages, the configured callers, and the issue or pull request the
   command ran on. Accepted risk: the agent token has repository-wide `issues` and `pull-requests` write (the request
   may ask it to edit any issue), so an agent misled by what it read could also label or edit other issues and pull
-  requests, for example add an opt-in label such as `ai:auto-fix`. Every such change is attributed to the App and
-  visible in the timeline.
+  requests: for example add `ai:resolve` to an unrelated issue (which starts `ai-issue-resolve.yml`, with `contents`
+  write) or `ai:auto-fix` to a pull request, or edit a milestone description (its `requested-by` marker and dispatch
+  counters). Every such change is attributed to the App and visible in the timeline.
 - **Social content.** `/adjust` and `/aprove` count only for people (never bots) with write, maintain, or admin
   permission, checked through the API, on an open issue with the content label and matching markers. Publishing runs
   no LLM; publisher tokens reach only the publish step, never the agents, and the Drive token is scoped to
