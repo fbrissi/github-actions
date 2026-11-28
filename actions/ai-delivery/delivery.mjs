@@ -439,7 +439,7 @@ export function buildHandoff({
   const command = resumeCommand(workflow, dispatchInputs(stage, resumeValues(fields)), { removeLabel: stage === 'pr-fix' ? label : '', pr });
   const body = [
     ...markers,
-    `${mention}the AI delivery flow stopped at **${stage}**${where ? ` (${where})` : ''} and needs a human.`,
+    `${mention ? `${mention}the` : 'The'} AI delivery flow stopped at **${stage}**${where ? ` (${where})` : ''} and needs a human.`,
     '',
     ...lines(blocker).slice(0, 3),
     ...(links.length > 0 ? ['', `Questions and details: ${links.join(', ')}`] : []),

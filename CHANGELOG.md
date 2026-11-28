@@ -24,6 +24,10 @@ merging a pull request that adds one tags the release and moves the major tag.
   behind. Handoffs of failed runs, loops, and dispatch problems stay open. Pair with fbrissi/ai-skills `v0.19.0`, whose refinement keeps the original issue as the parent
   and asks the questions there.
 
+- **PR handoffs find the requester:** Code Review, QA, PR Fix, and Merge Decision handoffs read the requester from the
+  milestone of an issue the pull request body closes (`Closes #<n>`) when GitHub links none, as for every task pull
+  request into a release branch, then fall back to a person assigned to or opening that issue and to the pull request's
+  author, so the handoff mentions someone. A handoff without anyone to mention starts with a capital letter.
 - **Install retries:** the `install-command` step of AI Task, Code Review, PR Fix, and QA reruns the same command up to two
   more times, 15 seconds apart, with a warning per retry, so a transient registry error (`EHOSTUNREACH`) no longer fails
   the run and hands it off to a person. A command that fails three times still fails the job.

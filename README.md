@@ -802,8 +802,11 @@ stateDiagram-v2
   refinement did not fix it; a resume resets the counter.
 - **Requester.** `requested-by` (default `github.triggering_actor`) is stored in the milestone description as
   `<!-- ai-delivery requested-by=<login> -->` and passed on as `requested_by` to every dispatch. Runs started by the
-  App (whose triggering actor is the bot) use the marker instead, and bots are never mentioned. PR Fix and Merge
-  Decision read the same marker from the PR's milestone, or the milestone of the issues it closes.
+  App (whose triggering actor is the bot) use the marker instead, and bots are never mentioned. PR Fix, Merge
+  Decision, Code Review, and QA read the same marker from the PR's milestone, else the milestone of the issues it closes
+  (linked by GitHub, or named by `Closes #<n>` in its body: a PR into a release branch gets no linked closing issues),
+  else mention a person assigned to or opening one of those issues, else the PR's author when a person. A handoff with
+  nobody to mention starts with `The AI delivery flow stopped at ...`.
 - **Project status.** With `project` set, the follow-up mirrors each issue's final status label on the Project's
   status field (`project-status-field`, default `Status`), adding the issue to the Project when needed. The field and
   the `state=Option name` map come from the inputs, else from the `Project status field` and `Project status options`

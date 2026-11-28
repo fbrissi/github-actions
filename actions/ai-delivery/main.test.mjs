@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { BLOCKED_MARKER, buildHandoff, setHandoffIssues, setHandoffState } from './delivery.mjs';
 import { createClient } from './github.mjs';
-import { dispatchWorkflow, envName, findHandoff, followUp, handoff, parseResumeEvent, readContext, requestReview, resume, syncProjectStatus } from './main.mjs';
+import { closingRefs, dispatchWorkflow, envName, findHandoff, followUp, handoff, parseResumeEvent, pullRequestContext, readContext, requestReview, resume, syncProjectStatus } from './main.mjs';
 
 const REPO = 'octo/app';
 const silent = { info() {}, notice() {}, warning() {} };
@@ -590,6 +590,56 @@ describe('handoff', () => {
     assert.equal(posts(api, /comments$/).length, 0);
     assert.equal(api.calls.filter((call) => call.method === 'PATCH').length, 0);
     assert.match(summary[0], /already has an open pr-fix handoff/);
+  });
+
+  describe('requester of a pull request', () => {
+    const withMarker = (title, login) => ({ title, description: `x\n<!-- ai-delivery requested-by=${login} -->` });
+    const pull = (overrides = {}) => ({ number: 7, user: { login: 'agent[bot]', type: 'Bot' }, base: { ref: 'release/m1' }, milestone: null, body: '', ...overrides });
+    const repoFor = (pr, { issues = {}, closing = [] } = {}) => fakeApi([
+      ['GET', /^\/repos\/octo\/app\/pulls\/7$/, pr],
+      ['GET', /^\/repos\/octo\/app\/issues\/(\d+)$/, (match) => {
+        if (!issues[match[1]]) throw Object.assign(new Error('Not Found'), { status: 404 });
+        return issues[match[1]];
+      }]
+    ], { repository: { pullRequest: { closingIssuesReferences: { nodes: closing } } } });
+
+    it('reads the marker of the pull request milestone', async () => {
+      assert.equal((await pullRequestContext(repoFor(pull({ milestone: withMarker('M1', 'alice') })), REPO, 7)).requestedBy, 'alice');
+    });
+
+    it('reads the marker of the milestone of a linked closing issue', async () => {
+      const context = await pullRequestContext(repoFor(pull(), { closing: [{ number: 3, milestone: withMarker('M2', 'bob') }] }), REPO, 7);
+      assert.deepEqual([context.requestedBy, context.milestone], ['bob', 'M2']);
+    });
+
+    it('reads the milestone of an issue the body closes when GitHub links none (a pull request into a release branch)', async () => {
+      const api = repoFor(pull({ body: '## Ticket\nCloses #224' }), { issues: { 224: { number: 224, milestone: withMarker('v0.1.0-beta.2.2.30', 'fbrissi'), user: { login: 'carol', type: 'User' } } } });
+      const context = await pullRequestContext(api, REPO, 7);
+      assert.deepEqual([context.requestedBy, context.milestone], ['fbrissi', 'v0.1.0-beta.2.2.30']);
+    });
+
+    it('falls back to the issue assignee, then its author, then the pull request author when they are people', async () => {
+      const issue = (fields) => ({ issues: { 5: { number: 5, milestone: { title: 'M3', description: '' }, ...fields } } });
+      const body = { body: 'Fixes #5' };
+      assert.equal((await pullRequestContext(repoFor(pull(body), issue({ assignees: [{ login: 'agent[bot]', type: 'Bot' }, { login: 'dave', type: 'User' }], user: { login: 'erin', type: 'User' } })), REPO, 7)).requestedBy, 'dave');
+      assert.equal((await pullRequestContext(repoFor(pull(body), issue({ assignees: [], user: { login: 'erin', type: 'User' } })), REPO, 7)).requestedBy, 'erin');
+      assert.equal((await pullRequestContext(repoFor(pull({ ...body, user: { login: 'frank', type: 'User' } }), issue({ user: { login: 'agent[bot]', type: 'Bot' } })), REPO, 7)).requestedBy, 'frank');
+      assert.equal((await pullRequestContext(repoFor(pull({ body: 'Closes #99' })), REPO, 7)).requestedBy, '');
+    });
+
+    it('opens a handoff without a requester with a capitalized sentence', async () => {
+      const api = fakeApi([
+        ['GET', /^\/repos\/octo\/app\/pulls\/7$/, pull()],
+        ['GET', /^\/repos\/octo\/app\/issues\/7\/comments$/, []],
+        ['POST', /^\/repos\/octo\/app\/issues\/7\/comments$/, {}]
+      ]);
+      await handoff(ctxFor({ task: 'code-review', pr: '7' }), api, silent);
+      assert.match(posts(api, /comments$/)[0].body.body, /^The AI delivery flow stopped at \*\*code-review\*\* \(pull request #7\)/);
+    });
+
+    it('reads closing keywords from a pull request body', () => {
+      assert.deepEqual(closingRefs('Closes #224\nfixes: #3, resolved #9 and refs #10'), [3, 9, 224]);
+    });
   });
 
   it('rejects markers that are not HTML comments', async () => {

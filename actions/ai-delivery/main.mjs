@@ -232,29 +232,61 @@ async function openPullRequest(api, repo, branch) {
 const CLOSING_ISSUES = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      closingIssuesReferences(first: 10) { nodes { milestone { title description } } }
+      closingIssuesReferences(first: 10) { nodes { number milestone { title description } } }
     }
   }
 }`;
 
-// The requester of a pull request's flow: its milestone marker, then the markers of the milestones of the issues it closes.
+// `Closes #12` / `Fixes #12` / `Resolves #12` in a pull request body. A pull request into a release branch keeps these
+// as text only: GitHub links closing issues only for pull requests into the default branch.
+export function closingRefs(body = '') {
+  const numbers = [];
+  for (const match of String(body ?? '').matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#([1-9][0-9]*)\b/gi)) numbers.push(Number(match[1]));
+  return parseIssueList(numbers.join(','));
+}
+
+// The requester of a pull request's flow, first found: the requested-by marker of the pull request's milestone, of
+// the milestones of the issues it closes (linked, or named in its body), then a person assigned to or opening one of
+// those issues, then the pull request's author when a person.
 export async function pullRequestContext(api, repo, prNumber) {
   const { data: pr } = await api.request('GET', `/repos/${repo}/pulls/${prNumber}`);
   const candidates = pr.milestone ? [pr.milestone] : [];
+  const linked = [];
   if (!parseRequestedBy(pr.milestone?.description)) {
     const [owner, name] = repo.split('/');
     try {
       const data = await api.graphql(CLOSING_ISSUES, { owner, repo: name, number: Number(prNumber) });
-      candidates.push(...data.repository.pullRequest.closingIssuesReferences.nodes.map((node) => node.milestone).filter(Boolean));
+      for (const node of data.repository.pullRequest.closingIssuesReferences.nodes) {
+        if (node.milestone) candidates.push(node.milestone);
+        if (node.number) linked.push(node.number);
+      }
     } catch {
-      // Without closing issues, the milestone of the pull request is all there is.
+      // Without closing issues, the body and the pull request itself are left.
+    }
+  }
+  const issues = [];
+  if (!candidates.some((milestone) => parseRequestedBy(milestone.description))) {
+    for (const number of parseIssueList([...linked, ...closingRefs(pr.body)].join(','))) {
+      try {
+        const { data: issue } = await api.request('GET', `/repos/${repo}/issues/${number}`);
+        if (!issue || issue.pull_request) continue;
+        issues.push(issue);
+        if (issue.milestone) candidates.push(issue.milestone);
+      } catch {
+        // An issue the token cannot read is skipped.
+      }
     }
   }
   const withRequester = candidates.find((milestone) => parseRequestedBy(milestone.description));
+  const person = (users) => users.map((user) => humanLogin(user?.type === 'Bot' ? '' : user?.login ?? '')).find(Boolean) ?? '';
+  const requestedBy = parseRequestedBy(withRequester?.description)
+    || person(issues.flatMap((issue) => issue.assignees ?? []))
+    || person(issues.map((issue) => issue.user))
+    || person([pr.user]);
   return {
     pr,
     milestone: (withRequester ?? candidates[0])?.title ?? '',
-    requestedBy: parseRequestedBy(withRequester?.description)
+    requestedBy
   };
 }
 

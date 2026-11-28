@@ -181,7 +181,7 @@ describe('handoff', () => {
 
   it('never mentions bots and removes the escalation label in the pr-fix command', () => {
     const fix = buildHandoff({ stage: 'pr-fix', pr: 7, requestedBy: 'app[bot]', label: 'ai:needs-human', workflow: 'pr-fix.yml', markers: ['<!-- pr-fix escalated -->'] });
-    assert.match(fix, /^<!-- pr-fix escalated -->\nthe AI delivery flow stopped at \*\*pr-fix\*\* \(pull request #7\)/);
+    assert.match(fix, /^<!-- pr-fix escalated -->\nThe AI delivery flow stopped at \*\*pr-fix\*\* \(pull request #7\)/);
     assert.match(fix, /gh pr edit 7 --remove-label ai:needs-human && gh workflow run pr-fix\.yml -f pr_number=7/);
     assert.match(fix, /continue: pr-fix -> merge decision\./);
   });
