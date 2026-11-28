@@ -244,13 +244,19 @@ describe('followUp', () => {
   describe('stale handoffs', () => {
     const bot = { login: 'agent[bot]', type: 'Bot' };
     const handoffOn = (id, stage, fields = {}, user = bot) => ({ id, user, body: buildHandoff({ stage, milestone: 'JIRA:DEV-1', workflow: 'ai-tech.yml', ...fields }) });
-    const repoWith = (issues, commentsByIssue) => milestoneRepo({
-      issues,
-      extra: [
-        ['GET', /issues\/(\d+)\/comments$/, (match) => commentsByIssue[match[1]] ?? []],
-        ['PATCH', /issues\/comments\/\d+$/, {}]
-      ]
-    });
+    // Comments are read again before each edit: `fresh` overrides what that read returns.
+    const repoWith = (issues, commentsByIssue, { fresh = {}, extra = [] } = {}) => {
+      const all = Object.values(commentsByIssue).flat();
+      return milestoneRepo({
+        issues,
+        extra: [
+          ...extra,
+          ['GET', /issues\/(\d+)\/comments$/, (match) => commentsByIssue[match[1]] ?? []],
+          ['GET', /issues\/comments\/(\d+)$/, (match) => fresh[match[1]] ?? all.find((comment) => comment.id === Number(match[1]))],
+          ['PATCH', /issues\/comments\/\d+$/, {}]
+        ]
+      });
+    };
     const patched = (api, id) => api.calls.filter((call) => call.method === 'PATCH' && call.path.endsWith(`comments/${id}`));
 
     it('resolves the other per-issue handoffs once the stage ran again, keeping the still blocked one and other stages', async () => {
@@ -295,6 +301,35 @@ describe('followUp', () => {
       );
       await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent);
       assert.match(patched(api, 7)[0].body.body, /issue=9 .*issues= state=open/);
+    });
+
+    it('leaves milestone-wide handoffs of the stage open', async () => {
+      const api = repoWith([{ number: 5, labels: [label('status:needs-review')] }], { 5: [handoffOn(2, 'technical-refinement', { issue: '' })] });
+      await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent);
+      assert.equal(patched(api, 2).length, 0);
+    });
+
+    it('decides from the comment as it is right before the edit', async () => {
+      const stale = handoffOn(7, 'technical-refinement', { issues: [4, 5, 6] });
+      // A resume from #6 removed it meanwhile.
+      const fresh = { ...stale, body: setHandoffIssues(stale.body, [4, 5]) };
+      const api = repoWith(
+        [{ number: 4, labels: [label('status:needs-review')] }, { number: 5, labels: [label('status:technical-blocked')] }, { number: 6, labels: [label('status:technical-blocked')] }, { number: 9, labels: [] }],
+        { 9: [stale] },
+        { fresh: { 7: fresh } }
+      );
+      await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent);
+      assert.match(patched(api, 7)[0].body.body, /issues=5 state=open/);
+    });
+
+    it('keeps the chain going when a handoff cannot be edited', async () => {
+      const api = repoWith(
+        [{ number: 5, labels: [label('status:needs-review')] }],
+        { 5: [handoffOn(2, 'technical-refinement', { issue: 5 })] },
+        { extra: [['PATCH', /issues\/comments\/2$/, () => { throw Object.assign(new Error('Resource not accessible by integration'), { status: 403 }); }]] }
+      );
+      await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent);
+      assert.equal(posts(api, /dispatches$/)[0].path, '/repos/octo/app/actions/workflows/ai-readiness-review.yml/dispatches');
     });
 
     it('resolves nothing after readiness review, which does not answer questions', async () => {

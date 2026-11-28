@@ -500,20 +500,29 @@ export async function followUp(input, api, log) {
       for (const comment of comments) {
         const fields = parseResumeMarker(comment.body);
         if (!fields || fields.stage !== ctx.task || !editable(comment) || !isOpenHandoff(comment.body)) continue;
-        const listed = parseIssueList(fields.issues);
-        const rest = listed.filter((number) => !unblocked.has(number));
-        const selfBlocked = stillBlocked.has(issue.number) && (!listed.length || Number(fields.issue) === issue.number);
-        if (selfBlocked && rest.length === listed.length) continue;
-        let body;
-        if (rest.length > 0 || selfBlocked) {
-          if (rest.length === listed.length) continue;
-          body = setHandoffIssues(comment.body, rest);
-          summary.push(`Dropped ${issueRefs(listed.filter((number) => !rest.includes(number)))} from the open ${ctx.task} handoff on #${issue.number}: no longer blocked.`);
-        } else {
-          body = setHandoffState(comment.body, 'resolved', line);
-          summary.push(`Resolved the open ${ctx.task} handoff on #${issue.number}: no longer blocked.`);
+        // Only handoffs about blocked issues: this issue's own, or a parent's list. A milestone-wide one (a failed run,
+        // a loop or dispatch problem) was not about a blocked issue and stays.
+        if (Number(fields.issue) !== issue.number && !fields.issues) continue;
+        try {
+          // Resumes edit a parent's list in parallel: decide from the comment as it is now.
+          const fresh = (await api.request('GET', `/repos/${repo}/issues/comments/${comment.id}`)).data?.body ?? '';
+          if (!isOpenHandoff(fresh)) continue;
+          const listed = parseIssueList(parseResumeMarker(fresh)?.issues);
+          const rest = listed.filter((number) => !unblocked.has(number));
+          let body;
+          if (rest.length === 0 && !stillBlocked.has(issue.number)) {
+            body = setHandoffState(fresh, 'resolved', line);
+            summary.push(`Resolved the open ${ctx.task} handoff on #${issue.number}: no longer blocked.`);
+          } else if (rest.length < listed.length) {
+            body = setHandoffIssues(fresh, rest);
+            summary.push(`Dropped ${issueRefs(listed.filter((number) => !rest.includes(number)))} from the open ${ctx.task} handoff on #${issue.number}: no longer blocked.`);
+          } else {
+            continue;
+          }
+          await api.request('PATCH', `/repos/${repo}/issues/comments/${comment.id}`, { body });
+        } catch (error) {
+          log.warning(`Could not resolve the ${ctx.task} handoff ${comment.html_url ?? comment.id}: ${error.message}`);
         }
-        await api.request('PATCH', `/repos/${repo}/issues/comments/${comment.id}`, { body });
       }
     }
   }
