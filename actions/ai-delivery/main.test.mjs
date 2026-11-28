@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildHandoff, setHandoffState } from './delivery.mjs';
+import { BLOCKED_MARKER, buildHandoff, setHandoffIssues, setHandoffState } from './delivery.mjs';
 import { createClient } from './github.mjs';
-import { dispatchWorkflow, envName, findHandoff, followUp, handoff, parseResumeEvent, readContext, requestReview, resume, syncProjectStatus } from './main.mjs';
+import { closingRefs, dispatchWorkflow, envName, findHandoff, followUp, handoff, parseResumeEvent, pullRequestContext, readContext, requestReview, resume, syncProjectStatus } from './main.mjs';
 
 const REPO = 'octo/app';
 const silent = { info() {}, notice() {}, warning() {} };
@@ -26,8 +26,8 @@ function fakeApi(routes, graphql = { repository: { pullRequest: { closingIssuesR
     async paginate(path) {
       return (await api.request('GET', path)).data;
     },
-    async graphql() {
-      return graphql;
+    async graphql(query, variables) {
+      return typeof graphql === 'function' ? graphql(query, variables) : graphql;
     }
   };
   return api;
@@ -44,7 +44,12 @@ const ctxFor = (values) => readContext({
 const label = (name) => ({ name });
 const posts = (api, pattern) => api.calls.filter((call) => call.method === 'POST' && pattern.test(call.path));
 
-function milestoneRepo({ description = '', issues = [], comments = [], extra = [] } = {}) {
+// GraphQL answers for parentIssue: issue number -> parent number.
+const parents = (map, nameWithOwner = REPO) => (query, variables) => ({
+  repository: { issue: { parent: map[variables?.number] ? { number: map[variables.number], repository: { nameWithOwner } } : null } }
+});
+
+function milestoneRepo({ description = '', issues = [], comments = [], extra = [], graphql } = {}) {
   const milestone = { number: 3, title: 'JIRA:DEV-1', description };
   return fakeApi([
     ...extra,
@@ -58,7 +63,7 @@ function milestoneRepo({ description = '', issues = [], comments = [], extra = [
     ['POST', /^\/repos\/octo\/app\/issues\/\d+\/labels$/, []],
     ['DELETE', /^\/repos\/octo\/app\/issues\/\d+\/labels\/.+$/, []],
     ['POST', /^\/repos\/octo\/app\/actions\/workflows\/[^/]+\/dispatches$/, { html_url: 'https://github.com/octo/app/actions/runs/77' }]
-  ]);
+  ], graphql);
 }
 
 describe('followUp', () => {
@@ -153,6 +158,262 @@ describe('followUp', () => {
     });
     await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), again, silent);
     assert.equal(posts(again, /comments$/).length, 0);
+  });
+
+  it('blocks only the blocked issues: one handoff on their parent, one on a lone issue, and the rest chains on', async () => {
+    const parentQuestion = { user: { type: 'Bot' }, body: '<!-- ai-delivery blocker stage=technical-refinement -->\nBlocked: 2 questions', html_url: 'https://github.com/octo/app/issues/9#issuecomment-5' };
+    const api = milestoneRepo({
+      issues: [
+        { number: 4, labels: [label('status:technical-blocked')] },
+        { number: 5, labels: [label('status:technical-blocked')] },
+        { number: 6, labels: [label('status:needs-review')] },
+        { number: 7, labels: [label('status:technical-blocked')] },
+        { number: 9, labels: [] }
+      ],
+      extra: [['GET', /issues\/9\/comments$/, [{ user: { type: 'User' }, body: 'Original request.' }, parentQuestion]]],
+      graphql: parents({ 4: 9, 5: 9 })
+    });
+    const summary = (await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1', 'requested-by': 'alice' }), api, silent)).join('\n');
+    const [parent] = posts(api, /issues\/9\/comments$/);
+    assert.match(parent.body.body, /stopped at \*\*technical-refinement\*\* \(milestone `JIRA:DEV-1`, sub-issues #4, #5\)/);
+    assert.match(parent.body.body, /Sub-issues #4, #5 are labeled `status:technical-blocked`: technical-refinement needs the answers to the questions on this parent issue \(#9\)/);
+    assert.match(parent.body.body, /Questions and details: https:\/\/github\.com\/octo\/app\/issues\/9#issuecomment-5/);
+    assert.match(parent.body.body, /issue= pr= .* issues=4,5 state=open/);
+    assert.equal(posts(api, /issues\/(4|5)\/comments$/).length, 0);
+    assert.equal(posts(api, /issues\/7\/comments$/).length, 1);
+    assert.equal(posts(api, /dispatches$/)[0].path, '/repos/octo/app/actions/workflows/ai-readiness-review.yml/dispatches');
+    assert.match(summary, /Handed technical-refinement off on parent #9 for #4, #5/);
+  });
+
+  it('adds newly blocked sub-issues to the open handoff on their parent', async () => {
+    const open = { id: 70, user: { type: 'Bot' }, body: buildHandoff({ stage: 'technical-refinement', milestone: 'JIRA:DEV-1', workflow: 'ai-tech.yml', issues: [4], markers: [BLOCKED_MARKER] }) };
+    const issues = [{ number: 4, labels: [label('status:technical-blocked')] }, { number: 5, labels: [label('status:technical-blocked')] }];
+    const api = milestoneRepo({
+      issues,
+      extra: [['GET', /issues\/9\/comments$/, [open]], ['GET', /issues\/comments\/70$/, open], ['PATCH', /issues\/comments\/70$/, {}]],
+      graphql: parents({ 4: 9, 5: 9 })
+    });
+    const summary = (await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent)).join('\n');
+    assert.equal(posts(api, /comments$/).length, 0);
+    const patch = api.calls.find((call) => call.method === 'PATCH' && call.path.endsWith('comments/70'));
+    assert.match(patch.body.body, /issues=4,5 state=open/);
+    assert.match(summary, /Added #5 to the open technical-refinement handoff on #9/);
+    const again = milestoneRepo({
+      issues,
+      extra: [['GET', /issues\/9\/comments$/, [{ ...open, body: patch.body.body }]], ['GET', /issues\/comments\/70$/, { ...open, body: patch.body.body }]],
+      graphql: parents({ 4: 9, 5: 9 })
+    });
+    await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), again, silent);
+    assert.equal(again.calls.filter((call) => call.method === 'PATCH' || (call.method === 'POST' && call.path.endsWith('comments'))).length, 0);
+  });
+
+  it('never edits another App\'s handoff on the parent', async () => {
+    const other = { id: 72, user: { login: 'reviewer[bot]', type: 'Bot' }, body: buildHandoff({ stage: 'technical-refinement', milestone: 'JIRA:DEV-1', workflow: 'ai-tech.yml', issues: [4], markers: [BLOCKED_MARKER] }) };
+    const api = milestoneRepo({
+      issues: [{ number: 5, labels: [label('status:technical-blocked')] }],
+      extra: [['GET', /issues\/9\/comments$/, [other]]],
+      graphql: parents({ 5: 9 })
+    });
+    await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1', 'bot-login': 'agent[bot]' }), api, silent);
+    assert.equal(api.calls.filter((call) => call.method === 'PATCH' && call.path.endsWith('comments/72')).length, 0);
+    assert.match(posts(api, /issues\/9\/comments$/)[0].body.body, /issues=5 state=open/);
+  });
+
+  it('never adds sub-issues to a failed-run handoff on the parent', async () => {
+    const failed = { id: 73, user: { type: 'Bot' }, body: buildHandoff({ stage: 'technical-refinement', milestone: 'JIRA:DEV-1', workflow: 'ai-tech.yml' }) };
+    const api = milestoneRepo({
+      issues: [{ number: 5, labels: [label('status:technical-blocked')] }],
+      extra: [['GET', /issues\/9\/comments$/, [failed]]],
+      graphql: parents({ 5: 9 })
+    });
+    await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent);
+    assert.equal(api.calls.filter((call) => call.method === 'PATCH' && call.path.endsWith('comments/73')).length, 0);
+    assert.match(posts(api, /issues\/9\/comments$/)[0].body.body, /^<!-- ai-delivery blocked -->\n.*issues=5 state=open/s);
+  });
+
+  it('hands sub-issues off on their own when the parent is in another repository or cannot be read', async () => {
+    const issues = [{ number: 4, labels: [label('status:technical-blocked')] }];
+    for (const graphql of [parents({ 4: 9 }, 'octo/other'), () => { throw new Error('Field parent does not exist'); }]) {
+      const api = milestoneRepo({ issues, graphql });
+      await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent);
+      assert.equal(posts(api, /issues\/4\/comments$/).length, 1);
+      assert.equal(posts(api, /issues\/9\/comments$/).length, 0);
+    }
+  });
+
+  it('adds blocked sub-issues to the open handoff of a parent that is blocked too', async () => {
+    const own = { id: 71, user: { type: 'Bot' }, body: buildHandoff({ stage: 'technical-refinement', milestone: 'JIRA:DEV-1', issue: 9, workflow: 'ai-tech.yml', markers: [BLOCKED_MARKER] }) };
+    const api = milestoneRepo({
+      issues: [{ number: 4, labels: [label('status:technical-blocked')] }, { number: 9, labels: [label('status:technical-blocked')] }],
+      extra: [['GET', /issues\/9\/comments$/, [own]], ['GET', /issues\/comments\/71$/, own], ['PATCH', /issues\/comments\/71$/, {}]],
+      graphql: parents({ 4: 9 })
+    });
+    await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent);
+    assert.equal(posts(api, /comments$/).length, 0);
+    assert.match(api.calls.find((call) => call.method === 'PATCH' && call.path.endsWith('comments/71')).body.body, /issue=9 .*issues=4 state=open/);
+  });
+
+  describe('stale handoffs', () => {
+    const bot = { login: 'agent[bot]', type: 'Bot' };
+    const handoffOn = (id, stage, fields = {}, user = bot) => ({ id, user, body: buildHandoff({ stage, milestone: 'JIRA:DEV-1', workflow: 'ai-tech.yml', markers: [BLOCKED_MARKER], ...fields }) });
+    // Comments are read again before each edit: `fresh` overrides what that read returns.
+    const repoWith = (issues, commentsByIssue, { fresh = {}, extra = [] } = {}) => {
+      const all = Object.values(commentsByIssue).flat();
+      return milestoneRepo({
+        issues,
+        extra: [
+          ...extra,
+          ['GET', /issues\/(\d+)\/comments$/, (match) => commentsByIssue[match[1]] ?? []],
+          ['GET', /issues\/comments\/(\d+)$/, (match) => fresh[match[1]] ?? all.find((comment) => comment.id === Number(match[1]))],
+          ['PATCH', /issues\/comments\/\d+$/, {}]
+        ]
+      });
+    };
+    const patched = (api, id) => api.calls.filter((call) => call.method === 'PATCH' && call.path.endsWith(`comments/${id}`));
+
+    it('resolves the other per-issue handoffs once the stage ran again, keeping the still blocked one and other stages', async () => {
+      const resumed = handoffOn(1, 'technical-refinement', { issue: 4 });
+      resumed.body = setHandoffState(resumed.body, 'resumed', 'Resumed by @bob.');
+      const api = repoWith(
+        [{ number: 4, labels: [label('status:needs-review')] }, { number: 5, labels: [label('status:needs-review')] }, { number: 6, labels: [label('status:technical-blocked')] }],
+        {
+          4: [resumed],
+          5: [handoffOn(2, 'technical-refinement', { issue: 5 }), handoffOn(3, 'business-refinement', { issue: 5 }), handoffOn(4, 'technical-refinement', { issue: 5 }, { login: 'reviewer[bot]', type: 'Bot' })],
+          6: [handoffOn(5, 'technical-refinement', { issue: 6 })]
+        }
+      );
+      const summary = (await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1', 'bot-login': 'agent[bot]' }), api, silent)).join('\n');
+      const [resolved] = patched(api, 2);
+      assert.match(resolved.body.body, /state=resolved -->/);
+      assert.match(resolved.body.body, /^Resolved: technical-refinement ran again \(https:\/\/github\.com\/octo\/app\/actions\/runs\/42\) and this issue is no longer blocked\.$/m);
+      for (const id of [1, 3, 4, 5]) assert.equal(patched(api, id).length, 0, `comment ${id}`);
+      // The still blocked issue keeps its open handoff and gets no new one.
+      assert.equal(posts(api, /issues\/6\/comments$/).length, 0);
+      assert.match(summary, /Resolved the open technical-refinement handoff on #5/);
+    });
+
+    it('drops unblocked sub-issues from a parent handoff and resolves it when none is left', async () => {
+      const issues = (blocked) => [
+        { number: 4, labels: [label('status:needs-review')] },
+        { number: 5, labels: [label(blocked ? 'status:technical-blocked' : 'status:needs-review')] },
+        { number: 9, labels: [] }
+      ];
+      const shrink = repoWith(issues(true), { 9: [handoffOn(7, 'technical-refinement', { issues: [4, 5] })] });
+      await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), shrink, silent);
+      assert.match(patched(shrink, 7)[0].body.body, /issues=5 state=open/);
+      const close = repoWith(issues(false), { 9: [handoffOn(7, 'technical-refinement', { issues: [4, 5] })] });
+      await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), close, silent);
+      assert.match(patched(close, 7)[0].body.body, /issues=4,5 state=resolved/);
+    });
+
+    it('keeps the handoff of a blocked parent while dropping its unblocked sub-issues', async () => {
+      const api = repoWith(
+        [{ number: 4, labels: [label('status:needs-review')] }, { number: 9, labels: [label('status:technical-blocked')] }],
+        { 9: [handoffOn(7, 'technical-refinement', { issue: 9, issues: [4] })] }
+      );
+      await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent);
+      assert.match(patched(api, 7)[0].body.body, /issue=9 .*issues= state=open/);
+    });
+
+    it('leaves handoffs of failed runs, loops, and dispatch problems of the stage open, also in a scoped run', async () => {
+      const failed = handoffOn(2, 'technical-refinement', { issue: 5, markers: [] });
+      const api = repoWith([{ number: 5, milestone: { title: 'JIRA:DEV-1' }, labels: [label('status:needs-review')] }], { 5: [failed] });
+      await followUp(ctxFor({ task: 'technical-refinement', issue: '5' }), api, silent);
+      assert.equal(patched(api, 2).length, 0);
+    });
+
+    it('resolves the handoff of a blocked parent once its sub-issues and then the parent itself are unblocked', async () => {
+      const handoff = handoffOn(7, 'technical-refinement', {
+        issues: [4],
+        blocker: 'Sub-issue #4 is labeled `status:technical-blocked`: technical-refinement needs the answers to the questions on this parent issue (#9) before it continues. The other issues of the milestone go on.'
+      });
+      const run = async (parentState) => {
+        const api = repoWith(
+          [{ number: 4, labels: [label('status:needs-review')] }, { number: 9, labels: [label(parentState)] }],
+          { 9: [handoff] }
+        );
+        await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent);
+        const [edit] = patched(api, 7);
+        if (edit) handoff.body = edit.body.body;
+        return edit;
+      };
+      const kept = await run('status:technical-blocked');
+      assert.match(kept.body.body, /issues= state=open/);
+      assert.match(kept.body.body, /No sub-issue of this parent issue \(#9\) is labeled `status:technical-blocked` for technical-refinement any more\./);
+      assert.doesNotMatch(kept.body.body, /a resume here resumes/);
+      assert.match((await run('status:needs-review')).body.body, /state=resolved/);
+    });
+
+    it('drops a closed sub-issue from the parent handoff in a milestone-wide run', async () => {
+      const api = repoWith(
+        [{ number: 5, labels: [label('status:technical-blocked')] }, { number: 9, labels: [] }],
+        { 9: [handoffOn(7, 'technical-refinement', { issues: [5, 8] })] },
+        { extra: [['GET', /^\/repos\/octo\/app\/issues\/8$/, { number: 8, state: 'closed' }]] }
+      );
+      const summary = (await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent)).join('\n');
+      const [edit] = patched(api, 7);
+      assert.match(edit.body.body, /issues=5 state=open/);
+      assert.match(summary, /Dropped sub-issues from the open technical-refinement handoff on #9: #8 closed\./);
+      assert.match(edit.body.body, /sub-issue #5\) and needs a human/);
+    });
+
+    it('decides from the comment as it is right before the edit', async () => {
+      const stale = handoffOn(7, 'technical-refinement', { issues: [4, 5, 6] });
+      // A resume from #6 removed it meanwhile.
+      const fresh = { ...stale, body: setHandoffIssues(stale.body, [4, 5]) };
+      const api = repoWith(
+        [{ number: 4, labels: [label('status:needs-review')] }, { number: 5, labels: [label('status:technical-blocked')] }, { number: 6, labels: [label('status:technical-blocked')] }, { number: 9, labels: [] }],
+        { 9: [stale] },
+        { fresh: { 7: fresh } }
+      );
+      await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent);
+      assert.match(patched(api, 7)[0].body.body, /issues=5 state=open/);
+    });
+
+    it('keeps the chain going when a handoff cannot be edited', async () => {
+      const api = repoWith(
+        [{ number: 5, labels: [label('status:needs-review')] }],
+        { 5: [handoffOn(2, 'technical-refinement', { issue: 5 })] },
+        { extra: [['PATCH', /issues\/comments\/2$/, () => { throw Object.assign(new Error('Resource not accessible by integration'), { status: 403 }); }]] }
+      );
+      await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent);
+      assert.equal(posts(api, /dispatches$/)[0].path, '/repos/octo/app/actions/workflows/ai-readiness-review.yml/dispatches');
+    });
+
+    it('resolves nothing after readiness review, which does not answer questions', async () => {
+      const api = repoWith([{ number: 5, labels: [label('status:ready')] }], { 5: [handoffOn(2, 'technical-refinement', { issue: 5 })] });
+      await followUp(ctxFor({ task: 'readiness-review', milestone: 'JIRA:DEV-1' }), api, silent);
+      assert.equal(patched(api, 2).length, 0);
+    });
+  });
+
+  it('holds orchestration while every ready issue waits for a blocked one', async () => {
+    const api = milestoneRepo({
+      issues: [
+        { number: 4, labels: [label('status:business-blocked')] },
+        { number: 5, labels: [label('status:ready')], body: '## Technical plan\n- Depends on #4: the new contract.' }
+      ]
+    });
+    const summary = (await followUp(ctxFor({ task: 'readiness-review', milestone: 'JIRA:DEV-1' }), api, silent)).join('\n');
+    assert.equal(posts(api, /dispatches$/).length, 0);
+    assert.match(summary, /Held #5: it depends on blocked #4\./);
+  });
+
+  it('keeps the loop guard when blocked and unblocked issues mix', async () => {
+    const api = milestoneRepo({
+      description: '<!-- ai-delivery-dispatches readiness-review=3 -->',
+      issues: [{ number: 4, labels: [label('status:technical-blocked')] }, { number: 5, labels: [label('status:needs-review')] }]
+    });
+    await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1', 'requested-by': 'alice' }), api, silent);
+    assert.equal(posts(api, /dispatches$/).length, 0);
+    assert.match(posts(api, /issues\/4\/comments$/)[0].body.body, /Issue #4 is labeled `status:technical-blocked`/);
+    assert.match(posts(api, /issues\/5\/comments$/)[0].body.body, /dispatched readiness-review automatically 3 times for this milestone \(limit 3\)/);
+  });
+
+  it('links the Jira ticket of a technical question for a Jira source', async () => {
+    const api = milestoneRepo({ issues: [{ number: 4, labels: [label('status:technical-blocked')] }] });
+    await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1', 'milestone-template': 'JIRA:{key}', 'jira-base-url': 'https://acme.atlassian.net/' }), api, silent);
+    assert.match(posts(api, /issues\/4\/comments$/)[0].body.body, /https:\/\/acme\.atlassian\.net\/browse\/DEV-1/);
   });
 
   it('on failure hands off the run and moves the stuck issue back to ready', async () => {
@@ -331,6 +592,85 @@ describe('handoff', () => {
     assert.match(summary[0], /already has an open pr-fix handoff/);
   });
 
+  describe('requester of a pull request', () => {
+    const withMarker = (title, login) => ({ title, description: `x\n<!-- ai-delivery requested-by=${login} -->` });
+    const pull = (overrides = {}) => ({ number: 7, user: { login: 'agent[bot]', type: 'Bot' }, base: { ref: 'release/m1' }, milestone: null, body: '', ...overrides });
+    const repoFor = (pr, { issues = {}, closing = [] } = {}) => fakeApi([
+      ['GET', /^\/repos\/octo\/app\/pulls\/7$/, pr],
+      ['GET', /^\/repos\/octo\/app\/issues\/(\d+)$/, (match) => {
+        if (!issues[match[1]]) throw Object.assign(new Error('Not Found'), { status: 404 });
+        return issues[match[1]];
+      }]
+    ], { repository: { pullRequest: { closingIssuesReferences: { nodes: closing } } } });
+
+    it('reads the marker of the pull request milestone', async () => {
+      assert.equal((await pullRequestContext(repoFor(pull({ milestone: withMarker('M1', 'alice') })), REPO, 7)).requestedBy, 'alice');
+    });
+
+    it('reads the marker of the milestone of a linked closing issue', async () => {
+      const context = await pullRequestContext(repoFor(pull(), { closing: [{ number: 3, milestone: withMarker('M2', 'bob') }] }), REPO, 7);
+      assert.deepEqual([context.requestedBy, context.milestone], ['bob', 'M2']);
+    });
+
+    it('reads the milestone of an issue the body closes when GitHub links none (a pull request into a release branch)', async () => {
+      const api = repoFor(pull({ body: '## Ticket\nCloses #224' }), { issues: { 224: { number: 224, milestone: withMarker('v0.1.0-beta.2.2.30', 'fbrissi'), user: { login: 'carol', type: 'User' } } } });
+      const context = await pullRequestContext(api, REPO, 7);
+      assert.deepEqual([context.requestedBy, context.milestone], ['fbrissi', 'v0.1.0-beta.2.2.30']);
+    });
+
+    it('falls back to the issue assignee, then its author, then the pull request author when they are people', async () => {
+      const issue = (fields) => ({ issues: { 5: { number: 5, milestone: { title: 'M3', description: '' }, ...fields } } });
+      const body = { body: 'Fixes #5' };
+      assert.equal((await pullRequestContext(repoFor(pull(body), issue({ assignees: [{ login: 'agent[bot]', type: 'Bot' }, { login: 'dave', type: 'User' }], user: { login: 'erin', type: 'User' } })), REPO, 7)).requestedBy, 'dave');
+      assert.equal((await pullRequestContext(repoFor(pull(body), issue({ assignees: [], user: { login: 'erin', type: 'User' } })), REPO, 7)).requestedBy, 'erin');
+      assert.equal((await pullRequestContext(repoFor(pull({ ...body, user: { login: 'frank', type: 'User' } }), issue({ user: { login: 'agent[bot]', type: 'Bot' } })), REPO, 7)).requestedBy, 'frank');
+      assert.equal((await pullRequestContext(repoFor(pull({ body: 'Closes #99' })), REPO, 7)).requestedBy, '');
+    });
+
+    it('opens a handoff without a requester with a capitalized sentence', async () => {
+      const api = fakeApi([
+        ['GET', /^\/repos\/octo\/app\/pulls\/7$/, pull()],
+        ['GET', /^\/repos\/octo\/app\/issues\/7\/comments$/, []],
+        ['POST', /^\/repos\/octo\/app\/issues\/7\/comments$/, {}]
+      ]);
+      await handoff(ctxFor({ task: 'code-review', pr: '7' }), api, silent);
+      assert.match(posts(api, /comments$/)[0].body.body, /^The AI delivery flow stopped at \*\*code-review\*\* \(pull request #7\)/);
+    });
+
+    it('reads closing keywords from a pull request body', () => {
+      assert.deepEqual(closingRefs('Closes #224\n- fixes: #3\nResolved #9 and refs #10\nThis does not fix #12 yet.'), [3, 9, 224]);
+      assert.equal(closingRefs(Array.from({ length: 12 }, (item, index) => `Closes #${index + 1}`).join('\n')).length, 10);
+    });
+
+    it('keeps the lookup going and warns when an issue read fails for another reason', async () => {
+      const warnings = [];
+      const api = fakeApi([
+        ['GET', /^\/repos\/octo\/app\/pulls\/7$/, pull({ body: 'Closes #5\nCloses #6', user: { login: 'frank', type: 'User' } })],
+        ['GET', /^\/repos\/octo\/app\/issues\/5$/, () => { throw Object.assign(new Error('Server Error'), { status: 502 }); }],
+        ['GET', /^\/repos\/octo\/app\/issues\/6$/, { number: 6, milestone: withMarker('M6', 'gina') }]
+      ], () => { throw new Error('GraphQL down'); });
+      const context = await pullRequestContext(api, REPO, 7, { warning: (message) => warnings.push(message) });
+      assert.deepEqual([context.requestedBy, context.source], ['gina', 'marker']);
+      assert.match(warnings.join('\n'), /Could not read issue #5 of PR #7: Server Error/);
+    });
+
+    it('never asks the author of a pull request to approve it when only a fallback found them', async () => {
+      const routes = (pr) => fakeApi([
+        ['GET', /^\/repos\/octo\/app\/pulls\/7$/, pr],
+        ['GET', /^\/repos\/octo\/app\/issues\/5$/, { number: 5, milestone: null, user: { login: 'frank', type: 'User' } }],
+        ['GET', /^\/repos\/octo\/app\/issues\/7\/comments$/, []],
+        ['POST', /^\/repos\/octo\/app\/issues\/7\/comments$/, {}],
+        ['POST', /requested_reviewers$/, {}]
+      ]);
+      const own = routes(pull({ body: 'Closes #5', user: { login: 'frank', type: 'User' } }));
+      assert.match((await requestReview(ctxFor({ pr: '7' }), own, silent))[0], /No requester found/);
+      assert.equal(posts(own, /comments$/).length, 0);
+      const other = routes(pull({ body: 'Closes #5' }));
+      await requestReview(ctxFor({ pr: '7' }), other, silent);
+      assert.deepEqual(posts(other, /requested_reviewers$/)[0].body, { reviewers: ['frank'] });
+    });
+  });
+
   it('rejects markers that are not HTML comments', async () => {
     await assert.rejects(handoff(ctxFor({ task: 'pr-fix', pr: '7', marker: 'hello' }), fakeApi([]), silent), /must be HTML comments/);
   });
@@ -449,6 +789,122 @@ describe('resume', () => {
     assert.doesNotMatch(edited, /\[ \] Resume/);
   });
 
+  describe('parent handoffs', () => {
+    const parentBody = (issues) => buildHandoff({ stage: 'technical-refinement', milestone: 'M1', requestedBy: 'alice', workflow: 'ai-tech.yml', issues });
+    const parentHandoff = (issues) => ({ id: 80, user: { login: 'agent[bot]', type: 'Bot' }, body: parentBody(issues) });
+    const issueEvent = (number, body = '/ai-resume') => eventFor(body, { issue: { number, milestone: { title: 'M1' } } });
+    // The parent handoff comment is stateful: a resume reads it again before each edit.
+    const issueRoutes = (number, ownComments, parentComments) => [
+      ['GET', /issues\/comments\/80$/, () => parentComments.find((comment) => comment.id === 80) ?? ownComments.find((comment) => comment.id === 80)],
+      ['PATCH', /issues\/comments\/80$/, (match, body) => {
+        const comment = parentComments.find((item) => item.id === 80) ?? ownComments.find((item) => item.id === 80);
+        comment.body = body.body;
+        return comment;
+      }],
+      ['POST', /issues\/comments\/99\/reactions$/, {}],
+      ['GET', /collaborators\/bob\/permission$/, { permission: 'write', role_name: 'write' }],
+      ['GET', new RegExp(`issues/${number}/comments$`), ownComments],
+      ['GET', /issues\/9\/comments$/, parentComments],
+      ['POST', /issues\/\d+\/comments$/, {}],
+      ['GET', /milestones\?state=all$/, [{ number: 1, title: 'M1', description: '' }]],
+      ['POST', /dispatches$/, { html_url: 'https://github.com/octo/app/actions/runs/6' }]
+    ];
+
+    it('resumes every blocked sub-issue from the parent with one milestone-wide run', async () => {
+      const api = fakeApi(issueRoutes(9, [parentHandoff([4, 5])], []));
+      await resume(ctx(), api, silent, issueEvent(9, '/ai-resume\nUse BRL.'));
+      const dispatch = posts(api, /dispatches$/)[0];
+      assert.equal(dispatch.path, '/repos/octo/app/actions/workflows/ai-tech.yml/dispatches');
+      assert.deepEqual(dispatch.body.inputs, {
+        milestone: 'M1',
+        requested_by: 'alice',
+        instructions: 'Use BRL.\nResume the blocked sub-issues #4, #5 of #9: their questions are answered on #9.'
+      });
+      const edits = api.calls.filter((call) => call.method === 'PATCH' && call.path.endsWith('comments/80'));
+      assert.match(edits.at(-1).body.body, /^Resumed by @bob -> https:\/\/github\.com\/octo\/app\/actions\/runs\/6$/m);
+      assert.match(edits.at(-1).body.body, /state=resumed/);
+    });
+
+    it('resumes one sub-issue from its parent handoff and keeps the handoff open for the others', async () => {
+      const api = fakeApi(issueRoutes(4, [], [parentHandoff([4, 5])]), parents({ 4: 9 }));
+      await resume(ctx(), api, silent, issueEvent(4));
+      assert.deepEqual(posts(api, /dispatches$/)[0].body.inputs, { milestone: 'M1', issue: '4', requested_by: 'alice' });
+      const edits = api.calls.filter((call) => call.method === 'PATCH' && call.path.endsWith('comments/80'));
+      assert.equal(edits.length, 1);
+      assert.match(edits[0].body.body, /issues=5 state=open/);
+      assert.match(posts(api, /issues\/4\/comments$/)[0].body.body, /^@bob resumed \*\*technical-refinement\*\*/);
+    });
+
+    it('closes the parent handoff when its last sub-issue resumes', async () => {
+      const api = fakeApi(issueRoutes(5, [], [parentHandoff([5])]), parents({ 5: 9 }));
+      await resume(ctx(), api, silent, issueEvent(5));
+      const edits = api.calls.filter((call) => call.method === 'PATCH' && call.path.endsWith('comments/80'));
+      assert.match(edits.at(-1).body.body, /^Resumed by @bob on #5 -> https:\/\/github\.com\/octo\/app\/actions\/runs\/6$/m);
+      assert.match(edits.at(-1).body.body, /issues=5 state=resumed/);
+    });
+
+    it('puts the sub-issue back on the parent handoff when the dispatch fails, keeping what a sibling resumed', async () => {
+      const parentComments = [parentHandoff([4, 5, 6])];
+      const failing = [['POST', /dispatches$/, () => {
+        // A sibling resumed meanwhile.
+        parentComments[0].body = setHandoffIssues(parentComments[0].body, [4]);
+        throw Object.assign(new Error('boom'), { status: 500 });
+      }], ...issueRoutes(5, [], parentComments)];
+      const api = fakeApi(failing, parents({ 5: 9 }));
+      await assert.rejects(resume(ctx(), api, silent, issueEvent(5)), /boom/);
+      assert.match(parentComments[0].body, /issues=4,5 state=open/);
+    });
+
+    it('reopens the parent handoff for the sub-issue when it was closed meanwhile and the dispatch fails', async () => {
+      const parentComments = [parentHandoff([4, 5])];
+      const failing = [['POST', /dispatches$/, () => {
+        parentComments[0].body = setHandoffState(parentComments[0].body, 'resumed', 'Resumed by @carol.');
+        throw Object.assign(new Error('boom'), { status: 500 });
+      }], ...issueRoutes(4, [], parentComments)];
+      const api = fakeApi(failing, parents({ 4: 9 }));
+      await assert.rejects(resume(ctx(), api, silent, issueEvent(4)), /boom/);
+      assert.match(parentComments[0].body, /issues=4,5 state=open/);
+    });
+
+    it('keeps the parent\'s own handoff open when its last sub-issue resumes', async () => {
+      const own = { id: 80, user: { login: 'agent[bot]', type: 'Bot' }, body: buildHandoff({ stage: 'technical-refinement', milestone: 'M1', issue: 9, workflow: 'ai-tech.yml', issues: [4] }) };
+      const parentComments = [own];
+      const api = fakeApi(issueRoutes(4, [], parentComments), parents({ 4: 9 }));
+      await resume(ctx(), api, silent, issueEvent(4));
+      assert.equal(posts(api, /dispatches$/)[0].body.inputs.issue, '4');
+      assert.match(parentComments[0].body, /issue=9 .*issues= state=open/);
+    });
+
+    it('rejects a sub-issue a parallel resume already took off the handoff', async () => {
+      const listed = parentHandoff([4, 5]);
+      const stale = { ...listed, body: listed.body };
+      const parentComments = [stale];
+      // The listing still shows #4, but the comment read before the edit no longer does.
+      const routes = issueRoutes(4, [], parentComments);
+      routes[0] = ['GET', /issues\/comments\/80$/, { ...listed, body: setHandoffIssues(listed.body, [5]) }];
+      const api = fakeApi(routes, parents({ 4: 9 }));
+      const summary = await resume(ctx(), api, silent, issueEvent(4));
+      assert.match(summary[0], /#4 was already resumed from the handoff on #9/);
+      assert.equal(posts(api, /dispatches$/).length, 0);
+    });
+
+    it('resumes a parent that was blocked itself for the whole milestone', async () => {
+      const own = { id: 80, user: { login: 'agent[bot]', type: 'Bot' }, body: buildHandoff({ stage: 'technical-refinement', milestone: 'M1', issue: 9, workflow: 'ai-tech.yml', issues: [4] }) };
+      const api = fakeApi(issueRoutes(9, [own], []));
+      await resume(ctx(), api, silent, issueEvent(9));
+      const { inputs } = posts(api, /dispatches$/)[0].body;
+      assert.equal(inputs.issue, undefined);
+      assert.match(inputs.instructions, /#4 of #9/);
+    });
+
+    it('does not resume a sub-issue the parent handoff does not list', async () => {
+      const api = fakeApi(issueRoutes(6, [], [parentHandoff([4, 5])]), parents({ 6: 9 }));
+      const summary = await resume(ctx(), api, silent, issueEvent(6));
+      assert.match(summary[0], /no open handoff/);
+      assert.equal(posts(api, /dispatches$/).length, 0);
+    });
+  });
+
   it('rejects an unknown stage with the list of stages', async () => {
     const api = fakeApi(routes());
     const summary = await resume(ctx(), api, silent, eventFor('/ai-resume deploy-prod'));
@@ -532,6 +988,47 @@ describe('createClient', () => {
     const client = createClient({ token: 't', apiUrl: 'https://api.test', fetchImpl });
     assert.deepEqual(await client.paginate('/items'), [1, 2, 3]);
     await assert.rejects(client.request('GET', '/other'), (error) => error.status === 403 && /Nope/.test(error.message));
+  });
+
+  it('retries reads on a transient server or network error, never writes or client errors', async () => {
+    const waits = [];
+    const sleep = async (ms) => { waits.push(ms); };
+    const flaky = (failures) => {
+      const calls = [];
+      const fetchImpl = async (url, init) => {
+        calls.push(`${init.method} ${url}`);
+        const failure = failures.shift();
+        if (failure === 'network') throw new TypeError('fetch failed');
+        if (failure) return new Response(JSON.stringify({ message: 'Server Error' }), { status: failure });
+        return new Response(JSON.stringify({ data: { ok: true } }), { status: 200 });
+      };
+      return { calls, client: createClient({ token: 't', apiUrl: 'https://api.test', fetchImpl, sleep }) };
+    };
+
+    const read = flaky([502, 'network']);
+    assert.equal((await read.client.request('GET', '/repos/octo/app')).status, 200);
+    assert.equal(read.calls.length, 3);
+    assert.deepEqual(waits, [2000, 5000]);
+
+    const exhausted = flaky([502, 503, 504]);
+    await assert.rejects(exhausted.client.request('GET', '/repos/octo/app'), (error) => error.status === 504);
+    assert.equal(exhausted.calls.length, 3);
+
+    const missing = flaky([404]);
+    await assert.rejects(missing.client.request('GET', '/repos/octo/app'), (error) => error.status === 404);
+    assert.equal(missing.calls.length, 1);
+
+    const write = flaky([502]);
+    await assert.rejects(write.client.request('POST', '/repos/octo/app/issues/1/comments', { body: 'x' }), (error) => error.status === 502);
+    assert.equal(write.calls.length, 1);
+
+    const query = flaky([502]);
+    assert.deepEqual(await query.client.graphql('query { viewer { login } }', {}), { ok: true });
+    assert.equal(query.calls.length, 2);
+
+    const mutation = flaky([502]);
+    await assert.rejects(mutation.client.graphql('mutation { addComment { id } }', {}), (error) => error.status === 502);
+    assert.equal(mutation.calls.length, 1);
   });
 });
 

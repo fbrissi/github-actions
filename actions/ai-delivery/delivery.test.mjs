@@ -5,6 +5,7 @@ import {
   parseProject,
   parseProjectStatusOptions,
   DEFAULT_STAGE_WORKFLOWS,
+  blockerText,
   buildHandoff,
   decideFailure,
   decideSuccess,
@@ -15,20 +16,25 @@ import {
   jiraKeyOf,
   keyFromMilestone,
   milestoneFromKey,
+  parseDependencies,
   parseDispatchCounts,
+  parseIssueList,
   parseRequestedBy,
   parseResumeMarker,
   parseStageWorkflows,
   parseStatusLabels,
   parseResumeCommand,
   resumeCommand,
+  setHandoffIssues,
   setHandoffState,
   upsertDispatchCounts,
-  upsertRequestedBy
+  upsertRequestedBy,
+  waitingOnBlocked
 } from './delivery.mjs';
 
 const { labels } = parseStatusLabels('');
 const issue = (number, ...states) => ({ number, states: new Set(states) });
+const dependent = (number, dependsOn, ...states) => ({ ...issue(number, ...states), dependsOn });
 
 describe('settings', () => {
   it('merges stage workflow overrides into the defaults', () => {
@@ -133,8 +139,38 @@ describe('handoff', () => {
       jira: '',
       label: '',
       workflow: 'ai-technical-refinement.yml',
+      issues: '',
       state: 'open'
     });
+  });
+
+  it('lists the blocked sub-issues of a parent handoff and resumes them from the parent', () => {
+    const parent = buildHandoff({ stage: 'technical-refinement', milestone: 'M1', workflow: 'ai-technical-refinement.yml', issues: [12, 5, 12], blocker: 'Sub-issues #5, #12 are blocked.' });
+    assert.match(parent, /stopped at \*\*technical-refinement\*\* \(milestone `M1`, sub-issues #5, #12\)/);
+    assert.match(parent, /a resume here resumes #5, #12, and one on a sub-issue resumes only that one\./);
+    assert.equal(parseResumeMarker(parent).issues, '5,12');
+    assert.equal(parseResumeMarker(parent).issue, '');
+    assert.match(parent, /gh workflow run ai-technical-refinement\.yml -f milestone=M1\n/);
+    const fewer = setHandoffIssues(parent, [12]);
+    assert.equal(parseResumeMarker(fewer).issues, '12');
+    assert.equal(parseResumeMarker(fewer).state, 'open');
+    assert.deepEqual(parseIssueList('#3, 1,x,3'), [1, 3]);
+  });
+
+  it('rewrites the lines that name the sub-issues and nothing else', () => {
+    const labels = { 'technical-blocked': 'status:technical-blocked' };
+    const parent = buildHandoff({
+      stage: 'technical-refinement', milestone: 'Batch (sub-issue #2)', workflow: 'a.yml', issues: [4],
+      blocker: blockerText('blocked:technical-blocked', { stage: 'technical-refinement', issue: 9, issues: [4], labels })
+    });
+    const round = setHandoffIssues(setHandoffIssues(setHandoffIssues(parent, []), [7]), [7, 8]);
+    assert.match(round, /\(milestone `Batch \(sub-issue #2\)`, sub-issues #7, #8\) and needs a human\./);
+    assert.match(round, /^Sub-issues #7, #8 are labeled `status:technical-blocked`: technical-refinement needs the answers to the questions on this parent issue \(#9\) before they continue\./m);
+    assert.match(round, /a resume here resumes #7, #8,/);
+    assert.equal(parseResumeMarker(round).milestone, 'Batch (sub-issue #2)');
+    const emptied = setHandoffIssues(parent, []);
+    assert.match(emptied, /\(milestone `Batch \(sub-issue #2\)`\) and needs a human\./);
+    assert.match(emptied, /^Answer where the questions are, then resume\.$/m);
   });
 
   it('cannot be closed early by a milestone title', () => {
@@ -145,7 +181,7 @@ describe('handoff', () => {
 
   it('never mentions bots and removes the escalation label in the pr-fix command', () => {
     const fix = buildHandoff({ stage: 'pr-fix', pr: 7, requestedBy: 'app[bot]', label: 'ai:needs-human', workflow: 'pr-fix.yml', markers: ['<!-- pr-fix escalated -->'] });
-    assert.match(fix, /^<!-- pr-fix escalated -->\nthe AI delivery flow stopped at \*\*pr-fix\*\* \(pull request #7\)/);
+    assert.match(fix, /^<!-- pr-fix escalated -->\nThe AI delivery flow stopped at \*\*pr-fix\*\* \(pull request #7\)/);
     assert.match(fix, /gh pr edit 7 --remove-label ai:needs-human && gh workflow run pr-fix\.yml -f pr_number=7/);
     assert.match(fix, /continue: pr-fix -> merge decision\./);
   });
@@ -189,32 +225,58 @@ describe('parseResumeCommand', () => {
 });
 
 describe('decideSuccess', () => {
-  it('business refinement hands off blocked issues, else dispatches technical refinement', () => {
-    const blocked = decideSuccess({ task: 'business-refinement', issues: [issue(1, 'business-blocked'), issue(2, 'needs-technical-refinement')] });
-    assert.deepEqual(blocked.handoffs, [{ issue: 1, stage: 'business-refinement', reason: 'blocked:business-blocked' }]);
+  it('business refinement hands off blocked issues and still dispatches technical refinement for the others', () => {
+    const mixed = decideSuccess({ task: 'business-refinement', issues: [issue(1, 'business-blocked'), issue(2, 'needs-technical-refinement')] });
+    assert.deepEqual(mixed.handoffs, [{ issue: 1, stage: 'business-refinement', reason: 'blocked:business-blocked' }]);
+    assert.deepEqual(mixed.dispatch, { stage: 'technical-refinement', issues: [2] });
+    const blocked = decideSuccess({ task: 'business-refinement', issues: [issue(1, 'business-blocked'), issue(2, 'ready')] });
+    assert.equal(blocked.handoffs.length, 1);
     assert.equal(blocked.dispatch, null);
-    const next = decideSuccess({ task: 'business-refinement', issues: [issue(2, 'needs-technical-refinement')] });
-    assert.deepEqual(next.dispatch, { stage: 'technical-refinement', issues: [2] });
   });
 
-  it('technical refinement goes back to business, then forward to readiness', () => {
-    assert.equal(decideSuccess({ task: 'technical-refinement', issues: [issue(1, 'technical-blocked'), issue(2, 'needs-review')] }).dispatch, null);
+  it('business refinement goes on to readiness when nothing waits for technical refinement', () => {
+    assert.deepEqual(decideSuccess({ task: 'business-refinement', issues: [issue(1, 'business-blocked'), issue(2, 'needs-review')] }).dispatch,
+      { stage: 'readiness-review', issues: [2] });
+  });
+
+  it('technical refinement goes back to business, then forward to readiness, past blocked issues', () => {
+    const mixed = decideSuccess({ task: 'technical-refinement', issues: [issue(1, 'technical-blocked'), issue(2, 'needs-review'), issue(3, 'needs-review')] });
+    assert.deepEqual(mixed.handoffs, [{ issue: 1, stage: 'technical-refinement', reason: 'blocked:technical-blocked' }]);
+    assert.deepEqual(mixed.dispatch, { stage: 'readiness-review', issues: [2, 3] });
     assert.equal(decideSuccess({ task: 'technical-refinement', issues: [issue(1, 'needs-business-refinement'), issue(2, 'needs-review')] }).dispatch.stage, 'business-refinement');
     assert.equal(decideSuccess({ task: 'technical-refinement', issues: [issue(2, 'needs-review')] }).dispatch.stage, 'readiness-review');
     assert.equal(decideSuccess({ task: 'technical-refinement', issues: [issue(2, 'ready')] }).dispatch, null);
+    assert.equal(decideSuccess({ task: 'technical-refinement', issues: [issue(1, 'technical-blocked')] }).dispatch, null);
   });
 
   it('readiness review hands off, sends back, or starts orchestration', () => {
     const blocked = decideSuccess({ task: 'readiness-review', issues: [issue(1, 'technical-blocked'), issue(2, 'business-blocked')] });
     assert.deepEqual(blocked.handoffs.map((item) => item.stage), ['business-refinement', 'technical-refinement']);
+    assert.equal(blocked.dispatch, null);
     assert.equal(decideSuccess({ task: 'readiness-review', issues: [issue(1, 'needs-business-refinement'), issue(2, 'needs-technical-refinement')] }).dispatch.stage, 'business-refinement');
     assert.equal(decideSuccess({ task: 'readiness-review', issues: [issue(1, 'needs-technical-refinement'), issue(2, 'ready')] }).dispatch.stage, 'technical-refinement');
     assert.deepEqual(decideSuccess({ task: 'readiness-review', issues: [issue(1, 'ready'), issue(2, 'in-progress')] }).dispatch, { stage: 'orchestrate', issues: [1] });
     assert.equal(decideSuccess({ task: 'readiness-review', issues: [issue(1, 'done')] }).dispatch, null);
   });
 
+  it('readiness review orchestrates the ready issues next to a blocked one', () => {
+    const decision = decideSuccess({ task: 'readiness-review', issues: [issue(1, 'technical-blocked'), issue(2, 'ready'), issue(3, 'ready')] });
+    assert.deepEqual(decision.handoffs, [{ issue: 1, stage: 'technical-refinement', reason: 'blocked:technical-blocked' }]);
+    assert.deepEqual(decision.dispatch, { stage: 'orchestrate', issues: [2, 3] });
+  });
+
+  it('never orchestrates for a ready issue that waits, directly or through another, for a blocked issue', () => {
+    const issues = [issue(1, 'business-blocked'), dependent(2, [1], 'ready'), dependent(3, [2], 'ready'), dependent(4, [9], 'ready')];
+    const decision = decideSuccess({ task: 'readiness-review', issues });
+    assert.deepEqual(decision.dispatch, { stage: 'orchestrate', issues: [4] });
+    assert.deepEqual(decision.held, [{ issue: 2, on: 1 }, { issue: 3, on: 1 }]);
+    const none = decideSuccess({ task: 'readiness-review', issues: issues.slice(0, 3) });
+    assert.equal(none.dispatch, null);
+    assert.equal(none.held.length, 2);
+  });
+
   it('orchestrate needs no chaining', () => {
-    assert.deepEqual(decideSuccess({ task: 'orchestrate', issues: [issue(1, 'ready')] }), { handoffs: [], dispatch: null, release: [] });
+    assert.deepEqual(decideSuccess({ task: 'orchestrate', issues: [issue(1, 'ready')] }), { handoffs: [], dispatch: null, release: [], held: [] });
   });
 
   it('implement hands off escalations and runs that opened no pull request', () => {
@@ -226,6 +288,24 @@ describe('decideSuccess', () => {
     const stuck = decideSuccess({ task: 'implement', issues: [issue(5, 'in-progress')] });
     assert.deepEqual(stuck.handoffs, [{ issue: 5, stage: 'implement', reason: 'no-pr' }]);
     assert.deepEqual(stuck.release, [5]);
+  });
+});
+
+describe('dependencies', () => {
+  it('reads the dependency notes of a technical plan', () => {
+    assert.deepEqual(parseDependencies('## Technical plan\n- Depends on #12: the API.\nblocked by #3, #4 and #5\nSee #7.'), [3, 4, 5, 12]);
+    assert.deepEqual(parseDependencies('* Depends on: #8'), [8]);
+    assert.deepEqual(parseDependencies('1. Depends on #3\n**Depends on** #4\n- **Depends on:** #5'), [3, 4, 5]);
+    assert.deepEqual(parseDependencies('It no longer depends on #3.'), []);
+    assert.deepEqual(parseDependencies(null), []);
+  });
+
+  it('follows dependency chains to a blocked issue and survives cycles', () => {
+    const waiting = waitingOnBlocked([dependent(1, [2], 'ready'), dependent(2, [1], 'ready'), dependent(3, [4], 'ready'), issue(4, 'technical-blocked')]);
+    assert.deepEqual([...waiting], [[3, 4]]);
+    // B reaches the blocked C only through A, which a cycle leads back to.
+    const shape = waitingOnBlocked([dependent(1, [2, 3], 'ready'), dependent(2, [1], 'ready'), issue(3, 'technical-blocked')]);
+    assert.deepEqual([...shape], [[1, 3], [2, 3]]);
   });
 });
 

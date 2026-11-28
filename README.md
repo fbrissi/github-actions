@@ -173,7 +173,7 @@ already cancels an older review of the same pull request.
 | `job-timeout-minutes` | `30` | Review job timeout. |
 | `node-version` | `""` | Node.js version for actions/setup-node; empty skips it. |
 | `node-cache` | `""` | `npm`, `yarn`, or `pnpm` cache for actions/setup-node. Only used with `save-dependency-cache`. |
-| `install-command` | `""` | Dependency install command; empty skips it. |
+| `install-command` | `""` | Dependency install command; empty skips it. A failure is retried twice, 15 seconds apart, before the job fails. |
 | `dependency-cache-path` | `""` | Paths cached around `install-command` (for example `node_modules`). |
 | `dependency-cache-prefix` | `code-review-deps-v1` | Cache key prefix; the key is `<prefix>-<os>-<arch>-<hash>`. A quality workflow can pre-warm the same key. |
 | `dependency-cache-files` | `**/{package-lock.json,yarn.lock,pnpm-lock.yaml}` | Files hashed into the cache key. |
@@ -743,13 +743,17 @@ needs a person.
 After every run, the `follow-up` job takes a fresh App token (the task's token may have expired) and reads the
 `status:*` labels of the milestone's open issues (or of `issue` when the run was scoped to one):
 
-| Finished stage | Hands off when | Otherwise dispatches |
+| Finished stage | Hands off | Also dispatches |
 |---|---|---|
-| `business-refinement` | an issue is `business-blocked` | `technical-refinement` when an issue `needs-technical-refinement` |
-| `technical-refinement` | an issue is `technical-blocked` | `business-refinement` when an issue `needs-business-refinement`, else `readiness-review` when one `needs-review` |
-| `readiness-review` | an issue is `business-blocked` or `technical-blocked` | `business-refinement`, else `technical-refinement`, else `orchestrate` when an issue is `ready` |
+| `business-refinement` | each `business-blocked` issue | `technical-refinement` when an issue `needs-technical-refinement`, else `readiness-review` when one `needs-review` |
+| `technical-refinement` | each `technical-blocked` issue | `business-refinement` when an issue `needs-business-refinement`, else `readiness-review` when one `needs-review` |
+| `readiness-review` | each `business-blocked` or `technical-blocked` issue | `business-refinement`, else `technical-refinement`, else `orchestrate` when a `ready` issue does not depend on a blocked one |
 | `orchestrate` | – | nothing: it dispatches `implement` itself, and the orchestrate-on-merge caller re-runs it |
-| `implement` | the issue is blocked, its PR or issue has `ai:needs-human`, or the run ended without a PR | nothing: the [PR follow-up](#pr-follow-up-for-task-branches) takes the PR from here |
+| `implement` | the issue, when it is blocked, its PR or issue has `ai:needs-human`, or the run ended without a PR | nothing: the [PR follow-up](#pr-follow-up-for-task-branches) takes the PR from here |
+
+A blocked issue only stops itself: it gets its handoff and waits, while the other issues chain on. Orchestration is not
+dispatched for a `ready` issue that depends (`Depends on #<n>` or `blocked by #<n>` in its body, directly or through
+other issues) on a blocked one; the follow-up summary lists it as held, and `delivery-orchestration` never starts it.
 | `issue-resolve` | the run failed, or it left the issue open with no open pull request referencing it and no `ai-delivery blocker` comment since the run was created | nothing: the PR follow-up takes the PR from here |
 
 The stages and the labels that move a milestone between them:
@@ -779,7 +783,7 @@ stateDiagram-v2
   TR --> HO: technical-blocked
   RR --> HO: an issue is blocked
   IM --> HO: blocked, escalated, or no PR
-  HO --> [*]: wait for /ai-resume
+  HO --> [*]: only the blocked issues wait for /ai-resume
 ```
 
 - **Failed, timed-out, or cancelled runs** hand off with `run failed: <run URL>` and resume the same stage
@@ -798,8 +802,11 @@ stateDiagram-v2
   refinement did not fix it; a resume resets the counter.
 - **Requester.** `requested-by` (default `github.triggering_actor`) is stored in the milestone description as
   `<!-- ai-delivery requested-by=<login> -->` and passed on as `requested_by` to every dispatch. Runs started by the
-  App (whose triggering actor is the bot) use the marker instead, and bots are never mentioned. PR Fix and Merge
-  Decision read the same marker from the PR's milestone, or the milestone of the issues it closes.
+  App (whose triggering actor is the bot) use the marker instead, and bots are never mentioned. PR Fix, Merge
+  Decision, Code Review, and QA read the same marker from the PR's milestone, else the milestone of the issues it closes
+  (linked by GitHub, or named by `Closes #<n>` in its body: a PR into a release branch gets no linked closing issues),
+  else mention a person assigned to or opening one of those issues, else the PR's author when a person. A handoff with
+  nobody to mention starts with `The AI delivery flow stopped at ...`.
 - **Project status.** With `project` set, the follow-up mirrors each issue's final status label on the Project's
   status field (`project-status-field`, default `Status`), adding the issue to the Project when needed. The field and
   the `state=Option name` map come from the inputs, else from the `Project status field` and `Project status options`
@@ -816,8 +823,9 @@ flowchart TD
   res -- "failed, timed out,<br/>or cancelled" --> fail["Handoff with the run URL<br/>implement issue without PR<br/>back to status:ready"]
   res -- "success" --> labels["Read the status labels of the<br/>milestone issues or the scoped issue"]
   labels --> blocked{"Blocked issue, escalated PR,<br/>or implement without PR?"}
-  blocked -- "yes" --> hand["One handoff per blocked issue<br/>mentions requested-by"]
-  blocked -- "no" --> next{"Next stage<br/>to dispatch?"}
+  blocked -- "yes" --> hand["One handoff per blocked issue,<br/>or per parent for its sub-issues<br/>mentions requested-by"]
+  blocked -- "no" --> next{"Next stage for the<br/>other issues?"}
+  hand --> next
   next -- "none" --> stop["Done"]
   next -- "yes" --> chain{"chain true?"}
   chain -- "no" --> stop
@@ -829,8 +837,12 @@ flowchart TD
 ```
 
 Each handoff is one comment per blocked issue (or a tracking issue `<milestone or source> - <stage>` when there is
-none). It mentions the requester, gives the blocker in up to three lines, links the questions (the last comment on
-the issue, and the Jira ticket for business refinement), and ends with:
+none). Blocked [sub-issues](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-sub-issues)
+share one handoff per stage on their parent, where refinement asks their questions once: its marker lists them
+(`issues=4,5`), and a sub-issue blocked later is added to the open one. A handoff mentions the requester, gives the
+blocker in up to three lines, links the questions (the newest `ai-delivery blocker` comment of the stage on the issue
+or parent, else its last comment, and the Jira ticket for business and technical refinement of a Jira source), and
+ends with:
 
 ```markdown
 Answer where the questions are, then resume.
@@ -839,7 +851,20 @@ Reply `/ai-resume` (optionally with instructions on the next lines) to continue:
 ```
 
 plus a collapsed `gh workflow run ...` fallback. An open handoff (`state=open`) for the same stage is never posted
-twice.
+twice. Without access to sub-issues (the parent cannot be read), each blocked issue gets its own handoff.
+
+When business or technical refinement runs again successfully (for example after one `/ai-resume` answered a question
+that several per-issue handoffs of a Jira milestone share), the follow-up resolves that stage's open handoffs for
+blocked issues (they start with `<!-- ai-delivery blocked -->`), posted by `bot-login` or `trusted-bots`, on the issues it
+no longer leaves blocked: `state=resolved`, with `Resolved: <stage> ran again (<run link>) and this issue is no longer
+blocked.` in place of the reply line. A parent's handoff drops its unblocked sub-issues (and, in a milestone-wide run,
+closed ones), rewording the lines that name them, and is resolved once none is left and the parent itself is not
+blocked. Handoffs of other stages, of issues still blocked, and of failed runs, loops, or dispatch problems stay open; a
+resolved handoff is closed like a resumed one. Resolution is best effort: the comment is read again right before each
+edit, but GitHub has no conditional edit, and a failed edit is only a warning. Only issues the run loaded are checked,
+so a parent outside the milestone (or outside a scoped run) keeps its handoff until it is resumed. Handoffs posted before
+`v1.26.0` have no marker and are never resolved this way; resume or close them by hand. A sub-issue listed on a parent
+outside the run's issues (for example a parent in another milestone) is not dropped while it stays open.
 
 ### Resume
 
@@ -863,16 +888,21 @@ maintain, or admin permission. It then:
 
 1. reacts with `eyes` on the command,
 2. picks the target: the named stage (its newest handoff here, or the issue or pull request itself when there is
-   none), else the newest open handoff posted by the agent App bot (or one of `trusted-bots`). With neither, it
-   replies with the list of stages and dispatches nothing. Only a handoff of the agent App itself may name the
-   workflow it resumes; one of `trusted-bots` resumes its stage's configured workflow,
+   none), else the newest open handoff posted by the agent App bot (or one of `trusted-bots`). On a sub-issue without
+   an open handoff of its own, the open handoff of its parent that lists it. With neither, it replies with the list of
+   stages and dispatches nothing. Only a handoff of the agent App itself may name the workflow it resumes; one of
+   `trusted-bots` resumes its stage's configured workflow,
 3. marks the handoff `state=resumed` (`Resumed by @<login>`) before dispatching, so a second command finds nothing
-   open; runs are serialized per issue or pull request,
+   open; runs are serialized per issue or pull request. From a sub-issue, the parent's handoff only drops that
+   sub-issue from its list, and closes when it was the last one,
 4. removes the escalation label (`ai:needs-human`) of the pull request when the stage is `pr-fix`, posts a
    `<!-- merge-decision redecide -->` comment when it is `merge-decision` (one new decision on the current head even
    when it was decided before), and resets the milestone's automatic dispatch counters,
 5. dispatches the stage caller (the workflow named in the marker, else `stage-workflows`) on the default branch with
-   `milestone`, `issue`, `jira_key`, `branch`, `base_branch`, or `pr_number`, `requested_by`, and `instructions`,
+   `milestone`, `issue`, `jira_key`, `branch`, `base_branch`, or `pr_number`, `requested_by`, and `instructions`. A
+   parent's handoff resumes its stage once for the milestone, with an instruction line naming the listed sub-issues;
+   from a sub-issue, the stage runs scoped to that `issue`. Either way only the resumed issues re-enter the chain (the
+   stage takes only issues whose questions were answered), and issues that depend on them start once they are done,
 6. links the run in the handoff (`Resumed by @<login> -> <run link>`), reacts with `rocket`, and replies with the
    run link.
 
@@ -1518,7 +1548,7 @@ Task parameters are the [`ai-task` action inputs](actions/ai-task/README.md#inpu
 | `job-timeout-minutes` | `60` | Task job timeout. |
 | `node-version` | `""` | Node.js version for actions/setup-node; empty skips it. |
 | `node-cache` | `""` | `npm`, `yarn`, or `pnpm` cache for actions/setup-node. Only used with `save-dependency-cache`. |
-| `install-command` | `""` | Dependency install command; empty skips it. |
+| `install-command` | `""` | Dependency install command; empty skips it. A failure is retried twice, 15 seconds apart, before the job fails. |
 | `dependency-cache-path` | `""` | Paths cached around `install-command`. |
 | `dependency-cache-prefix` | `ai-task-deps-v1` | Cache key prefix; the key is `<prefix>-<os>-<arch>-<hash>`. |
 | `dependency-cache-files` | `**/{package-lock.json,yarn.lock,pnpm-lock.yaml}` | Files hashed into the cache key. |

@@ -6,6 +6,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.26.0
+
+- **A blocked issue no longer stalls its milestone:** after business refinement, technical refinement, or readiness
+  review, the AI Task follow-up hands off each blocked issue and still dispatches the next stage for the others (business
+  refinement now also goes on to readiness review when nothing waits for technical refinement). Orchestration is
+  dispatched only for a `ready` issue that does not depend (`Depends on #<n>` or `blocked by #<n>`, directly or through
+  other issues) on a blocked one; the summary lists the held issues. The loop guard and the send-back limit are unchanged.
+- **Questions and handoffs on the parent:** blocked sub-issues share one handoff per stage on their parent issue, which
+  links the parent's `ai-delivery blocker` comment and lists them in its marker (`issues=4,5`); a sub-issue blocked later
+  joins the open handoff. `/ai-resume` on the parent resumes the stage once for the milestone with an instruction line
+  naming those sub-issues; on a sub-issue it resumes only that one, scoped to it, and the parent's handoff stays open for
+  the rest. Issues without a parent keep their own handoff, and technical-refinement handoffs of a Jira source now link
+  the Jira ticket too. When business or technical refinement runs again, the follow-up resolves its own open handoffs for
+  blocked issues (`<!-- ai-delivery blocked -->`) on the issues it no longer leaves blocked (`state=resolved`), and a
+  parent's handoff drops its unblocked or closed sub-issues, so one resume of a shared question leaves no stale handoff
+  behind. Handoffs of failed runs, loops, and dispatch problems stay open. Pair with fbrissi/ai-skills `v0.19.0`, whose refinement keeps the original issue as the parent
+  and asks the questions there.
+
+- **PR handoffs find the requester:** Code Review, QA, PR Fix, and Merge Decision handoffs read the requester from the
+  milestone of an issue the pull request body closes (`Closes #<n>`) when GitHub links none, as for every task pull
+  request into a release branch, then fall back to a person assigned to or opening that issue and to the pull request's
+  author, so the handoff mentions someone. A handoff without anyone to mention starts with a capital letter.
+- **Install retries:** the `install-command` step of AI Task, Code Review, PR Fix, and QA reruns the same command up to two
+  more times, 15 seconds apart, with a warning per retry, so a transient registry error (`EHOSTUNREACH`) no longer fails
+  the run and hands it off to a person. A command that fails three times still fails the job.
+
+- **Transient GitHub errors no longer stall the loop:** the shared API client of `ai-delivery`, `pr-gate`, and
+  `social-content` retries reads (GET and GraphQL queries) twice, after 2 s and 5 s, on a 500, 502, 503, or 504 response
+  or a network error. Writes and mutations are not retried, so a comment or dispatch is never posted twice. Before, one
+  502 in the QA join meant the Merge Decision was never dispatched for an approved pull request.
+
 ## v1.25.0
 
 - **Campaign assets in social content:** the social workflows default `skills-ref` to fbrissi/ai-skills `v0.18.0`. A profile
