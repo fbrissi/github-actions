@@ -1,0 +1,122 @@
+name: AI Complement
+description: >-
+  Deterministic steps of the `/ai-complement <prompt>` command: check the command and its author and build the agent
+  prompt (`start`), then dispatch the delivery stages the agent asked for and report back (`finish`).
+author: Filipe Bojikian Rissi
+
+inputs:
+  command:
+    description: "`start` or `finish`."
+    required: true
+  github-token:
+    description: GitHub App installation token. `start` needs `issues` and `pull-requests` write; `finish` needs `issues` and `pull-requests` write, plus `actions` write when it dispatches a stage.
+    required: true
+  context:
+    description: The `context` output of `start` (`finish`).
+    required: false
+    default: ""
+  result:
+    description: Result of the agent job (`finish`), `success`, `failure`, `cancelled`, or `skipped`.
+    required: false
+    default: ""
+  push-result:
+    description: Result of the push job (`finish`); empty or `skipped` when nothing was pushed.
+    required: false
+    default: ""
+  pushed-sha:
+    description: Commit the push job pushed (`finish`).
+    required: false
+    default: ""
+  push-blocked:
+    description: Why the agent's commits were not pushed, when the agent job refused them (`finish`).
+    required: false
+    default: ""
+  commits:
+    description: Number of commits the agent made (`finish`).
+    required: false
+    default: "0"
+  dirty:
+    description: "`true` when the agent left uncommitted changes (`finish`)."
+    required: false
+    default: "false"
+  output:
+    description: Text the agent wrote to its result file (`finish`); `ai-complement-dispatch:` lines are stage dispatches, the rest is the summary.
+    required: false
+    default: ""
+  dispatch-stages:
+    description: Whitespace-separated stages the agent may start (`start`), a subset of `technical-refinement`, `readiness-review`, `issue-resolve`, `pr-fix`, `merge-decision`, `code-review`, and `qa`. Empty allows all of them.
+    required: false
+    default: ""
+  branch-prefixes:
+    description: Whitespace-separated head branch prefixes the agent's commits may be pushed to (`start`). Empty allows any branch but the default branch.
+    required: false
+    default: ""
+  stage-workflows:
+    description: Multiline `stage=workflow file` overrides of the stage callers `finish` may dispatch (defaults as in `ai-delivery`).
+    required: false
+    default: ""
+
+outputs:
+  action:
+    description: "`run` or `skip` (`start`)."
+    value: ${{ steps.run.outputs.action }}
+  context:
+    description: JSON context `finish` needs (`start`).
+    value: ${{ steps.run.outputs.context }}
+  prompt:
+    description: Agent prompt (`start`).
+    value: ${{ steps.run.outputs.prompt }}
+  checkout-ref:
+    description: Branch to check out, the pull request head or the default branch (`start`).
+    value: ${{ steps.run.outputs.checkout_ref }}
+  head-ref:
+    description: Pull request head branch; empty on an issue (`start`).
+    value: ${{ steps.run.outputs.head_ref }}
+  base-sha:
+    description: Pull request base commit; empty on an issue (`start`).
+    value: ${{ steps.run.outputs.base_sha }}
+  can-push:
+    description: "`true` when the agent's commits may be pushed to `head-ref` (`start`)."
+    value: ${{ steps.run.outputs.can_push }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check Node
+      id: node
+      shell: bash
+      run: |
+        if command -v node >/dev/null 2>&1; then
+          echo 'setup=false' >> "$GITHUB_OUTPUT"
+        else
+          echo 'setup=true' >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Setup Node
+      if: ${{ steps.node.outputs.setup == 'true' }}
+      uses: actions/setup-node@v7
+      with:
+        node-version: 24
+
+    - name: Run ${{ inputs.command }}
+      id: run
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        AI_COMPLEMENT_COMMAND: ${{ inputs.command }}
+        AI_COMPLEMENT_CONTEXT: ${{ inputs.context }}
+        AI_COMPLEMENT_RESULT: ${{ inputs.result }}
+        AI_COMPLEMENT_PUSH_RESULT: ${{ inputs.push-result }}
+        AI_COMPLEMENT_PUSHED_SHA: ${{ inputs.pushed-sha }}
+        AI_COMPLEMENT_PUSH_BLOCKED: ${{ inputs.push-blocked }}
+        AI_COMPLEMENT_DISPATCH_STAGES: ${{ inputs.dispatch-stages }}
+        AI_COMPLEMENT_BRANCH_PREFIXES: ${{ inputs.branch-prefixes }}
+        AI_COMPLEMENT_COMMITS: ${{ inputs.commits }}
+        AI_COMPLEMENT_DIRTY: ${{ inputs.dirty }}
+        AI_COMPLEMENT_OUTPUT: ${{ inputs.output }}
+        AI_COMPLEMENT_STAGE_WORKFLOWS: ${{ inputs.stage-workflows }}
+      run: node "$GITHUB_ACTION_PATH/main.mjs"
+
+branding:
+  icon: message-square
+  color: purple

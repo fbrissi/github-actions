@@ -1,0 +1,520 @@
+name: AI Complement
+
+on:
+  workflow_call:
+    inputs:
+      instructions:
+        description: Project instructions appended to every complement prompt as "Additional instructions for this run".
+        required: false
+        type: string
+        default: ""
+      stage-workflows:
+        description: Multiline `stage=workflow file` overrides of the stage callers the agent may start (defaults as in `ai-resume.yml`).
+        required: false
+        type: string
+        default: ""
+      dispatch-stages:
+        description: >-
+          Whitespace-separated stages the agent may start, a subset of `technical-refinement`, `readiness-review`,
+          `issue-resolve`, `pr-fix`, `merge-decision`, `code-review`, and `qa` (each scoped to one issue or to the pull
+          request). Empty allows all of them.
+        required: false
+        type: string
+        default: ""
+      branch-prefixes:
+        description: Whitespace-separated head branch prefixes the agent's commits may be pushed to, for example `feature/ release/`. Empty allows any head branch but the default branch.
+        required: false
+        type: string
+        default: ""
+      harness:
+        description: AI harness, `opencode` or `claude`. Empty uses the `AI_HARNESS` variable, then `claude`.
+        required: false
+        type: string
+        default: ""
+      skills:
+        description: Whitespace-separated skills installed for the harness.
+        required: false
+        type: string
+        default: dev pr-checks
+      agents:
+        description: Whitespace-separated agents installed for the harness (Claude Code or OpenCode agents of the same name from `fbrissi/ai-skills`).
+        required: false
+        type: string
+        default: ""
+      opencode-plugins:
+        description: Whitespace-separated OpenCode plugins to install.
+        required: false
+        type: string
+        default: ""
+      opencode-model:
+        description: OpenCode model in `provider/model` form. Empty uses the `OPENCODE_MODEL` variable; required by the `opencode` harness.
+        required: false
+        type: string
+        default: ""
+      opencode-variant:
+        description: OpenCode model variant. Empty uses the `OPENCODE_VARIANT` variable.
+        required: false
+        type: string
+        default: ""
+      claude-model:
+        description: Claude Code model alias or full model ID. Empty uses the `CLAUDE_MODEL` variable.
+        required: false
+        type: string
+        default: ""
+      claude-effort:
+        description: Claude Code effort level. Empty uses the `CLAUDE_EFFORT` variable.
+        required: false
+        type: string
+        default: ""
+      skill-source:
+        description: Where the skills come from, `ai-skills` (pinned `ai-skills-ref`), `base` (the PR base commit, else the default branch), or `none`.
+        required: false
+        type: string
+        default: ai-skills
+      ai-skills-ref:
+        description: Tag or commit SHA of fbrissi/ai-skills used when `skill-source` is `ai-skills`.
+        required: false
+        type: string
+        default: v0.18.0
+      base-skills-path:
+        description: Directory holding one folder per skill in the repository, used when `skill-source` is `base`.
+        required: false
+        type: string
+        default: .rulesync/skills
+      agent-client-id:
+        description: Client ID of the GitHub App that replies, runs the agent, pushes, and dispatches stages. Empty uses the `AGENT_APP_CLIENT_ID` variable.
+        required: false
+        type: string
+        default: ""
+      environment:
+        description: GitHub environment of every job; its secrets and variables are available to them. Empty runs without one.
+        required: false
+        type: string
+        default: ""
+      runs-on:
+        description: Runner label for every job. Empty uses the `CI_RUNNER` variable, then `ubuntu-latest`.
+        required: false
+        type: string
+        default: ""
+      timeout-minutes:
+        description: Maximum harness run time in minutes.
+        required: false
+        type: number
+        default: 25
+      job-timeout-minutes:
+        description: Timeout of the agent job; keep it above `timeout-minutes`.
+        required: false
+        type: number
+        default: 30
+      node-version:
+        description: Node.js version installed before `install-command`. Empty skips actions/setup-node.
+        required: false
+        type: string
+        default: ""
+      install-command:
+        description: Command that installs the project dependencies the agent may run. Empty skips it.
+        required: false
+        type: string
+        default: ""
+      dependency-cache-path:
+        description: Paths restored from the cache around `install-command`, for example `node_modules`. Empty disables the cache.
+        required: false
+        type: string
+        default: ""
+      dependency-cache-prefix:
+        description: Cache key prefix; the key is `<prefix>-<os>-<arch>-<hash of dependency-cache-files>`. The default shares the PR Fix cache.
+        required: false
+        type: string
+        default: pr-fix-deps-v1
+      dependency-cache-files:
+        description: Glob whose files are hashed into the dependency cache key.
+        required: false
+        type: string
+        default: "**/{package-lock.json,yarn.lock,pnpm-lock.yaml}"
+    secrets:
+      AGENT_APP_PRIVATE_KEY:
+        description: Private key of the GitHub App.
+        required: false
+      OPEN_AI_TOKEN:
+        description: OpenAI API key for the `opencode` harness.
+        required: false
+      ANTHROPIC_API_KEY:
+        description: Anthropic API key for the `claude` harness.
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN:
+        description: Claude Code OAuth token for the `claude` harness, used when `ANTHROPIC_API_KEY` is empty.
+        required: false
+    outputs:
+      result:
+        description: "`run` when the command was accepted, else `skip`."
+        value: ${{ jobs.gate.outputs.action }}
+
+# One complement at a time per issue or pull request, so two commands never edit the same branch at once. GitHub keeps
+# one pending run per group: a third command posted while one runs and one waits replaces the waiting one.
+concurrency:
+  group: fbrissi-ai-complement-${{ github.repository }}-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  gate:
+    name: Check AI Complement
+    # Cheap pre-filter; the script parses the command (`/ai-complement` or `/ai-complemente`) and checks the permission.
+    if: >-
+      ${{ github.event_name == 'issue_comment' && github.event.action == 'created'
+      && startsWith(github.event.comment.body, '/ai-complement')
+      && github.event.comment.user.type != 'Bot'
+      && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) }}
+    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions: {}
+    timeout-minutes: 10
+    environment:
+      name: ${{ inputs.environment }}
+    outputs:
+      action: ${{ steps.start.outputs.action }}
+      context: ${{ steps.start.outputs.context }}
+      prompt: ${{ steps.start.outputs.prompt }}
+      checkout_ref: ${{ steps.start.outputs.checkout-ref }}
+      head_ref: ${{ steps.start.outputs.head-ref }}
+      base_sha: ${{ steps.start.outputs.base-sha }}
+      can_push: ${{ steps.start.outputs.can-push }}
+    steps:
+      - name: Check settings
+        env:
+          APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          HAS_APP_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY != '' }}
+          HARNESS: ${{ inputs.harness || vars.AI_HARNESS }}
+          SKILL_SOURCE: ${{ inputs.skill-source }}
+          OPENCODE_MODEL: ${{ inputs.opencode-model || vars.OPENCODE_MODEL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$APP_CLIENT_ID" ]; then
+            echo '::error::The agent-client-id input or the AGENT_APP_CLIENT_ID variable is required.'
+            exit 1
+          fi
+          if [ "$HAS_APP_KEY" != 'true' ]; then
+            echo '::error::The AGENT_APP_PRIVATE_KEY secret is required.'
+            exit 1
+          fi
+          case "${HARNESS:-claude}" in
+            opencode | claude) ;;
+            *)
+              echo "::error::Unsupported harness '${HARNESS}'. Use 'opencode' or 'claude'."
+              exit 1
+              ;;
+          esac
+          case "$SKILL_SOURCE" in
+            ai-skills | base | none) ;;
+            *)
+              echo "::error::Unsupported skill-source '${SKILL_SOURCE}'. Use 'ai-skills', 'base', or 'none'."
+              exit 1
+              ;;
+          esac
+          if [ "${HARNESS:-claude}" = 'opencode' ] && [ -z "$OPENCODE_MODEL" ]; then
+            echo '::error::The opencode harness requires the opencode-model input or the OPENCODE_MODEL variable.'
+            exit 1
+          fi
+
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Check the command
+        id: start
+        uses: fbrissi/github-actions/actions/ai-complement@v1
+        with:
+          command: start
+          github-token: ${{ steps.app-token.outputs.token }}
+          dispatch-stages: ${{ inputs.dispatch-stages }}
+          branch-prefixes: ${{ inputs.branch-prefixes }}
+
+  complement:
+    name: Run AI Complement
+    needs: gate
+    if: ${{ needs.gate.outputs.action == 'run' }}
+    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions: {}
+    timeout-minutes: ${{ inputs.job-timeout-minutes }}
+    environment:
+      name: ${{ inputs.environment }}
+    outputs:
+      output: ${{ steps.collect.outputs.output }}
+      start_sha: ${{ steps.git.outputs.start_sha }}
+      head_sha: ${{ steps.collect.outputs.head_sha }}
+      commits: ${{ steps.collect.outputs.commits }}
+      dirty: ${{ steps.collect.outputs.dirty }}
+      bundle: ${{ steps.collect.outputs.bundle }}
+      push_blocked: ${{ steps.collect.outputs.push_blocked }}
+    steps:
+      # The agent never gets `contents` write: it commits locally and the push job pushes only to the PR head branch.
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-actions: read
+          permission-checks: read
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Setup GitHub CLI
+        uses: fbrissi/github-actions/actions/setup-gh@v1
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.checkout_ref }}
+          token: ${{ steps.app-token.outputs.token }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Configure git identity
+        id: git
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          bot="${APP_SLUG}[bot]"
+          bot_id="$(gh api "users/${bot}" --jq .id)"
+          git config user.name "$bot"
+          git config user.email "${bot_id}+${bot}@users.noreply.github.com"
+          echo "start_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          result_file="$RUNNER_TEMP/ai-complement-result.txt"
+          rm -f "$result_file"
+          echo "result_file=$result_file" >> "$GITHUB_OUTPUT"
+
+      - name: Extract skills from the base commit
+        id: base-skills
+        if: ${{ inputs.skill-source == 'base' && inputs.skills != '' }}
+        env:
+          BASE_SHA: ${{ needs.gate.outputs.base_sha || steps.git.outputs.start_sha }}
+          SKILLS_PATH: ${{ inputs.base-skills-path }}
+          SKILLS: ${{ inputs.skills }}
+        run: |
+          set -euo pipefail
+          # Read the skills from the base commit so a pull request cannot rewrite its own agent.
+          paths=()
+          for skill in $SKILLS; do
+            skill_path="${SKILLS_PATH%/}/${skill}"
+            if ! git cat-file -e "${BASE_SHA}:${skill_path}/SKILL.md" 2>/dev/null; then
+              echo "::error::${skill_path}/SKILL.md does not exist on the base commit ${BASE_SHA}."
+              exit 1
+            fi
+            paths+=("$skill_path")
+          done
+          skills_dir="$RUNNER_TEMP/base-skills"
+          rm -rf "$skills_dir"
+          mkdir -p "$skills_dir"
+          git archive "$BASE_SHA" "${paths[@]}" | tar -x -C "$skills_dir"
+          echo "dir=$skills_dir/${SKILLS_PATH%/}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/restore@v6
+        id: dependency-cache
+        if: ${{ inputs.dependency-cache-path != '' }}
+        with:
+          path: ${{ inputs.dependency-cache-path }}
+          key: ${{ inputs.dependency-cache-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(inputs.dependency-cache-files) }}
+
+      - uses: actions/setup-node@v7
+        if: ${{ inputs.node-version != '' }}
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Install dependencies
+        if: ${{ inputs.install-command != '' && steps.dependency-cache.outputs.cache-hit != 'true' }}
+        env:
+          INSTALL_COMMAND: ${{ inputs.install-command }}
+        run: bash -euo pipefail -c "$INSTALL_COMMAND"
+
+      - name: Run AI complement
+        id: agent
+        uses: fbrissi/github-actions/actions/ai-harness@v1
+        env:
+          AI_COMPLEMENT_RESULT_FILE: ${{ steps.git.outputs.result_file }}
+        with:
+          harness: ${{ inputs.harness || vars.AI_HARNESS || 'claude' }}
+          prompt: ${{ needs.gate.outputs.prompt }}
+          instructions: ${{ inputs.instructions }}
+          opencode-command: ""
+          opencode-plugins: ${{ inputs.opencode-plugins }}
+          opencode-model: ${{ inputs.opencode-model || vars.OPENCODE_MODEL }}
+          opencode-variant: ${{ inputs.opencode-variant || vars.OPENCODE_VARIANT }}
+          claude-model: ${{ inputs.claude-model || vars.CLAUDE_MODEL }}
+          claude-effort: ${{ inputs.claude-effort || vars.CLAUDE_EFFORT }}
+          skills: ${{ inputs.skill-source != 'none' && inputs.skills || '' }}
+          skills-ref: ${{ inputs.ai-skills-ref }}
+          skills-local-dir: ${{ steps.base-skills.outputs.dir }}
+          agents: ${{ inputs.agents }}
+          timeout-minutes: ${{ inputs.timeout-minutes }}
+          openai-api-key: ${{ secrets.OPEN_AI_TOKEN }}
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github-token: ${{ steps.app-token.outputs.token }}
+
+      # Not a security boundary (the agent ran in this job and could have changed its environment): it reports what the
+      # agent did and bundles the commits. The push job, which starts clean, re-checks everything before it pushes.
+      - name: Collect the result
+        id: collect
+        if: ${{ always() && (steps.agent.outcome == 'success' || steps.agent.outcome == 'failure') }}
+        env:
+          AGENT_OUTCOME: ${{ steps.agent.outcome }}
+          CAN_PUSH: ${{ needs.gate.outputs.can_push }}
+          START_SHA: ${{ steps.git.outputs.start_sha }}
+          RESULT_FILE: ${{ steps.git.outputs.result_file }}
+          HARNESS_OUTPUT: ${{ steps.agent.outputs.output-file }}
+        run: |
+          set -euo pipefail
+          git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+          delimiter="OUTPUT_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+          {
+            echo "output<<$delimiter"
+            if [ -s "$RESULT_FILE" ]; then
+              head -c 20000 "$RESULT_FILE" | tr -d '\r' | grep -v "^${delimiter}\$" || true
+            elif [ -s "$HARNESS_OUTPUT" ]; then
+              # No result file: the end of the harness output is the summary. It can quote what the agent read, so it
+              # never carries dispatch lines.
+              tail -c 3000 "$HARNESS_OUTPUT" | tr -d '\r' | grep -vi -e 'ai-complement-dispatch:' -e "^${delimiter}\$" || true
+            fi
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+
+          head_sha="$(git rev-parse HEAD)"
+          commits="$(git rev-list --count "${START_SHA}..${head_sha}")"
+          dirty=false
+          if [ -n "$(git status --porcelain)" ]; then
+            dirty=true
+          fi
+          {
+            echo "head_sha=$head_sha"
+            echo "commits=$commits"
+            echo "dirty=$dirty"
+          } >> "$GITHUB_OUTPUT"
+
+          if [ "$commits" = 0 ] || [ "$CAN_PUSH" != 'true' ] || [ "$AGENT_OUTCOME" != 'success' ]; then
+            exit 0
+          fi
+          if ! git merge-base --is-ancestor "$START_SHA" "$head_sha"; then
+            echo "::warning::The agent rewrote history: HEAD no longer contains ${START_SHA}."
+            echo "push_blocked=the agent rewrote the branch history" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -n "$(git diff --name-only "$START_SHA" "$head_sha" -- .github/workflows)" ]; then
+            echo '::warning::The agent changed .github/workflows, which this command never pushes.'
+            echo "push_blocked=the commits change .github/workflows" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git branch -f ai-complement "$head_sha"
+          git bundle create "$RUNNER_TEMP/ai-complement.bundle" ai-complement "^${START_SHA}"
+          echo "bundle=ai-complement-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the commits
+        if: ${{ steps.collect.outputs.bundle != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.collect.outputs.bundle }}
+          path: ${{ runner.temp }}/ai-complement.bundle
+          retention-days: 1
+
+  push:
+    name: Push AI Complement
+    needs: [gate, complement]
+    if: ${{ needs.complement.result == 'success' && needs.complement.outputs.bundle != '' && needs.gate.outputs.can_push == 'true' }}
+    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions: {}
+    timeout-minutes: 10
+    environment:
+      name: ${{ inputs.environment }}
+    outputs:
+      sha: ${{ steps.push.outputs.sha }}
+    steps:
+      # The only token with `contents` write; never `workflows`, so a workflow change is rejected by GitHub as well.
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.head_ref }}
+          token: ${{ steps.app-token.outputs.token }}
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.complement.outputs.bundle }}
+          path: ${{ runner.temp }}/ai-complement
+
+      - name: Push to the pull request branch
+        id: push
+        env:
+          HEAD_REF: ${{ needs.gate.outputs.head_ref }}
+          START_SHA: ${{ needs.complement.outputs.start_sha }}
+          HEAD_SHA: ${{ needs.complement.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/ai-complement/ai-complement.bundle"
+          git bundle verify "$bundle"
+          git fetch --no-tags "$bundle" ai-complement
+          sha="$(git rev-parse FETCH_HEAD)"
+          if [ "$sha" != "$HEAD_SHA" ]; then
+            echo "::error::The bundle holds ${sha}, not the agent's ${HEAD_SHA}."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$START_SHA" "$sha"; then
+            echo "::error::${sha} does not contain ${START_SHA}; refusing to push."
+            exit 1
+          fi
+          if [ -n "$(git diff --name-only "$START_SHA" "$sha" -- .github/workflows)" ]; then
+            echo '::error::The commits change .github/workflows; refusing to push.'
+            exit 1
+          fi
+          # No force: when someone pushed to the branch meanwhile, the push is rejected and reported.
+          git push origin "${sha}:refs/heads/${HEAD_REF}"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  finish:
+    name: Finish AI Complement
+    needs: [gate, complement, push]
+    if: ${{ always() && needs.gate.result == 'success' && needs.gate.outputs.action == 'run' }}
+    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions: {}
+    timeout-minutes: 10
+    environment:
+      name: ${{ inputs.environment }}
+    steps:
+      # `actions` write only when the agent asked for a stage dispatch and its run finished cleanly.
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-actions: ${{ needs.complement.result == 'success' && needs.push.result != 'failure' && needs.complement.outputs.push_blocked == '' && contains(needs.complement.outputs.output, 'ai-complement-dispatch:') && 'write' || '' }}
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Dispatch and report
+        uses: fbrissi/github-actions/actions/ai-complement@v1
+        with:
+          command: finish
+          github-token: ${{ steps.app-token.outputs.token }}
+          context: ${{ needs.gate.outputs.context }}
+          result: ${{ needs.complement.result }}
+          push-result: ${{ needs.push.result }}
+          pushed-sha: ${{ needs.push.outputs.sha }}
+          push-blocked: ${{ needs.complement.outputs.push_blocked }}
+          commits: ${{ needs.complement.outputs.commits }}
+          dirty: ${{ needs.complement.outputs.dirty }}
+          output: ${{ needs.complement.outputs.output }}
+          stage-workflows: ${{ inputs.stage-workflows }}
