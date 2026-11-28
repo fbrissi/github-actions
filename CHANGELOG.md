@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.27.0
+
+- **`/ai-complement` command:** new `ai-complement.yml` reusable workflow and `ai-complement` action. A person with
+  write, maintain, or admin permission comments `/ai-complement <request>` (or `/ai-complemente`) on an issue or pull
+  request and an AI agent does it in that context: comments, issue edits, and code changes on the pull request head
+  branch. The agent only commits; a separate job with the only `contents: write` token pushes its commits
+  fast-forward to that branch (never the default branch, a fork, or `.github/workflows/`), which runs the normal
+  review loop. To re-enter the delivery flow the agent writes `ai-complement-dispatch: <stage> ...` lines, which are
+  validated against the known stages, the configured stage callers, and the issue or pull request the command ran on
+  before they are dispatched. The reply links the run, the pushed commit, and the dispatched stages.
+
 ## v1.26.0
 
 - **A blocked issue no longer stalls its milestone:** after business refinement, technical refinement, or readiness
