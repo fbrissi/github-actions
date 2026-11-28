@@ -13,9 +13,11 @@ merging a pull request that adds one tags the release and moves the major tag.
   request and an AI agent does it in that context: comments, issue edits, and code changes on the pull request head
   branch. The agent only commits; a separate job with the only `contents: write` token pushes its commits
   fast-forward to that branch (never the default branch, a fork, or `.github/workflows/`), which runs the normal
-  review loop. To re-enter the delivery flow the agent writes `ai-complement-dispatch: <stage> ...` lines, which are
-  validated against the known stages, the configured stage callers, and the issue or pull request the command ran on
-  before they are dispatched. The reply links the run, the pushed commit, and the dispatched stages.
+  review loop (`branch-prefixes` limits which head branches it pushes to). To re-enter the delivery flow the agent
+  writes `ai-complement-dispatch: <stage> issue=<n>|pr=<n>` lines; the workflow dispatches only issue- or pull-request-
+  scoped stages (`dispatch-stages`), through their configured callers, for the issue or pull request the command ran
+  on or an issue it closes, with the person's request as the run's instructions. The reply links the run, the pushed
+  commit, and the dispatched stages.
 
 ## v1.26.0
 

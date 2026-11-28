@@ -19,6 +19,8 @@ Deterministic steps of the `/ai-complement <request>` command, with no AI involv
 | `push-result`, `pushed-sha` | `finish` | Result of the push job and the commit it pushed. |
 | `commits`, `dirty` | `finish` | Commits the agent made, and `true` when it left uncommitted changes. |
 | `output` | `finish` | Text of the agent's result file. |
+| `dispatch-stages`, `branch-prefixes` | `start` | Stages the agent may start, and head branch prefixes the agent's commits may be pushed to. |
+| `push-blocked` | `finish` | Why the agent job refused to push the commits. |
 | `stage-workflows` | `finish` | `stage=file` overrides of the stage callers (defaults as in [`ai-delivery`](../ai-delivery/README.md#stage-callers)). |
 
 ## Outputs (`start`)
@@ -35,12 +37,14 @@ Deterministic steps of the `/ai-complement <request>` command, with no AI involv
 ## Dispatch lines
 
 ```text
-ai-complement-dispatch: <stage> [issue=<n>] [pr=<n>] [milestone=<title, percent-encoded>] [branch=<b>] [base=<b>] [-- <instructions>]
+ai-complement-dispatch: <stage> [issue=<n> | pr=<n>] [-- <note>]
 ```
 
-- `stage` is one of the `ai-delivery` stages; the workflow is always its configured caller.
+- `stage` is one of `dispatch-stages` (default `technical-refinement`, `readiness-review`, `issue-resolve`, `pr-fix`,
+  `merge-decision`, `code-review`, `qa`); the workflow is always its configured caller. `implement`, milestone-wide,
+  and repository-wide stages are never dispatched.
 - `issue` must be the issue the command ran on, or an issue the pull request closes; with one such issue it is the
-  default. `pr` must be the pull request the command ran on, and is the default for pull request stages.
-- `milestone` must be the milestone of the pull request or of one of those issues; it defaults to the issue's.
-- `branch` is never the default branch. `requested_by` is the commenter. Each line is checked like a resume marker
-  (`implement` needs `issue` and `branch`, and so on); an invalid line is reported, never dispatched.
+  default. Pull request stages always get the pull request the command ran on.
+- The milestone comes from the issue and `requested_by` is the commenter. The run's `instructions` are the person's
+  request, followed by the agent's note (at most 500 characters) marked as data.
+- Each line is checked like a resume marker; an invalid line is reported, never dispatched.

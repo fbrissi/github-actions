@@ -27,6 +27,10 @@ inputs:
     description: Commit the push job pushed (`finish`).
     required: false
     default: ""
+  push-blocked:
+    description: Why the agent's commits were not pushed, when the agent job refused them (`finish`).
+    required: false
+    default: ""
   commits:
     description: Number of commits the agent made (`finish`).
     required: false
@@ -37,6 +41,14 @@ inputs:
     default: "false"
   output:
     description: Text the agent wrote to its result file (`finish`); `ai-complement-dispatch:` lines are stage dispatches, the rest is the summary.
+    required: false
+    default: ""
+  dispatch-stages:
+    description: Whitespace-separated stages the agent may start (`start`), a subset of `technical-refinement`, `readiness-review`, `issue-resolve`, `pr-fix`, `merge-decision`, `code-review`, and `qa`. Empty allows all of them.
+    required: false
+    default: ""
+  branch-prefixes:
+    description: Whitespace-separated head branch prefixes the agent's commits may be pushed to (`start`). Empty allows any branch but the default branch.
     required: false
     default: ""
   stage-workflows:
@@ -96,6 +108,9 @@ runs:
         AI_COMPLEMENT_RESULT: ${{ inputs.result }}
         AI_COMPLEMENT_PUSH_RESULT: ${{ inputs.push-result }}
         AI_COMPLEMENT_PUSHED_SHA: ${{ inputs.pushed-sha }}
+        AI_COMPLEMENT_PUSH_BLOCKED: ${{ inputs.push-blocked }}
+        AI_COMPLEMENT_DISPATCH_STAGES: ${{ inputs.dispatch-stages }}
+        AI_COMPLEMENT_BRANCH_PREFIXES: ${{ inputs.branch-prefixes }}
         AI_COMPLEMENT_COMMITS: ${{ inputs.commits }}
         AI_COMPLEMENT_DIRTY: ${{ inputs.dirty }}
         AI_COMPLEMENT_OUTPUT: ${{ inputs.output }}

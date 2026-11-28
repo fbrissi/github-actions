@@ -13,6 +13,19 @@ on:
         required: false
         type: string
         default: ""
+      dispatch-stages:
+        description: >-
+          Whitespace-separated stages the agent may start, a subset of `technical-refinement`, `readiness-review`,
+          `issue-resolve`, `pr-fix`, `merge-decision`, `code-review`, and `qa` (each scoped to one issue or to the pull
+          request). Empty allows all of them.
+        required: false
+        type: string
+        default: ""
+      branch-prefixes:
+        description: Whitespace-separated head branch prefixes the agent's commits may be pushed to, for example `feature/ release/`. Empty allows any head branch but the default branch.
+        required: false
+        type: string
+        default: ""
       harness:
         description: AI harness, `opencode` or `claude`. Empty uses the `AI_HARNESS` variable, then `claude`.
         required: false
@@ -136,7 +149,8 @@ on:
         description: "`run` when the command was accepted, else `skip`."
         value: ${{ jobs.gate.outputs.action }}
 
-# One complement at a time per issue or pull request, so two commands never edit the same branch at once.
+# One complement at a time per issue or pull request, so two commands never edit the same branch at once. GitHub keeps
+# one pending run per group: a third command posted while one runs and one waits replaces the waiting one.
 concurrency:
   group: fbrissi-ai-complement-${{ github.repository }}-${{ github.event.issue.number }}
   cancel-in-progress: false
@@ -217,6 +231,8 @@ jobs:
         with:
           command: start
           github-token: ${{ steps.app-token.outputs.token }}
+          dispatch-stages: ${{ inputs.dispatch-stages }}
+          branch-prefixes: ${{ inputs.branch-prefixes }}
 
   complement:
     name: Run AI Complement
@@ -234,6 +250,7 @@ jobs:
       commits: ${{ steps.collect.outputs.commits }}
       dirty: ${{ steps.collect.outputs.dirty }}
       bundle: ${{ steps.collect.outputs.bundle }}
+      push_blocked: ${{ steps.collect.outputs.push_blocked }}
     steps:
       # The agent never gets `contents` write: it commits locally and the push job pushes only to the PR head branch.
       - name: Generate GitHub App token
@@ -342,7 +359,8 @@ jobs:
           claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github-token: ${{ steps.app-token.outputs.token }}
 
-      # Hooks and fsmonitor are off: the agent could have planted them in the checkout.
+      # Not a security boundary (the agent ran in this job and could have changed its environment): it reports what the
+      # agent did and bundles the commits. The push job, which starts clean, re-checks everything before it pushes.
       - name: Collect the result
         id: collect
         if: ${{ always() && (steps.agent.outcome == 'success' || steps.agent.outcome == 'failure') }}
@@ -384,12 +402,14 @@ jobs:
             exit 0
           fi
           if ! git merge-base --is-ancestor "$START_SHA" "$head_sha"; then
-            echo "::error::The agent rewrote history: HEAD no longer contains ${START_SHA}."
-            exit 1
+            echo "::warning::The agent rewrote history: HEAD no longer contains ${START_SHA}."
+            echo "push_blocked=the agent rewrote the branch history" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           if [ -n "$(git diff --name-only "$START_SHA" "$head_sha" -- .github/workflows)" ]; then
-            echo '::error::The agent changed .github/workflows, which this command never pushes.'
-            exit 1
+            echo '::warning::The agent changed .github/workflows, which this command never pushes.'
+            echo "push_blocked=the commits change .github/workflows" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           git branch -f ai-complement "$head_sha"
           git bundle create "$RUNNER_TEMP/ai-complement.bundle" ai-complement "^${START_SHA}"
@@ -480,7 +500,7 @@ jobs:
         with:
           client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
           private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
-          permission-actions: ${{ needs.complement.result == 'success' && needs.push.result != 'failure' && contains(needs.complement.outputs.output, 'ai-complement-dispatch:') && 'write' || '' }}
+          permission-actions: ${{ needs.complement.result == 'success' && needs.push.result != 'failure' && needs.complement.outputs.push_blocked == '' && contains(needs.complement.outputs.output, 'ai-complement-dispatch:') && 'write' || '' }}
           permission-issues: write
           permission-pull-requests: write
 
@@ -493,6 +513,7 @@ jobs:
           result: ${{ needs.complement.result }}
           push-result: ${{ needs.push.result }}
           pushed-sha: ${{ needs.push.outputs.sha }}
+          push-blocked: ${{ needs.complement.outputs.push_blocked }}
           commits: ${{ needs.complement.outputs.commits }}
           dirty: ${{ needs.complement.outputs.dirty }}
           output: ${{ needs.complement.outputs.output }}

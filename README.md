@@ -998,15 +998,21 @@ that the author has write, maintain, or admin permission and rejects pull reques
    `.github/workflows/`. The push runs the normal loop (Quality Checks, Code Review and QA, quality join, PR Fix or
    Merge Decision),
 4. to re-enter the delivery flow the agent never comments `/ai-resume` (bot comments are ignored): it writes
-   `ai-complement-dispatch: <stage> [issue=<n>] [pr=<n>] [milestone=<title>] [branch=<b>] [base=<b>] [-- <instructions>]`
-   lines to its result file. The finish job dispatches up to three of them on the default branch, each validated: a
-   known stage, its configured caller (`stage-workflows`, never a file the agent names), the issue the command ran on
-   or one its pull request closes, this pull request, their milestone, and `requested_by` set to the commenter. The
-   issue and milestone default to the linked issue's. A run that failed or could not push dispatches nothing,
+   `ai-complement-dispatch: <stage> [issue=<n> | pr=<n>] [-- <note>]` lines to its result file. The finish job
+   dispatches up to three of them on the default branch, each validated: one of the issue- or pull-request-scoped
+   stages in `dispatch-stages` (`technical-refinement`, `readiness-review`, `issue-resolve`, `pr-fix`,
+   `merge-decision`, `code-review`, `qa`; never `implement`, a whole milestone, or a repository-wide task), its
+   configured caller (`stage-workflows`, never a file the agent names), the issue the command ran on or one its pull
+   request closes (the default when there is one), or this pull request. The milestone comes from the issue,
+   `requested_by` is the commenter, and the run's `instructions` are the person's request, with the agent's note
+   (capped) marked as data. A run that failed or whose commits were refused dispatches nothing,
 5. the finish job edits the reply with the agent's summary, the pushed commit, the dispatched runs (or why a line was
    ignored), and reacts with `rocket` (or `confused` when something failed).
 
 Runs are serialized per issue or pull request and time-boxed by `timeout-minutes` (harness) and `job-timeout-minutes`.
+GitHub keeps one pending run per concurrency group, so a third command posted while one runs and one waits replaces
+the waiting one, which gets no reply. Set `branch-prefixes` to push only to task branches (for example `feature/
+release/`), like PR Fix.
 
 | Job | App token permissions |
 |---|---|
@@ -1046,6 +1052,8 @@ jobs:
 |---|---|---|
 | `instructions` | `""` | Project instructions appended to every complement prompt. |
 | `stage-workflows` | `""` | `stage=file` overrides of the stage callers the agent may start (defaults as in [Resume](#resume)). |
+| `dispatch-stages` | all scoped stages | Stages the agent may start, a subset of `technical-refinement readiness-review issue-resolve pr-fix merge-decision code-review qa`. |
+| `branch-prefixes` | `""` | Head branch prefixes the agent's commits may be pushed to; empty allows any head branch but the default branch. |
 | `harness` | `AI_HARNESS`, then `claude` | `opencode` or `claude`. |
 | `skills` | `dev pr-checks` | Skills installed for the harness. |
 | `agents` | `""` | Agents installed for the harness. |
@@ -2244,8 +2252,11 @@ and grant per job:
 - **Complement.** `ai-complement.yml` only acts on comments of people with write, maintain, or admin permission, never
   on fork pull requests. The agent reads untrusted issue and pull request text, so it never holds `contents` write: a
   separate job pushes its commits fast-forward to the pull request head branch only, never `.github/workflows/`, and
-  stage dispatches are validated against the known stages, the configured callers, and the issue or pull request the
-  command ran on.
+  stage dispatches are validated against the scoped stages, the configured callers, and the issue or pull request the
+  command ran on. Accepted risk: the agent token has repository-wide `issues` and `pull-requests` write (the request
+  may ask it to edit any issue), so an agent misled by what it read could also label or edit other issues and pull
+  requests, for example add an opt-in label such as `ai:auto-fix`. Every such change is attributed to the App and
+  visible in the timeline.
 - **Social content.** `/adjust` and `/aprove` count only for people (never bots) with write, maintain, or admin
   permission, checked through the API, on an open issue with the content label and matching markers. Publishing runs
   no LLM; publisher tokens reach only the publish step, never the agents, and the Drive token is scoped to
