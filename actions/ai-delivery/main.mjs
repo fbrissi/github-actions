@@ -176,16 +176,19 @@ async function setMilestoneDescription(api, repo, milestone, description) {
 const BLOCKER_COMMENT = /<!--\s*ai-delivery blocker\b/;
 
 const PARENT_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) { issue(number: $number) { parent { number } } }
+  repository(owner: $owner, name: $name) { issue(number: $number) { parent { number repository { nameWithOwner } } } }
 }`;
 
 // The parent issue of a GitHub sub-issue, or null. Refinement keeps the original request as the parent, where the
-// questions of its sub-issues are asked once. Without access to sub-issues, issues are handled on their own.
+// questions of its sub-issues are asked once. Without access to sub-issues, or with a parent in another repository,
+// issues are handled on their own.
 export async function parentIssue(api, repo, issueNumber, log) {
   const [owner, name] = repo.split('/');
   try {
     const data = await api.graphql(PARENT_QUERY, { owner, name, number: Number(issueNumber) });
-    return data?.repository?.issue?.parent?.number ?? null;
+    const parent = data?.repository?.issue?.parent;
+    if (!parent?.number || parent.repository?.nameWithOwner?.toLowerCase() !== repo.toLowerCase()) return null;
+    return parent.number;
   } catch (error) {
     log.warning(`Could not read the parent of #${issueNumber}: ${error.message}`);
     return null;
@@ -417,11 +420,12 @@ export async function followUp(input, api, log) {
     return links;
   }
 
-  // One handoff on the parent for its sub-issues blocked at a stage. An open one gains the newly blocked sub-issues.
+  // One handoff on the parent for its sub-issues blocked at a stage. An open one of the stage (also the parent's own,
+  // when it is blocked too) gains the newly blocked sub-issues.
   async function handOffParent({ parent, stage, reason, issues: blocked }) {
     const comments = await api.paginate(`/repos/${repo}/issues/${parent}/comments`);
     const open = comments.filter((comment) => comment.user?.type === 'Bot' && isOpenHandoff(comment.body)
-      && parseResumeMarker(comment.body)?.stage === stage && parseResumeMarker(comment.body)?.issues).at(-1);
+      && parseResumeMarker(comment.body)?.stage === stage).at(-1);
     if (open) {
       const listed = parseIssueList(parseResumeMarker(open.body).issues);
       const merged = parseIssueList([...listed, ...blocked].join(','));
@@ -723,26 +727,37 @@ export async function resume(ctx, api, log, event) {
   if (fields['requested-by'] && !humanLogin(fields['requested-by'])) fields['requested-by'] = '';
   // A parent handoff resumes its stage for the whole milestone and names the sub-issues; from a sub-issue, only that one.
   const blocked = parseIssueList(fields.issues);
-  const remaining = parent ? blocked.filter((item) => item !== Number(target)) : [];
   let scopedInstructions = instructions;
   if (parent) {
     fields.issue = String(target);
   } else if (blocked.length > 0) {
+    fields.issue = '';
     scopedInstructions = [instructions, `Resume the blocked sub-issues ${issueRefs(blocked)} of #${target}: their questions are answered on #${target}.`].filter(Boolean).join('\n');
   }
   const errors = checkFields(fields);
   if (errors.length > 0) return reject(`cannot resume ${fields.stage || 'this stage'}: ${errors.join('; ')}.`);
 
   // Mark the handoff resumed before dispatching, so a second command finds it closed.
-  // A parent handoff resumed from one of its sub-issues stays open for the others.
+  // A parent handoff resumed from one of its sub-issues only drops that sub-issue and stays open for the others. Its
+  // sub-issues resume in parallel, so the list is read again right before each edit and only this one changes.
   const handoff = found?.open ? found.comment : null;
-  const originalBody = handoff?.body ?? '';
-  const markResumed = (line) => (remaining.length > 0
-    ? setHandoffIssues(originalBody, remaining)
-    : setHandoffState(originalBody, 'resumed', line));
+  let originalBody = handoff?.body ?? '';
+  let closes = true;
   const by = parent ? `@${sender} on #${target}` : `@${sender}`;
-  if (handoff) {
-    await api.request('PATCH', `/repos/${repo}/issues/comments/${handoff.id}`, { body: markResumed(`Resumed by ${by}.`) });
+  const currentBody = async () => (await api.request('GET', `/repos/${repo}/issues/comments/${handoff.id}`)).data?.body ?? '';
+  if (handoff && parent) {
+    originalBody = await currentBody();
+    const listed = parseIssueList(parseResumeMarker(originalBody)?.issues);
+    if (!isOpenHandoff(originalBody) || !listed.includes(Number(target))) {
+      return reject(`#${target} was already resumed from the handoff on #${parent}.`);
+    }
+    const rest = listed.filter((item) => item !== Number(target));
+    closes = rest.length === 0;
+    await api.request('PATCH', `/repos/${repo}/issues/comments/${handoff.id}`, {
+      body: closes ? setHandoffState(originalBody, 'resumed', `Resumed by ${by}.`) : setHandoffIssues(originalBody, rest)
+    });
+  } else if (handoff) {
+    await api.request('PATCH', `/repos/${repo}/issues/comments/${handoff.id}`, { body: setHandoffState(originalBody, 'resumed', `Resumed by ${by}.`) });
   }
 
   const summary = [];
@@ -779,15 +794,20 @@ export async function resume(ctx, api, log, event) {
   try {
     const dispatched = await dispatchWorkflow(api, repo, workflow, ref, inputs, log);
     const link = dispatched.url || `${ctx.serverUrl}/${repo}/actions/workflows/${workflow}`;
-    if (handoff && remaining.length === 0) {
-      await api.request('PATCH', `/repos/${repo}/issues/comments/${handoff.id}`, { body: markResumed(`Resumed by ${by} -> ${link}`) });
+    if (handoff && closes) {
+      await api.request('PATCH', `/repos/${repo}/issues/comments/${handoff.id}`, { body: setHandoffState(originalBody, 'resumed', `Resumed by ${by} -> ${link}`) });
     }
     await react('rocket');
     await reply(`resumed **${fields.stage}** -> ${link}${NEXT_STEP[fields.stage] ? ` (then ${NEXT_STEP[fields.stage]})` : ''}.`);
     summary.push(`Dispatched ${workflow} (${fields.stage}) with ${JSON.stringify(dispatched.inputs)} for @${sender}.`);
     return summary;
   } catch (error) {
-    if (handoff) {
+    if (handoff && parent && !closes) {
+      // Put only this sub-issue back, keeping what its siblings changed meanwhile.
+      const now = await currentBody();
+      const listed = parseIssueList(parseResumeMarker(now)?.issues);
+      await api.request('PATCH', `/repos/${repo}/issues/comments/${handoff.id}`, { body: setHandoffIssues(now, [...listed, Number(target)]) });
+    } else if (handoff) {
       await api.request('PATCH', `/repos/${repo}/issues/comments/${handoff.id}`, { body: originalBody });
     }
     await reply(`could not dispatch ${workflow} (${error.status ?? 'error'}); the handoff is still open. Reply \`/ai-resume\` again to retry.`);

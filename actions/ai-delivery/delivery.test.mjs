@@ -277,12 +277,17 @@ describe('decideSuccess', () => {
 describe('dependencies', () => {
   it('reads the dependency notes of a technical plan', () => {
     assert.deepEqual(parseDependencies('## Technical plan\n- Depends on #12: the API.\nblocked by #3, #4 and #5\nSee #7.'), [3, 4, 5, 12]);
+    assert.deepEqual(parseDependencies('* Depends on: #8'), [8]);
+    assert.deepEqual(parseDependencies('It no longer depends on #3.'), []);
     assert.deepEqual(parseDependencies(null), []);
   });
 
   it('follows dependency chains to a blocked issue and survives cycles', () => {
     const waiting = waitingOnBlocked([dependent(1, [2], 'ready'), dependent(2, [1], 'ready'), dependent(3, [4], 'ready'), issue(4, 'technical-blocked')]);
     assert.deepEqual([...waiting], [[3, 4]]);
+    // B reaches the blocked C only through A, which a cycle leads back to.
+    const shape = waitingOnBlocked([dependent(1, [2, 3], 'ready'), dependent(2, [1], 'ready'), issue(3, 'technical-blocked')]);
+    assert.deepEqual([...shape], [[1, 3], [2, 3]]);
   });
 });
 

@@ -269,7 +269,7 @@ export function setHandoffIssues(body, numbers) {
 // `Depends on #3` / `blocked by #3, #4` lines of an issue body (the technical plan's dependency notes).
 export function parseDependencies(body = '') {
   const numbers = [];
-  for (const match of String(body ?? '').matchAll(/\b(?:depends on|blocked by)((?:[\s,]*(?:and\s+)?#[1-9][0-9]*)+)/gi)) {
+  for (const match of String(body ?? '').matchAll(/^[ \t]*(?:[-*][ \t]*)?(?:depends on|blocked by)[ \t]*:?((?:[ \t,]*(?:and[ \t]+)?#[1-9][0-9]*)+)/gim)) {
     for (const ref of match[1].matchAll(/#([1-9][0-9]*)/g)) numbers.push(Number(ref[1]));
   }
   return parseIssueList(numbers.join(','));
@@ -280,25 +280,24 @@ const isBlocked = (issue) => BLOCKED_STATES.some((state) => issue.states.has(sta
 // Issue number -> the blocked issue it waits for, directly or through other dependencies, among the loaded issues.
 export function waitingOnBlocked(issues) {
   const byNumber = new Map(issues.map((issue) => [issue.number, issue]));
-  const memo = new Map();
-  const visit = (number, path) => {
-    if (memo.has(number)) return memo.get(number);
-    if (path.has(number)) return null;
-    path.add(number);
-    let found = null;
-    for (const dependency of byNumber.get(number)?.dependsOn ?? []) {
-      const other = byNumber.get(dependency);
+  // One walk per issue over everything it reaches, so a cycle never hides a blocked issue behind it.
+  const blockedFrom = (root) => {
+    const seen = new Set([root]);
+    const queue = [...(byNumber.get(root)?.dependsOn ?? [])];
+    while (queue.length > 0) {
+      const number = queue.shift();
+      if (seen.has(number)) continue;
+      seen.add(number);
+      const other = byNumber.get(number);
       if (!other) continue;
-      found = isBlocked(other) ? dependency : visit(dependency, path);
-      if (found) break;
+      if (isBlocked(other)) return number;
+      queue.push(...(other.dependsOn ?? []));
     }
-    path.delete(number);
-    memo.set(number, found);
-    return found;
+    return null;
   };
   const waiting = new Map();
   for (const issue of issues) {
-    const on = visit(issue.number, new Set());
+    const on = blockedFrom(issue.number);
     if (on) waiting.set(issue.number, on);
   }
   return waiting;
