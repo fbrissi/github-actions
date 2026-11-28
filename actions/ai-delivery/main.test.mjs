@@ -638,7 +638,36 @@ describe('handoff', () => {
     });
 
     it('reads closing keywords from a pull request body', () => {
-      assert.deepEqual(closingRefs('Closes #224\nfixes: #3, resolved #9 and refs #10'), [3, 9, 224]);
+      assert.deepEqual(closingRefs('Closes #224\n- fixes: #3\nResolved #9 and refs #10\nThis does not fix #12 yet.'), [3, 9, 224]);
+      assert.equal(closingRefs(Array.from({ length: 12 }, (item, index) => `Closes #${index + 1}`).join('\n')).length, 10);
+    });
+
+    it('keeps the lookup going and warns when an issue read fails for another reason', async () => {
+      const warnings = [];
+      const api = fakeApi([
+        ['GET', /^\/repos\/octo\/app\/pulls\/7$/, pull({ body: 'Closes #5\nCloses #6', user: { login: 'frank', type: 'User' } })],
+        ['GET', /^\/repos\/octo\/app\/issues\/5$/, () => { throw Object.assign(new Error('Server Error'), { status: 502 }); }],
+        ['GET', /^\/repos\/octo\/app\/issues\/6$/, { number: 6, milestone: withMarker('M6', 'gina') }]
+      ], () => { throw new Error('GraphQL down'); });
+      const context = await pullRequestContext(api, REPO, 7, { warning: (message) => warnings.push(message) });
+      assert.deepEqual([context.requestedBy, context.source], ['gina', 'marker']);
+      assert.match(warnings.join('\n'), /Could not read issue #5 of PR #7: Server Error/);
+    });
+
+    it('never asks the author of a pull request to approve it when only a fallback found them', async () => {
+      const routes = (pr) => fakeApi([
+        ['GET', /^\/repos\/octo\/app\/pulls\/7$/, pr],
+        ['GET', /^\/repos\/octo\/app\/issues\/5$/, { number: 5, milestone: null, user: { login: 'frank', type: 'User' } }],
+        ['GET', /^\/repos\/octo\/app\/issues\/7\/comments$/, []],
+        ['POST', /^\/repos\/octo\/app\/issues\/7\/comments$/, {}],
+        ['POST', /requested_reviewers$/, {}]
+      ]);
+      const own = routes(pull({ body: 'Closes #5', user: { login: 'frank', type: 'User' } }));
+      assert.match((await requestReview(ctxFor({ pr: '7' }), own, silent))[0], /No requester found/);
+      assert.equal(posts(own, /comments$/).length, 0);
+      const other = routes(pull({ body: 'Closes #5' }));
+      await requestReview(ctxFor({ pr: '7' }), other, silent);
+      assert.deepEqual(posts(other, /requested_reviewers$/)[0].body, { reviewers: ['frank'] });
     });
   });
 

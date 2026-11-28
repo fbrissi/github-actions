@@ -241,14 +241,15 @@ const CLOSING_ISSUES = `query($owner: String!, $repo: String!, $number: Int!) {
 // as text only: GitHub links closing issues only for pull requests into the default branch.
 export function closingRefs(body = '') {
   const numbers = [];
-  for (const match of String(body ?? '').matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#([1-9][0-9]*)\b/gi)) numbers.push(Number(match[1]));
-  return parseIssueList(numbers.join(','));
+  // At the start of a line (or a list item), as PR templates write them, so prose such as "does not fix #12" is skipped.
+  for (const match of String(body ?? '').matchAll(/^[ \t]*(?:[-*][ \t]*)?(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]*:?[ \t]+#([1-9][0-9]*)\b/gim)) numbers.push(Number(match[1]));
+  return parseIssueList(numbers.join(',')).slice(0, 10);
 }
 
 // The requester of a pull request's flow, first found: the requested-by marker of the pull request's milestone, of
 // the milestones of the issues it closes (linked, or named in its body), then a person assigned to or opening one of
-// those issues, then the pull request's author when a person.
-export async function pullRequestContext(api, repo, prNumber) {
+// those issues, then the pull request's author when a person. `source` says which: `marker`, `issue`, or `author`.
+export async function pullRequestContext(api, repo, prNumber, log = null) {
   const { data: pr } = await api.request('GET', `/repos/${repo}/pulls/${prNumber}`);
   const candidates = pr.milestone ? [pr.milestone] : [];
   const linked = [];
@@ -272,21 +273,23 @@ export async function pullRequestContext(api, repo, prNumber) {
         if (!issue || issue.pull_request) continue;
         issues.push(issue);
         if (issue.milestone) candidates.push(issue.milestone);
-      } catch {
-        // An issue the token cannot read is skipped.
+      } catch (error) {
+        // An issue the token cannot read, or that is gone, is skipped; other errors are reported and skipped too.
+        if (![403, 404].includes(error.status)) log?.warning(`Could not read issue #${number} of PR #${prNumber}: ${error.message}`);
       }
     }
   }
   const withRequester = candidates.find((milestone) => parseRequestedBy(milestone.description));
   const person = (users) => users.map((user) => humanLogin(user?.type === 'Bot' ? '' : user?.login ?? '')).find(Boolean) ?? '';
-  const requestedBy = parseRequestedBy(withRequester?.description)
-    || person(issues.flatMap((issue) => issue.assignees ?? []))
-    || person(issues.map((issue) => issue.user))
-    || person([pr.user]);
+  const marker = parseRequestedBy(withRequester?.description);
+  const fromIssue = person(issues.flatMap((issue) => issue.assignees ?? [])) || person(issues.map((issue) => issue.user));
+  const fromAuthor = person([pr.user]);
+  const requestedBy = marker || fromIssue || fromAuthor;
   return {
     pr,
     milestone: (withRequester ?? candidates[0])?.title ?? '',
-    requestedBy
+    requestedBy,
+    source: marker ? 'marker' : fromIssue ? 'issue' : fromAuthor ? 'author' : ''
   };
 }
 
@@ -647,7 +650,7 @@ export async function followUp(input, api, log) {
   return summary;
 }
 
-export async function handoff(ctx, api) {
+export async function handoff(ctx, api, log = null) {
   const { repo } = ctx;
   if (!STAGES.includes(ctx.task)) throw new Error(`Unsupported stage '${ctx.task}'. Use one of: ${STAGES.join(', ')}.`);
   const config = settings(ctx);
@@ -660,7 +663,7 @@ export async function handoff(ctx, api) {
   let { milestone } = ctx;
   let requestedBy = humanLogin(ctx['requested-by']);
   if (number(ctx.pr)) {
-    const context = await pullRequestContext(api, repo, ctx.pr);
+    const context = await pullRequestContext(api, repo, ctx.pr, log);
     milestone ||= context.milestone;
     requestedBy ||= context.requestedBy;
   }
@@ -925,11 +928,13 @@ export async function resume(ctx, api, log, event) {
   }
 }
 
-export async function requestReview(ctx, api) {
+export async function requestReview(ctx, api, log = null) {
   const { repo } = ctx;
   if (!number(ctx.pr)) throw new Error("The request-review command requires 'pr'.");
-  const { pr, requestedBy } = await pullRequestContext(api, repo, ctx.pr);
-  const login = humanLogin(ctx['requested-by']) || requestedBy;
+  const { pr, requestedBy, source } = await pullRequestContext(api, repo, ctx.pr, log);
+  // A fallback that is the pull request's author cannot approve it: never ask them.
+  const fallbackIsAuthor = source !== 'marker' && requestedBy.toLowerCase() === String(pr.user?.login ?? '').toLowerCase();
+  const login = humanLogin(ctx['requested-by']) || (fallbackIsAuthor ? '' : requestedBy);
   if (!login) return [`No requester found for PR #${ctx.pr}; nobody was asked to review.`];
   const comments = await api.paginate(`/repos/${repo}/issues/${ctx.pr}/comments`);
   const asked = comments.filter((comment) => comment.user?.type === 'Bot' && comment.body?.includes('<!-- merge-decision review-requested'));
