@@ -850,6 +850,13 @@ Reply `/ai-resume` (optionally with instructions on the next lines) to continue:
 plus a collapsed `gh workflow run ...` fallback. An open handoff (`state=open`) for the same stage is never posted
 twice. Without access to sub-issues (the parent cannot be read), each blocked issue gets its own handoff.
 
+When business or technical refinement runs again successfully (for example after one `/ai-resume` answered a question
+that several per-issue handoffs of a Jira milestone share), the follow-up resolves that stage's open handoffs, posted
+by `bot-login` or `trusted-bots`, on the issues it no longer leaves blocked: `state=resolved`, with
+`Resolved: <stage> ran again (<run link>) and this issue is no longer blocked.` in place of the reply line. A parent's
+handoff drops its unblocked sub-issues and is resolved once none is left. Handoffs of other stages and of issues still
+blocked stay open; a resolved handoff is closed like a resumed one.
+
 ### Resume
 
 Answer the questions where they were asked, then reply on the issue or pull request with a new comment whose first

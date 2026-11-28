@@ -4,6 +4,7 @@
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
+  BLOCKED_STAGE,
   NEXT_STEP,
   STAGES,
   blockerText,
@@ -481,6 +482,40 @@ export async function followUp(input, api, log) {
     });
     await api.request('POST', `/repos/${repo}/issues/${target}/comments`, { body });
     summary.push(`Handed ${stage} off on #${target} (${reason}).`);
+  }
+
+  // A refinement stage that ran again resolves its own open handoffs on the issues it no longer leaves blocked: the one
+  // resume of a question several issues share re-runs the stage for all of them, so their other handoffs are stale.
+  // A parent handoff drops the sub-issues that are unblocked and closes once none is left. Other stages' handoffs and
+  // those of issues still blocked stay open.
+  if (result === 'success' && ['business-refinement', 'technical-refinement'].includes(ctx.task)) {
+    const blockedState = Object.keys(BLOCKED_STAGE).find((state) => BLOCKED_STAGE[state] === ctx.task);
+    const stillBlocked = new Set(issues.filter((issue) => issue.states.has(blockedState)).map((issue) => issue.number));
+    const unblocked = new Set(issues.filter((issue) => !stillBlocked.has(issue.number)).map((issue) => issue.number));
+    const own = [ctx['bot-login'], ...words(ctx['trusted-bots'])].filter(Boolean).map((login) => login.toLowerCase());
+    const editable = (comment) => (own.length > 0 ? own.includes(comment.user?.login?.toLowerCase() ?? '') : comment.user?.type === 'Bot');
+    const line = `Resolved: ${ctx.task} ran again${ctx.runUrl ? ` (${ctx.runUrl})` : ''} and this issue is no longer blocked.`;
+    for (const issue of issues) {
+      const comments = await api.paginate(`/repos/${repo}/issues/${issue.number}/comments`);
+      for (const comment of comments) {
+        const fields = parseResumeMarker(comment.body);
+        if (!fields || fields.stage !== ctx.task || !editable(comment) || !isOpenHandoff(comment.body)) continue;
+        const listed = parseIssueList(fields.issues);
+        const rest = listed.filter((number) => !unblocked.has(number));
+        const selfBlocked = stillBlocked.has(issue.number) && (!listed.length || Number(fields.issue) === issue.number);
+        if (selfBlocked && rest.length === listed.length) continue;
+        let body;
+        if (rest.length > 0 || selfBlocked) {
+          if (rest.length === listed.length) continue;
+          body = setHandoffIssues(comment.body, rest);
+          summary.push(`Dropped ${issueRefs(listed.filter((number) => !rest.includes(number)))} from the open ${ctx.task} handoff on #${issue.number}: no longer blocked.`);
+        } else {
+          body = setHandoffState(comment.body, 'resolved', line);
+          summary.push(`Resolved the open ${ctx.task} handoff on #${issue.number}: no longer blocked.`);
+        }
+        await api.request('PATCH', `/repos/${repo}/issues/comments/${comment.id}`, { body });
+      }
+    }
   }
 
   // Blocked sub-issues are handed off together on their parent, where their questions are; the others on their own.

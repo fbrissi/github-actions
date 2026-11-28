@@ -241,6 +241,69 @@ describe('followUp', () => {
     assert.match(api.calls.find((call) => call.method === 'PATCH' && call.path.endsWith('comments/71')).body.body, /issue=9 .*issues=4 state=open/);
   });
 
+  describe('stale handoffs', () => {
+    const bot = { login: 'agent[bot]', type: 'Bot' };
+    const handoffOn = (id, stage, fields = {}, user = bot) => ({ id, user, body: buildHandoff({ stage, milestone: 'JIRA:DEV-1', workflow: 'ai-tech.yml', ...fields }) });
+    const repoWith = (issues, commentsByIssue) => milestoneRepo({
+      issues,
+      extra: [
+        ['GET', /issues\/(\d+)\/comments$/, (match) => commentsByIssue[match[1]] ?? []],
+        ['PATCH', /issues\/comments\/\d+$/, {}]
+      ]
+    });
+    const patched = (api, id) => api.calls.filter((call) => call.method === 'PATCH' && call.path.endsWith(`comments/${id}`));
+
+    it('resolves the other per-issue handoffs once the stage ran again, keeping the still blocked one and other stages', async () => {
+      const resumed = handoffOn(1, 'technical-refinement', { issue: 4 });
+      resumed.body = setHandoffState(resumed.body, 'resumed', 'Resumed by @bob.');
+      const api = repoWith(
+        [{ number: 4, labels: [label('status:needs-review')] }, { number: 5, labels: [label('status:needs-review')] }, { number: 6, labels: [label('status:technical-blocked')] }],
+        {
+          4: [resumed],
+          5: [handoffOn(2, 'technical-refinement', { issue: 5 }), handoffOn(3, 'business-refinement', { issue: 5 }), handoffOn(4, 'technical-refinement', { issue: 5 }, { login: 'reviewer[bot]', type: 'Bot' })],
+          6: [handoffOn(5, 'technical-refinement', { issue: 6 })]
+        }
+      );
+      const summary = (await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1', 'bot-login': 'agent[bot]' }), api, silent)).join('\n');
+      const [resolved] = patched(api, 2);
+      assert.match(resolved.body.body, /state=resolved -->/);
+      assert.match(resolved.body.body, /^Resolved: technical-refinement ran again \(https:\/\/github\.com\/octo\/app\/actions\/runs\/42\) and this issue is no longer blocked\.$/m);
+      for (const id of [1, 3, 4, 5]) assert.equal(patched(api, id).length, 0, `comment ${id}`);
+      // The still blocked issue keeps its open handoff and gets no new one.
+      assert.equal(posts(api, /issues\/6\/comments$/).length, 0);
+      assert.match(summary, /Resolved the open technical-refinement handoff on #5/);
+    });
+
+    it('drops unblocked sub-issues from a parent handoff and resolves it when none is left', async () => {
+      const issues = (blocked) => [
+        { number: 4, labels: [label('status:needs-review')] },
+        { number: 5, labels: [label(blocked ? 'status:technical-blocked' : 'status:needs-review')] },
+        { number: 9, labels: [] }
+      ];
+      const shrink = repoWith(issues(true), { 9: [handoffOn(7, 'technical-refinement', { issues: [4, 5] })] });
+      await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), shrink, silent);
+      assert.match(patched(shrink, 7)[0].body.body, /issues=5 state=open/);
+      const close = repoWith(issues(false), { 9: [handoffOn(7, 'technical-refinement', { issues: [4, 5] })] });
+      await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), close, silent);
+      assert.match(patched(close, 7)[0].body.body, /issues=4,5 state=resolved/);
+    });
+
+    it('keeps the handoff of a blocked parent while dropping its unblocked sub-issues', async () => {
+      const api = repoWith(
+        [{ number: 4, labels: [label('status:needs-review')] }, { number: 9, labels: [label('status:technical-blocked')] }],
+        { 9: [handoffOn(7, 'technical-refinement', { issue: 9, issues: [4] })] }
+      );
+      await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent);
+      assert.match(patched(api, 7)[0].body.body, /issue=9 .*issues= state=open/);
+    });
+
+    it('resolves nothing after readiness review, which does not answer questions', async () => {
+      const api = repoWith([{ number: 5, labels: [label('status:ready')] }], { 5: [handoffOn(2, 'technical-refinement', { issue: 5 })] });
+      await followUp(ctxFor({ task: 'readiness-review', milestone: 'JIRA:DEV-1' }), api, silent);
+      assert.equal(patched(api, 2).length, 0);
+    });
+  });
+
   it('holds orchestration while every ready issue waits for a blocked one', async () => {
     const api = milestoneRepo({
       issues: [

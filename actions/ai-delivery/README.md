@@ -18,7 +18,7 @@ directly only to build your own variant of them.
 |---|---|---|
 | `<!-- ai-delivery requested-by=<login> -->` | milestone description | Person who started the flow; never a bot. |
 | `<!-- ai-delivery-dispatches <stage>=<n> ... send-backs=<n> -->` | milestone description | Automatic dispatches per stage and send-backs to an earlier refinement stage (loop guards); a resume removes it. |
-| `<!-- ai-resume stage=... milestone=... issue=... pr=... requested-by=... branch=... base=... jira=... label=... workflow=... issues=... state=open -->` | handoff comment, after the ``Reply `/ai-resume` ...`` line | What to dispatch on resume; `state` turns `resumed` when a command resumes it. `issues` lists the blocked sub-issues of a parent's handoff. Values are percent-encoded. |
+| `<!-- ai-resume stage=... milestone=... issue=... pr=... requested-by=... branch=... base=... jira=... label=... workflow=... issues=... state=open -->` | handoff comment, after the ``Reply `/ai-resume` ...`` line | What to dispatch on resume; `state` turns `resumed` when a command resumes it, and `resolved` when its refinement stage ran again and left the issue unblocked. `issues` lists the blocked sub-issues of a parent's handoff. Values are percent-encoded. |
 | `<!-- merge-decision review-requested=<login> -->` | pull request comment | Deduplicates the review request. |
 
 ## Stage callers
@@ -85,7 +85,7 @@ A handoff for the stage of the running workflow names that caller's own file (fr
 | `profile` | `docs/ai/delivery.md` | Delivery profile on the default branch read for the Project lines. |
 | `chain` | `true` | `follow-up` dispatches the next stage; `false` only hands off. |
 | `escalation-label` | `ai:needs-human` | Escalation label; a `pr-fix` resume removes it. |
-| `bot-login`, `trusted-bots` | `""` | `resume`: bot logins whose handoff comments may be resumed. `follow-up`: the only bots whose open parent handoff it edits (empty: any bot). |
+| `bot-login`, `trusted-bots` | `""` | `resume`: bot logins whose handoff comments may be resumed. `follow-up`: the only bots whose open handoffs it edits, when it adds sub-issues to a parent's handoff or resolves the handoffs of issues a refinement no longer leaves blocked (empty: any bot). |
 | `jira-base-url` | `""` | Links the Jira ticket in business refinement handoffs. |
 | `required-approvals` | `1` | `request-review`: approvals the pull request needs. |
 
