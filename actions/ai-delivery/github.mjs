@@ -1,9 +1,32 @@
 // Minimal GitHub REST and GraphQL client on fetch, so the scripts need no dependencies.
 
-export function createClient({ token, apiUrl = 'https://api.github.com', graphqlUrl = '', fetchImpl = globalThis.fetch }) {
+const TRANSIENT_STATUSES = new Set([500, 502, 503, 504]);
+const RETRY_DELAYS_MS = [2000, 5000];
+
+export function createClient({
+  token,
+  apiUrl = 'https://api.github.com',
+  graphqlUrl = '',
+  fetchImpl = globalThis.fetch,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+}) {
   const base = apiUrl.replace(/\/$/, '');
 
-  async function request(method, path, body) {
+  // Reads (GET and GraphQL queries) are retried on a transient server or network error; writes are not, because a
+  // failed response does not prove the write did not happen.
+  async function request(method, path, body, { retry = method === 'GET' } = {}) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await send(method, path, body);
+      } catch (error) {
+        const transient = error.status === undefined || TRANSIENT_STATUSES.has(error.status);
+        if (!retry || !transient || attempt >= RETRY_DELAYS_MS.length) throw error;
+        await sleep(RETRY_DELAYS_MS[attempt]);
+      }
+    }
+  }
+
+  async function send(method, path, body) {
     const url = path.startsWith('https://') || path.startsWith('http://') ? path : `${base}${path}`;
     const response = await fetchImpl(url, {
       method,
@@ -47,7 +70,8 @@ export function createClient({ token, apiUrl = 'https://api.github.com', graphql
   }
 
   async function graphql(query, variables) {
-    const { data } = await request('POST', graphqlUrl || `${base}/graphql`, { query, variables });
+    const retry = !/^\s*mutation\b/.test(query);
+    const { data } = await request('POST', graphqlUrl || `${base}/graphql`, { query, variables }, { retry });
     if (data?.errors?.length) throw new Error(`GraphQL failed: ${data.errors.map((error) => error.message).join('; ')}`);
     return data.data;
   }

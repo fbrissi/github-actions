@@ -32,6 +32,11 @@ merging a pull request that adds one tags the release and moves the major tag.
   more times, 15 seconds apart, with a warning per retry, so a transient registry error (`EHOSTUNREACH`) no longer fails
   the run and hands it off to a person. A command that fails three times still fails the job.
 
+- **Transient GitHub errors no longer stall the loop:** the shared API client of `ai-delivery`, `pr-gate`, and
+  `social-content` retries reads (GET and GraphQL queries) twice, after 2 s and 5 s, on a 500, 502, 503, or 504 response
+  or a network error. Writes and mutations are not retried, so a comment or dispatch is never posted twice. Before, one
+  502 in the QA join meant the Merge Decision was never dispatched for an approved pull request.
+
 ## v1.25.0
 
 - **Campaign assets in social content:** the social workflows default `skills-ref` to fbrissi/ai-skills `v0.18.0`. A profile

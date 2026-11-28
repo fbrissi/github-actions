@@ -989,6 +989,47 @@ describe('createClient', () => {
     assert.deepEqual(await client.paginate('/items'), [1, 2, 3]);
     await assert.rejects(client.request('GET', '/other'), (error) => error.status === 403 && /Nope/.test(error.message));
   });
+
+  it('retries reads on a transient server or network error, never writes or client errors', async () => {
+    const waits = [];
+    const sleep = async (ms) => { waits.push(ms); };
+    const flaky = (failures) => {
+      const calls = [];
+      const fetchImpl = async (url, init) => {
+        calls.push(`${init.method} ${url}`);
+        const failure = failures.shift();
+        if (failure === 'network') throw new TypeError('fetch failed');
+        if (failure) return new Response(JSON.stringify({ message: 'Server Error' }), { status: failure });
+        return new Response(JSON.stringify({ data: { ok: true } }), { status: 200 });
+      };
+      return { calls, client: createClient({ token: 't', apiUrl: 'https://api.test', fetchImpl, sleep }) };
+    };
+
+    const read = flaky([502, 'network']);
+    assert.equal((await read.client.request('GET', '/repos/octo/app')).status, 200);
+    assert.equal(read.calls.length, 3);
+    assert.deepEqual(waits, [2000, 5000]);
+
+    const exhausted = flaky([502, 503, 504]);
+    await assert.rejects(exhausted.client.request('GET', '/repos/octo/app'), (error) => error.status === 504);
+    assert.equal(exhausted.calls.length, 3);
+
+    const missing = flaky([404]);
+    await assert.rejects(missing.client.request('GET', '/repos/octo/app'), (error) => error.status === 404);
+    assert.equal(missing.calls.length, 1);
+
+    const write = flaky([502]);
+    await assert.rejects(write.client.request('POST', '/repos/octo/app/issues/1/comments', { body: 'x' }), (error) => error.status === 502);
+    assert.equal(write.calls.length, 1);
+
+    const query = flaky([502]);
+    assert.deepEqual(await query.client.graphql('query { viewer { login } }', {}), { ok: true });
+    assert.equal(query.calls.length, 2);
+
+    const mutation = flaky([502]);
+    await assert.rejects(mutation.client.graphql('mutation { addComment { id } }', {}), (error) => error.status === 502);
+    assert.equal(mutation.calls.length, 1);
+  });
 });
 
 describe('followUp project status', () => {
