@@ -67,6 +67,7 @@ export const BLOCKED_STAGE = {
   'business-blocked': 'business-refinement',
   'technical-blocked': 'technical-refinement'
 };
+const BLOCKED_STATES = Object.keys(BLOCKED_STAGE);
 
 const WORKFLOW_FILE = /^[A-Za-z0-9_.-]+\.ya?ml$/;
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
@@ -160,7 +161,7 @@ export function issueStates(labelNames, statusLabels) {
 }
 
 // Marker values are percent-encoded so titles with spaces or "-->" cannot break the comment.
-export const encodeValue = (value = '') => encodeURIComponent(String(value)).replace(/%3A/gi, ':').replace(/%2F/gi, '/').replace(/%40/gi, '@');
+export const encodeValue = (value = '') => encodeURIComponent(String(value)).replace(/%3A/gi, ':').replace(/%2F/gi, '/').replace(/%40/gi, '@').replace(/%2C/gi, ',');
 export function decodeValue(value = '') {
   try {
     return decodeURIComponent(value);
@@ -219,7 +220,8 @@ export function upsertDispatchCounts(description = '', counts = {}) {
   return text ? `${text.replace(/\s+$/, '')}\n\n${marker}` : marker;
 }
 
-export const MARKER_FIELDS = ['stage', 'milestone', 'issue', 'pr', 'requested-by', 'branch', 'base', 'jira', 'label', 'workflow', 'state'];
+// `issues` lists the blocked sub-issues of a parent handoff; a resume on the parent resumes them all.
+export const MARKER_FIELDS = ['stage', 'milestone', 'issue', 'pr', 'requested-by', 'branch', 'base', 'jira', 'label', 'workflow', 'issues', 'state'];
 const RESUME_MARKER = /<!-- ai-resume ([^>]*?) -->/;
 
 export function formatResumeMarker(fields) {
@@ -249,6 +251,57 @@ export function setHandoffState(body, state, line) {
   if (!fields) return body;
   const next = body.replace(RESUME_MARKER, formatResumeMarker({ ...fields, state }));
   return line ? next.replace(RESUME_LINE, line) : next;
+}
+
+// `issues` marker value <-> issue numbers.
+export const parseIssueList = (value = '') => [...new Set(String(value ?? '').split(',').map((item) => item.trim().replace(/^#/, ''))
+  .filter((item) => /^[1-9][0-9]*$/.test(item)).map(Number))].sort((a, b) => a - b);
+export const formatIssueList = (numbers = []) => parseIssueList(numbers.join(',')).join(',');
+export const issueRefs = (numbers = []) => parseIssueList(numbers.join(',')).map((item) => `#${item}`).join(', ');
+
+// Replaces the `issues` of a handoff marker, leaving the rest of the comment as it is.
+export function setHandoffIssues(body, numbers) {
+  const fields = parseResumeMarker(body);
+  if (!fields) return body;
+  return body.replace(RESUME_MARKER, formatResumeMarker({ ...fields, issues: formatIssueList(numbers) }));
+}
+
+// `Depends on #3` / `blocked by #3, #4` lines of an issue body (the technical plan's dependency notes).
+export function parseDependencies(body = '') {
+  const numbers = [];
+  for (const match of String(body ?? '').matchAll(/\b(?:depends on|blocked by)((?:[\s,]*(?:and\s+)?#[1-9][0-9]*)+)/gi)) {
+    for (const ref of match[1].matchAll(/#([1-9][0-9]*)/g)) numbers.push(Number(ref[1]));
+  }
+  return parseIssueList(numbers.join(','));
+}
+
+const isBlocked = (issue) => BLOCKED_STATES.some((state) => issue.states.has(state));
+
+// Issue number -> the blocked issue it waits for, directly or through other dependencies, among the loaded issues.
+export function waitingOnBlocked(issues) {
+  const byNumber = new Map(issues.map((issue) => [issue.number, issue]));
+  const memo = new Map();
+  const visit = (number, path) => {
+    if (memo.has(number)) return memo.get(number);
+    if (path.has(number)) return null;
+    path.add(number);
+    let found = null;
+    for (const dependency of byNumber.get(number)?.dependsOn ?? []) {
+      const other = byNumber.get(dependency);
+      if (!other) continue;
+      found = isBlocked(other) ? dependency : visit(dependency, path);
+      if (found) break;
+    }
+    path.delete(number);
+    memo.set(number, found);
+    return found;
+  };
+  const waiting = new Map();
+  for (const issue of issues) {
+    const on = visit(issue.number, new Set());
+    if (on) waiting.set(issue.number, on);
+  }
+  return waiting;
 }
 
 // Skill and agent names a blocker comment may use as its stage, mapped to the stage they resume.
@@ -347,10 +400,16 @@ export function buildHandoff({
   workflow,
   blocker = '',
   links = [],
-  markers = []
+  markers = [],
+  issues = []
 }) {
-  const fields = { stage, milestone, issue: String(issue || ''), pr: String(pr || ''), 'requested-by': humanLogin(requestedBy), branch, base, jira, label, workflow, state: 'open' };
-  const where = [milestone && `milestone \`${milestone}\``, pr ? `pull request #${pr}` : issue && `issue #${issue}`].filter(Boolean).join(', ');
+  const fields = { stage, milestone, issue: String(issue || ''), pr: String(pr || ''), 'requested-by': humanLogin(requestedBy), branch, base, jira, label, workflow, issues: formatIssueList(issues), state: 'open' };
+  const blockedIssues = parseIssueList(fields.issues);
+  const where = [
+    milestone && `milestone \`${milestone}\``,
+    pr ? `pull request #${pr}` : issue && `issue #${issue}`,
+    blockedIssues.length > 0 && `${blockedIssues.length === 1 ? 'sub-issue' : 'sub-issues'} ${issueRefs(blockedIssues)}`
+  ].filter(Boolean).join(', ');
   const mention = fields['requested-by'] ? `@${fields['requested-by']} ` : '';
   const command = resumeCommand(workflow, dispatchInputs(stage, resumeValues(fields)), { removeLabel: stage === 'pr-fix' ? label : '', pr });
   const body = [
@@ -360,7 +419,9 @@ export function buildHandoff({
     ...lines(blocker).slice(0, 3),
     ...(links.length > 0 ? ['', `Questions and details: ${links.join(', ')}`] : []),
     '',
-    'Answer where the questions are, then resume.',
+    blockedIssues.length > 0
+      ? `Answer the questions here, then resume: a resume here resumes ${issueRefs(blockedIssues)}, and one on a sub-issue resumes only that one.`
+      : 'Answer where the questions are, then resume.',
     `Reply \`/ai-resume\` (optionally with instructions on the next lines) to continue: ${stage} -> ${NEXT_STEP[stage]}.`,
     formatResumeMarker(fields),
     '',
@@ -394,28 +455,38 @@ function blockedHandoffs(issues, states) {
   return handoffs;
 }
 
-// What to do after a successful stage run, from the status labels of the issues in scope.
-export function decideSuccess({ task, issues, pr = null, escalated = false, resolved = null }) {
-  const decision = { handoffs: [], dispatch: null, release: [] };
-  const dispatch = (stage, state) => {
-    decision.dispatch = { stage, issues: statesOf(issues, state).map((issue) => issue.number) };
-  };
-  const any = (state) => statesOf(issues, state).length > 0;
+// The stages a refinement stage chains to, in order: the first with issues in its state is dispatched.
+const NEXT_STAGES = {
+  'business-refinement': [['technical-refinement', 'needs-technical-refinement'], ['readiness-review', 'needs-review']],
+  'technical-refinement': [['business-refinement', 'needs-business-refinement'], ['readiness-review', 'needs-review']],
+  'readiness-review': [['business-refinement', 'needs-business-refinement'], ['technical-refinement', 'needs-technical-refinement'], ['orchestrate', 'ready']]
+};
+const HANDED_OFF = {
+  'business-refinement': ['business-blocked'],
+  'technical-refinement': ['technical-blocked'],
+  'readiness-review': ['business-blocked', 'technical-blocked']
+};
 
-  if (task === 'business-refinement') {
-    decision.handoffs = blockedHandoffs(issues, ['business-blocked']);
-    if (decision.handoffs.length === 0 && any('needs-technical-refinement')) dispatch('technical-refinement', 'needs-technical-refinement');
-  } else if (task === 'technical-refinement') {
-    decision.handoffs = blockedHandoffs(issues, ['technical-blocked']);
-    if (decision.handoffs.length > 0) return decision;
-    if (any('needs-business-refinement')) dispatch('business-refinement', 'needs-business-refinement');
-    else if (any('needs-review')) dispatch('readiness-review', 'needs-review');
-  } else if (task === 'readiness-review') {
-    decision.handoffs = blockedHandoffs(issues, ['business-blocked', 'technical-blocked']);
-    if (decision.handoffs.length > 0) return decision;
-    if (any('needs-business-refinement')) dispatch('business-refinement', 'needs-business-refinement');
-    else if (any('needs-technical-refinement')) dispatch('technical-refinement', 'needs-technical-refinement');
-    else if (any('ready')) dispatch('orchestrate', 'ready');
+// What to do after a successful stage run, from the status labels of the issues in scope. A blocked issue only stops
+// itself: it gets its handoff while the other issues chain on. Orchestration is dispatched only for ready issues that
+// do not wait, through their dependencies, for a blocked issue; those are listed in `held`.
+export function decideSuccess({ task, issues, pr = null, escalated = false, resolved = null }) {
+  const decision = { handoffs: [], dispatch: null, release: [], held: [] };
+
+  if (NEXT_STAGES[task]) {
+    decision.handoffs = blockedHandoffs(issues, HANDED_OFF[task]);
+    const waiting = waitingOnBlocked(issues);
+    for (const [stage, state] of NEXT_STAGES[task]) {
+      let candidates = statesOf(issues, state);
+      if (stage === 'orchestrate') {
+        decision.held = candidates.filter((issue) => waiting.has(issue.number)).map((issue) => ({ issue: issue.number, on: waiting.get(issue.number) }));
+        candidates = candidates.filter((issue) => !waiting.has(issue.number));
+      }
+      if (candidates.length > 0) {
+        decision.dispatch = { stage, issues: candidates.map((issue) => issue.number) };
+        break;
+      }
+    }
   } else if (task === 'implement') {
     const [issue] = issues;
     if (!issue) return decision;
@@ -445,11 +516,14 @@ export function decideFailure({ task, issues, pr = null }) {
   return decision;
 }
 
-export function blockerText(reason, { stage, task, issue, labels, runUrl, limit, count, error, failedStage, result }) {
+export function blockerText(reason, { stage, task, issue, issues, labels, runUrl, limit, count, error, failedStage, result }) {
   if (reason === 'failed') return `The ${task} run ${result === 'cancelled' ? 'was cancelled or timed out' : 'failed'}: ${runUrl}`;
   if (reason.startsWith('blocked:')) {
     const state = reason.slice('blocked:'.length);
-    return `Issue #${issue} is labeled \`${labels[state]}\`: ${stage} needs answers before the flow can continue.`;
+    if (issues?.length > 0) {
+      return `${issues.length === 1 ? 'Sub-issue' : 'Sub-issues'} ${issueRefs(issues)} ${issues.length === 1 ? 'is' : 'are'} labeled \`${labels[state]}\`: ${stage} needs the answers to the questions on this parent issue (#${issue}) before ${issues.length === 1 ? 'it continues' : 'they continue'}. The other issues of the milestone go on.`;
+    }
+    return `Issue #${issue} is labeled \`${labels[state]}\`: ${stage} needs answers before it continues. The other issues of the milestone go on.`;
   }
   if (reason === 'escalated') return `The implementation of issue #${issue} was escalated to a human (${runUrl}).`;
   if (reason === 'no-pr' && task === 'issue-resolve') return `The issue-resolve run of issue #${issue} ended without a pull request or a blocker comment (${runUrl}).`;

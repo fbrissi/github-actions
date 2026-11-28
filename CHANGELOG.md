@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.26.0
+
+- **A blocked issue no longer stalls its milestone:** after business refinement, technical refinement, or readiness
+  review, the AI Task follow-up hands off each blocked issue and still dispatches the next stage for the others (business
+  refinement now also goes on to readiness review when nothing waits for technical refinement). Orchestration is
+  dispatched only for a `ready` issue that does not depend (`Depends on #<n>` or `blocked by #<n>`, directly or through
+  other issues) on a blocked one; the summary lists the held issues. The loop guard and the send-back limit are unchanged.
+- **Questions and handoffs on the parent:** blocked sub-issues share one handoff per stage on their parent issue, which
+  links the parent's `ai-delivery blocker` comment and lists them in its marker (`issues=4,5`); a sub-issue blocked later
+  joins the open handoff. `/ai-resume` on the parent resumes the stage once for the milestone with an instruction line
+  naming those sub-issues; on a sub-issue it resumes only that one, scoped to it, and the parent's handoff stays open for
+  the rest. Issues without a parent keep their own handoff, and technical-refinement handoffs of a Jira source now link
+  the Jira ticket too. Pair with fbrissi/ai-skills `v0.19.0`, whose refinement keeps the original issue as the parent
+  and asks the questions there.
+
 ## v1.25.0
 
 - **Campaign assets in social content:** the social workflows default `skills-ref` to fbrissi/ai-skills `v0.18.0`. A profile

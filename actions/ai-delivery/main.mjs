@@ -17,12 +17,15 @@ import {
   isGitBranch,
   isWorkflowFile,
   isOpenHandoff,
+  issueRefs,
   issueStates,
   jiraKeyOf,
   keyFromMilestone,
   lines,
   milestoneFromKey,
+  parseDependencies,
   parseDispatchCounts,
+  parseIssueList,
   parseProfileProject,
   parseProject,
   parseProjectStatusOptions,
@@ -33,6 +36,7 @@ import {
   parseStatusLabels,
   resumeValues,
   SEND_BACKS,
+  setHandoffIssues,
   setHandoffState,
   upsertDispatchCounts,
   upsertRequestedBy,
@@ -170,6 +174,30 @@ async function setMilestoneDescription(api, repo, milestone, description) {
 }
 
 const BLOCKER_COMMENT = /<!--\s*ai-delivery blocker\b/;
+
+const PARENT_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issue(number: $number) { parent { number } } }
+}`;
+
+// The parent issue of a GitHub sub-issue, or null. Refinement keeps the original request as the parent, where the
+// questions of its sub-issues are asked once. Without access to sub-issues, issues are handled on their own.
+export async function parentIssue(api, repo, issueNumber, log) {
+  const [owner, name] = repo.split('/');
+  try {
+    const data = await api.graphql(PARENT_QUERY, { owner, name, number: Number(issueNumber) });
+    return data?.repository?.issue?.parent?.number ?? null;
+  } catch (error) {
+    log.warning(`Could not read the parent of #${issueNumber}: ${error.message}`);
+    return null;
+  }
+}
+
+// The newest blocker comment (`<!-- ai-delivery blocker stage=<stage>`) of a stage, else the newest comment that is not a handoff.
+function questionComment(comments, stage) {
+  const marker = new RegExp(`<!--\\s*ai-delivery blocker stage=${stage}\\b`);
+  return comments.filter((comment) => marker.test(comment.body ?? '')).at(-1)
+    ?? comments.filter((comment) => !parseResumeMarker(comment.body)).at(-1);
+}
 
 // Whether an issue-resolve run left something for its issue: the issue closed, an open pull request that references it,
 // or a blocker comment (`<!-- ai-delivery blocker`) posted since this run was created. Other comments (a resume reply,
@@ -320,7 +348,11 @@ export async function followUp(input, api, log) {
       .filter((issue) => !issue.pull_request);
   }
   const issues = rawIssues
-    .map((issue) => ({ number: issue.number, labels: (issue.labels ?? []).map((label) => (typeof label === 'string' ? label : label.name)) }))
+    .map((issue) => ({
+      number: issue.number,
+      labels: (issue.labels ?? []).map((label) => (typeof label === 'string' ? label : label.name)),
+      dependsOn: parseDependencies(issue.body)
+    }))
     .map((issue) => ({ ...issue, states: issueStates(issue.labels, config.labels) }))
     .sort((a, b) => a.number - b.number);
 
@@ -374,6 +406,47 @@ export async function followUp(input, api, log) {
     return trackingNumber;
   }
 
+  // The question on GitHub and, for a Jira source, the Jira ticket, where refinement asks the requester.
+  function questionLinks(comments, stage) {
+    const links = [];
+    const question = questionComment(comments, stage);
+    if (question?.html_url) links.push(question.html_url);
+    if (['business-refinement', 'technical-refinement'].includes(stage) && jiraKey && ctx['jira-base-url']) {
+      links.push(`${ctx['jira-base-url'].replace(/\/$/, '')}/browse/${jiraKey}`);
+    }
+    return links;
+  }
+
+  // One handoff on the parent for its sub-issues blocked at a stage. An open one gains the newly blocked sub-issues.
+  async function handOffParent({ parent, stage, reason, issues: blocked }) {
+    const comments = await api.paginate(`/repos/${repo}/issues/${parent}/comments`);
+    const open = comments.filter((comment) => comment.user?.type === 'Bot' && isOpenHandoff(comment.body)
+      && parseResumeMarker(comment.body)?.stage === stage && parseResumeMarker(comment.body)?.issues).at(-1);
+    if (open) {
+      const listed = parseIssueList(parseResumeMarker(open.body).issues);
+      const merged = parseIssueList([...listed, ...blocked].join(','));
+      if (merged.length === listed.length) {
+        summary.push(`#${parent} already has an open ${stage} handoff for ${issueRefs(blocked)}.`);
+        return;
+      }
+      await api.request('PATCH', `/repos/${repo}/issues/comments/${open.id}`, { body: setHandoffIssues(open.body, merged) });
+      summary.push(`Added ${issueRefs(merged.filter((item) => !listed.includes(item)))} to the open ${stage} handoff on #${parent}.`);
+      return;
+    }
+    const body = buildHandoff({
+      stage,
+      milestone: milestoneTitle,
+      requestedBy,
+      jira: stage === 'business-refinement' ? jiraKey : '',
+      workflow: config.workflowFor(stage),
+      blocker: blockerText(reason, { stage, task: ctx.task, issue: parent, issues: blocked, labels: config.labels }),
+      links: questionLinks(comments, stage),
+      issues: blocked
+    });
+    await api.request('POST', `/repos/${repo}/issues/${parent}/comments`, { body });
+    summary.push(`Handed ${stage} off on parent #${parent} for ${issueRefs(blocked)} (${reason}).`);
+  }
+
   async function handOff({ issue, stage, reason, resumeIssue, ...details }) {
     const target = issue ?? (await trackingIssue());
     const comments = await api.paginate(`/repos/${repo}/issues/${target}/comments`);
@@ -381,14 +454,7 @@ export async function followUp(input, api, log) {
       summary.push(`#${target} already has an open ${stage} handoff.`);
       return;
     }
-    const links = [];
-    if (reason.startsWith('blocked:')) {
-      const question = comments.filter((comment) => !parseResumeMarker(comment.body)).at(-1);
-      if (question?.html_url) links.push(question.html_url);
-      if (stage === 'business-refinement' && jiraKey && ctx['jira-base-url']) {
-        links.push(`${ctx['jira-base-url'].replace(/\/$/, '')}/browse/${jiraKey}`);
-      }
-    }
+    const links = reason.startsWith('blocked:') ? questionLinks(comments, stage) : [];
     const blocker = blockerText(reason, {
       stage, task: ctx.task, issue: target, labels: config.labels, runUrl: ctx.runUrl, limit: config.limit, result, ...details
     });
@@ -410,11 +476,22 @@ export async function followUp(input, api, log) {
     summary.push(`Handed ${stage} off on #${target} (${reason}).`);
   }
 
+  // Blocked sub-issues are handed off together on their parent, where their questions are; the others on their own.
+  const groups = new Map();
   for (const item of decision.handoffs) {
-    // Milestone-wide stages resume the whole milestone unless this run was scoped to one issue.
-    const resumeIssue = item.reason === 'failed' && !scopeIssue ? '' : undefined;
-    await handOff({ ...item, resumeIssue });
+    const parent = item.reason.startsWith('blocked:') && item.issue ? await parentIssue(api, repo, item.issue, log) : null;
+    if (!parent) {
+      // Milestone-wide stages resume the whole milestone unless this run was scoped to one issue.
+      const resumeIssue = item.reason === 'failed' && !scopeIssue ? '' : undefined;
+      await handOff({ ...item, resumeIssue });
+      continue;
+    }
+    const key = `${parent} ${item.stage}`;
+    if (!groups.has(key)) groups.set(key, { parent, stage: item.stage, reason: item.reason, issues: [] });
+    groups.get(key).issues.push(item.issue);
   }
+  for (const group of groups.values()) await handOffParent(group);
+  for (const { issue, on } of decision.held ?? []) summary.push(`Held #${issue}: it depends on blocked #${on}.`);
 
   if (decision.dispatch) {
     const { stage } = decision.dispatch;
@@ -555,6 +632,7 @@ export function checkFields(fields) {
   if (fields.workflow && !isWorkflowFile(fields.workflow)) errors.push(`invalid workflow '${fields.workflow}'`);
   if (fields.jira && !/^[A-Z][A-Z0-9_]*-[0-9]+$/.test(fields.jira)) errors.push(`invalid jira key '${fields.jira}'`);
   if (fields.label && !/^[^\r\n,]{1,50}$/.test(fields.label)) errors.push(`invalid label '${fields.label}'`);
+  if (fields.issues && !/^[1-9][0-9]*(?:,[1-9][0-9]*)*$/.test(fields.issues)) errors.push(`invalid issues '${fields.issues}'`);
   if (/[\r\n]/.test(fields.milestone ?? '')) errors.push('invalid milestone');
   for (const group of REQUIRED[fields.stage] ?? []) {
     if (!group.some((name) => fields[name])) errors.push(`${fields.stage} needs ${group.join(' or ')}`);
@@ -610,7 +688,21 @@ export async function resume(ctx, api, log, event) {
   }
 
   const comments = await api.paginate(`/repos/${repo}/issues/${target}/comments`);
-  const found = findHandoff(comments, botLogins, named);
+  let found = findHandoff(comments, botLogins, named);
+  // A sub-issue without an open handoff of its own resumes from its parent's handoff that lists it, scoped to itself.
+  let parent = null;
+  if (!found?.open && !parsed.isPullRequest) {
+    const parentNumber = await parentIssue(api, repo, target, log);
+    if (parentNumber) {
+      const parentComments = (await api.paginate(`/repos/${repo}/issues/${parentNumber}/comments`))
+        .filter((comment) => parseIssueList(parseResumeMarker(comment.body)?.issues).includes(Number(target)));
+      const listed = findHandoff(parentComments, botLogins, named);
+      if (listed?.open) {
+        found = listed;
+        parent = parentNumber;
+      }
+    }
+  }
   if (!found && !named) {
     return reject(`there is no open handoff to resume here. Name the stage to run it anyway: \`/ai-resume <stage>\` with one of ${STAGE_LIST}.`);
   }
@@ -629,16 +721,28 @@ export async function resume(ctx, api, log, event) {
       workflow: ''
     };
   if (fields['requested-by'] && !humanLogin(fields['requested-by'])) fields['requested-by'] = '';
+  // A parent handoff resumes its stage for the whole milestone and names the sub-issues; from a sub-issue, only that one.
+  const blocked = parseIssueList(fields.issues);
+  const remaining = parent ? blocked.filter((item) => item !== Number(target)) : [];
+  let scopedInstructions = instructions;
+  if (parent) {
+    fields.issue = String(target);
+  } else if (blocked.length > 0) {
+    scopedInstructions = [instructions, `Resume the blocked sub-issues ${issueRefs(blocked)} of #${target}: their questions are answered on #${target}.`].filter(Boolean).join('\n');
+  }
   const errors = checkFields(fields);
   if (errors.length > 0) return reject(`cannot resume ${fields.stage || 'this stage'}: ${errors.join('; ')}.`);
 
   // Mark the handoff resumed before dispatching, so a second command finds it closed.
+  // A parent handoff resumed from one of its sub-issues stays open for the others.
   const handoff = found?.open ? found.comment : null;
   const originalBody = handoff?.body ?? '';
+  const markResumed = (line) => (remaining.length > 0
+    ? setHandoffIssues(originalBody, remaining)
+    : setHandoffState(originalBody, 'resumed', line));
+  const by = parent ? `@${sender} on #${target}` : `@${sender}`;
   if (handoff) {
-    await api.request('PATCH', `/repos/${repo}/issues/comments/${handoff.id}`, {
-      body: setHandoffState(originalBody, 'resumed', `Resumed by @${sender}.`)
-    });
+    await api.request('PATCH', `/repos/${repo}/issues/comments/${handoff.id}`, { body: markResumed(`Resumed by ${by}.`) });
   }
 
   const summary = [];
@@ -671,14 +775,12 @@ export async function resume(ctx, api, log, event) {
   // workflow, so text it was led to write can never pick what the resume token dispatches.
   const ownHandoff = found && found.comment.user?.login?.toLowerCase() === String(ctx['bot-login'] ?? '').toLowerCase();
   const workflow = (ownHandoff && fields.workflow) || config.workflows[fields.stage];
-  const inputs = dispatchInputs(fields.stage, resumeValues(fields, fields['requested-by'] || sender, instructions));
+  const inputs = dispatchInputs(fields.stage, resumeValues(fields, fields['requested-by'] || sender, scopedInstructions));
   try {
     const dispatched = await dispatchWorkflow(api, repo, workflow, ref, inputs, log);
     const link = dispatched.url || `${ctx.serverUrl}/${repo}/actions/workflows/${workflow}`;
-    if (handoff) {
-      await api.request('PATCH', `/repos/${repo}/issues/comments/${handoff.id}`, {
-        body: setHandoffState(originalBody, 'resumed', `Resumed by @${sender} -> ${link}`)
-      });
+    if (handoff && remaining.length === 0) {
+      await api.request('PATCH', `/repos/${repo}/issues/comments/${handoff.id}`, { body: markResumed(`Resumed by ${by} -> ${link}`) });
     }
     await react('rocket');
     await reply(`resumed **${fields.stage}** -> ${link}${NEXT_STEP[fields.stage] ? ` (then ${NEXT_STEP[fields.stage]})` : ''}.`);
