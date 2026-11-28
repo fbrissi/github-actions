@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildHandoff, setHandoffIssues, setHandoffState } from './delivery.mjs';
+import { BLOCKED_MARKER, buildHandoff, setHandoffIssues, setHandoffState } from './delivery.mjs';
 import { createClient } from './github.mjs';
 import { dispatchWorkflow, envName, findHandoff, followUp, handoff, parseResumeEvent, readContext, requestReview, resume, syncProjectStatus } from './main.mjs';
 
@@ -190,7 +190,7 @@ describe('followUp', () => {
     const issues = [{ number: 4, labels: [label('status:technical-blocked')] }, { number: 5, labels: [label('status:technical-blocked')] }];
     const api = milestoneRepo({
       issues,
-      extra: [['GET', /issues\/9\/comments$/, [open]], ['PATCH', /issues\/comments\/70$/, {}]],
+      extra: [['GET', /issues\/9\/comments$/, [open]], ['GET', /issues\/comments\/70$/, open], ['PATCH', /issues\/comments\/70$/, {}]],
       graphql: parents({ 4: 9, 5: 9 })
     });
     const summary = (await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent)).join('\n');
@@ -200,7 +200,7 @@ describe('followUp', () => {
     assert.match(summary, /Added #5 to the open technical-refinement handoff on #9/);
     const again = milestoneRepo({
       issues,
-      extra: [['GET', /issues\/9\/comments$/, [{ ...open, body: patch.body.body }]]],
+      extra: [['GET', /issues\/9\/comments$/, [{ ...open, body: patch.body.body }]], ['GET', /issues\/comments\/70$/, { ...open, body: patch.body.body }]],
       graphql: parents({ 4: 9, 5: 9 })
     });
     await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), again, silent);
@@ -233,7 +233,7 @@ describe('followUp', () => {
     const own = { id: 71, user: { type: 'Bot' }, body: buildHandoff({ stage: 'technical-refinement', milestone: 'JIRA:DEV-1', issue: 9, workflow: 'ai-tech.yml' }) };
     const api = milestoneRepo({
       issues: [{ number: 4, labels: [label('status:technical-blocked')] }, { number: 9, labels: [label('status:technical-blocked')] }],
-      extra: [['GET', /issues\/9\/comments$/, [own]], ['PATCH', /issues\/comments\/71$/, {}]],
+      extra: [['GET', /issues\/9\/comments$/, [own]], ['GET', /issues\/comments\/71$/, own], ['PATCH', /issues\/comments\/71$/, {}]],
       graphql: parents({ 4: 9 })
     });
     await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent);
@@ -243,7 +243,7 @@ describe('followUp', () => {
 
   describe('stale handoffs', () => {
     const bot = { login: 'agent[bot]', type: 'Bot' };
-    const handoffOn = (id, stage, fields = {}, user = bot) => ({ id, user, body: buildHandoff({ stage, milestone: 'JIRA:DEV-1', workflow: 'ai-tech.yml', ...fields }) });
+    const handoffOn = (id, stage, fields = {}, user = bot) => ({ id, user, body: buildHandoff({ stage, milestone: 'JIRA:DEV-1', workflow: 'ai-tech.yml', markers: [BLOCKED_MARKER], ...fields }) });
     // Comments are read again before each edit: `fresh` overrides what that read returns.
     const repoWith = (issues, commentsByIssue, { fresh = {}, extra = [] } = {}) => {
       const all = Object.values(commentsByIssue).flat();
@@ -303,10 +303,45 @@ describe('followUp', () => {
       assert.match(patched(api, 7)[0].body.body, /issue=9 .*issues= state=open/);
     });
 
-    it('leaves milestone-wide handoffs of the stage open', async () => {
-      const api = repoWith([{ number: 5, labels: [label('status:needs-review')] }], { 5: [handoffOn(2, 'technical-refinement', { issue: '' })] });
-      await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent);
+    it('leaves handoffs of failed runs, loops, and dispatch problems of the stage open, also in a scoped run', async () => {
+      const failed = handoffOn(2, 'technical-refinement', { issue: 5, markers: [] });
+      const api = repoWith([{ number: 5, milestone: { title: 'JIRA:DEV-1' }, labels: [label('status:needs-review')] }], { 5: [failed] });
+      await followUp(ctxFor({ task: 'technical-refinement', issue: '5' }), api, silent);
       assert.equal(patched(api, 2).length, 0);
+    });
+
+    it('resolves the handoff of a blocked parent once its sub-issues and then the parent itself are unblocked', async () => {
+      const handoff = handoffOn(7, 'technical-refinement', {
+        issues: [4],
+        blocker: 'Sub-issue #4 is labeled `status:technical-blocked`: technical-refinement needs the answers to the questions on this parent issue (#9) before it continues. The other issues of the milestone go on.'
+      });
+      const run = async (parentState) => {
+        const api = repoWith(
+          [{ number: 4, labels: [label('status:needs-review')] }, { number: 9, labels: [label(parentState)] }],
+          { 9: [handoff] }
+        );
+        await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent);
+        const [edit] = patched(api, 7);
+        if (edit) handoff.body = edit.body.body;
+        return edit;
+      };
+      const kept = await run('status:technical-blocked');
+      assert.match(kept.body.body, /issues= state=open/);
+      assert.match(kept.body.body, /No sub-issue of this parent issue \(#9\) is blocked at technical-refinement any more\./);
+      assert.doesNotMatch(kept.body.body, /a resume here resumes/);
+      assert.match((await run('status:needs-review')).body.body, /state=resolved/);
+    });
+
+    it('drops a closed sub-issue from the parent handoff in a milestone-wide run', async () => {
+      const api = repoWith(
+        [{ number: 5, labels: [label('status:technical-blocked')] }, { number: 9, labels: [] }],
+        { 9: [handoffOn(7, 'technical-refinement', { issues: [5, 8] })] },
+        { extra: [['GET', /^\/repos\/octo\/app\/issues\/8$/, { number: 8, state: 'closed' }]] }
+      );
+      await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent);
+      const [edit] = patched(api, 7);
+      assert.match(edit.body.body, /issues=5 state=open/);
+      assert.match(edit.body.body, /sub-issue #5\) and needs a human/);
     });
 
     it('decides from the comment as it is right before the edit', async () => {

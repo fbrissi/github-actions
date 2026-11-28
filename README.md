@@ -851,11 +851,15 @@ plus a collapsed `gh workflow run ...` fallback. An open handoff (`state=open`) 
 twice. Without access to sub-issues (the parent cannot be read), each blocked issue gets its own handoff.
 
 When business or technical refinement runs again successfully (for example after one `/ai-resume` answered a question
-that several per-issue handoffs of a Jira milestone share), the follow-up resolves that stage's open handoffs, posted
-by `bot-login` or `trusted-bots`, on the issues it no longer leaves blocked: `state=resolved`, with
-`Resolved: <stage> ran again (<run link>) and this issue is no longer blocked.` in place of the reply line. A parent's
-handoff drops its unblocked sub-issues and is resolved once none is left. Handoffs of other stages and of issues still
-blocked stay open; a resolved handoff is closed like a resumed one.
+that several per-issue handoffs of a Jira milestone share), the follow-up resolves that stage's open handoffs for
+blocked issues (they start with `<!-- ai-delivery blocked -->`), posted by `bot-login` or `trusted-bots`, on the issues it
+no longer leaves blocked: `state=resolved`, with `Resolved: <stage> ran again (<run link>) and this issue is no longer
+blocked.` in place of the reply line. A parent's handoff drops its unblocked sub-issues (and, in a milestone-wide run,
+closed ones), rewording the lines that name them, and is resolved once none is left and the parent itself is not
+blocked. Handoffs of other stages, of issues still blocked, and of failed runs, loops, or dispatch problems stay open; a
+resolved handoff is closed like a resumed one. Resolution is best effort: the comment is read again right before each
+edit, but GitHub has no conditional edit, and a failed edit is only a warning. Only issues the run loaded are checked,
+so a parent outside the milestone (or outside a scoped run) keeps its handoff until it is resumed.
 
 ### Resume
 

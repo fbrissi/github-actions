@@ -259,11 +259,37 @@ export const parseIssueList = (value = '') => [...new Set(String(value ?? '').sp
 export const formatIssueList = (numbers = []) => parseIssueList(numbers.join(',')).join(',');
 export const issueRefs = (numbers = []) => parseIssueList(numbers.join(',')).map((item) => `#${item}`).join(', ');
 
-// Replaces the `issues` of a handoff marker, leaving the rest of the comment as it is.
+// First line of a handoff posted because issues are blocked (not for a failed run, a loop, or a dispatch problem): only
+// these are resolved when their refinement stage leaves the issues unblocked.
+export const BLOCKED_MARKER = '<!-- ai-delivery blocked -->';
+
+const subIssueNoun = (count) => (count === 1 ? 'sub-issue' : 'sub-issues');
+const SUB_ISSUE_REFS = 'sub-issues? #[0-9]+(?:, #[0-9]+)*';
+const PARENT_RESUME = 'Answer the questions here, then resume: a resume here resumes';
+export const parentResumeLine = (numbers) => `${PARENT_RESUME} ${issueRefs(numbers)}, and one on a sub-issue resumes only that one.`;
+export const blockedSubIssuesLine = (numbers, label, stage, parent) => (numbers.length === 0
+  ? `No sub-issue of this parent issue (#${parent}) is blocked at ${stage} any more.`
+  : `${numbers.length === 1 ? 'Sub-issue' : 'Sub-issues'} ${issueRefs(numbers)} ${numbers.length === 1 ? 'is' : 'are'} ${label ? `labeled \`${label}\`` : 'blocked'}: ${stage} needs the answers to the questions on this parent issue (#${parent}) before ${numbers.length === 1 ? 'it continues' : 'they continue'}. The other issues of the milestone go on.`);
+
+// Replaces the `issues` of a handoff marker and the text that names them, leaving the rest of the comment as it is.
 export function setHandoffIssues(body, numbers) {
   const fields = parseResumeMarker(body);
   if (!fields) return body;
-  return body.replace(RESUME_MARKER, formatResumeMarker({ ...fields, issues: formatIssueList(numbers) }));
+  const list = parseIssueList(numbers.join(','));
+  const refs = issueRefs(list);
+  const named = `${subIssueNoun(list.length)} ${refs}`;
+  const header = new RegExp(`(, | \\()${SUB_ISSUE_REFS}\\)`);
+  let next = body.replace(RESUME_MARKER, formatResumeMarker({ ...fields, issues: formatIssueList(list) }));
+  if (header.test(next)) {
+    next = next.replace(header, (match, lead) => (list.length > 0 ? `${lead}${named})` : (lead === ', ' ? ')' : '')));
+  } else if (list.length > 0) {
+    next = next.replace(/(\*\*[a-z-]+\*\*)(?: \(([^\n]*?)\))? and needs a human\./, (match, stage, where) => `${stage} (${where ? `${where}, ` : ''}${named}) and needs a human.`);
+  }
+  return next
+    .replace(new RegExp(`^${PARENT_RESUME} [^\\n]*$|^Answer where the questions are, then resume\\.$`, 'm'),
+      list.length > 0 ? parentResumeLine(list) : 'Answer where the questions are, then resume.')
+    .replace(/^Sub-issues? #[0-9]+(?:, #[0-9]+)* (?:is|are) labeled `([^`\n]*)`: (\S+) needs the answers to the questions on this parent issue \(#([0-9]+)\) before (?:it continues|they continue)\. The other issues of the milestone go on\.$|^No sub-issue of this parent issue \(#([0-9]+)\) is blocked at (\S+) any more\.$/m,
+      (line, label, stage, parent, emptyParent, emptyStage) => blockedSubIssuesLine(list, label ?? '', stage ?? emptyStage, parent ?? emptyParent));
 }
 
 // `Depends on #3` / `blocked by #3, #4` lines of an issue body (the technical plan's dependency notes).
@@ -418,9 +444,7 @@ export function buildHandoff({
     ...lines(blocker).slice(0, 3),
     ...(links.length > 0 ? ['', `Questions and details: ${links.join(', ')}`] : []),
     '',
-    blockedIssues.length > 0
-      ? `Answer the questions here, then resume: a resume here resumes ${issueRefs(blockedIssues)}, and one on a sub-issue resumes only that one.`
-      : 'Answer where the questions are, then resume.',
+    blockedIssues.length > 0 ? parentResumeLine(blockedIssues) : 'Answer where the questions are, then resume.',
     `Reply \`/ai-resume\` (optionally with instructions on the next lines) to continue: ${stage} -> ${NEXT_STEP[stage]}.`,
     formatResumeMarker(fields),
     '',
@@ -519,9 +543,7 @@ export function blockerText(reason, { stage, task, issue, issues, labels, runUrl
   if (reason === 'failed') return `The ${task} run ${result === 'cancelled' ? 'was cancelled or timed out' : 'failed'}: ${runUrl}`;
   if (reason.startsWith('blocked:')) {
     const state = reason.slice('blocked:'.length);
-    if (issues?.length > 0) {
-      return `${issues.length === 1 ? 'Sub-issue' : 'Sub-issues'} ${issueRefs(issues)} ${issues.length === 1 ? 'is' : 'are'} labeled \`${labels[state]}\`: ${stage} needs the answers to the questions on this parent issue (#${issue}) before ${issues.length === 1 ? 'it continues' : 'they continue'}. The other issues of the milestone go on.`;
-    }
+    if (issues?.length > 0) return blockedSubIssuesLine(parseIssueList(issues.join(',')), labels[state], stage, issue);
     return `Issue #${issue} is labeled \`${labels[state]}\`: ${stage} needs answers before it continues. The other issues of the milestone go on.`;
   }
   if (reason === 'escalated') return `The implementation of issue #${issue} was escalated to a human (${runUrl}).`;

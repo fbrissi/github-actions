@@ -4,6 +4,7 @@
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
+  BLOCKED_MARKER,
   BLOCKED_STAGE,
   NEXT_STEP,
   STAGES,
@@ -430,14 +431,16 @@ export async function followUp(input, api, log) {
     const editable = (comment) => (own.length > 0 ? own.includes(comment.user?.login?.toLowerCase() ?? '') : comment.user?.type === 'Bot');
     const open = comments.filter((comment) => editable(comment) && isOpenHandoff(comment.body)
       && parseResumeMarker(comment.body)?.stage === stage).at(-1);
-    if (open) {
-      const listed = parseIssueList(parseResumeMarker(open.body).issues);
+    // Resumes edit the list in parallel: merge into the comment as it is now (best effort, GitHub has no conditional edit).
+    const fresh = open ? (await api.request('GET', `/repos/${repo}/issues/comments/${open.id}`)).data?.body ?? '' : '';
+    if (open && isOpenHandoff(fresh)) {
+      const listed = parseIssueList(parseResumeMarker(fresh).issues);
       const merged = parseIssueList([...listed, ...blocked].join(','));
       if (merged.length === listed.length) {
         summary.push(`#${parent} already has an open ${stage} handoff for ${issueRefs(blocked)}.`);
         return;
       }
-      await api.request('PATCH', `/repos/${repo}/issues/comments/${open.id}`, { body: setHandoffIssues(open.body, merged) });
+      await api.request('PATCH', `/repos/${repo}/issues/comments/${open.id}`, { body: setHandoffIssues(fresh, merged) });
       summary.push(`Added ${issueRefs(merged.filter((item) => !listed.includes(item)))} to the open ${stage} handoff on #${parent}.`);
       return;
     }
@@ -449,7 +452,8 @@ export async function followUp(input, api, log) {
       workflow: config.workflowFor(stage),
       blocker: blockerText(reason, { stage, task: ctx.task, issue: parent, issues: blocked, labels: config.labels }),
       links: questionLinks(comments, stage),
-      issues: blocked
+      issues: blocked,
+      markers: [BLOCKED_MARKER]
     });
     await api.request('POST', `/repos/${repo}/issues/${parent}/comments`, { body });
     summary.push(`Handed ${stage} off on parent #${parent} for ${issueRefs(blocked)} (${reason}).`);
@@ -478,7 +482,8 @@ export async function followUp(input, api, log) {
       label: stage === 'pr-fix' ? escalationLabel : '',
       workflow: config.workflowFor(stage),
       blocker,
-      links
+      links,
+      markers: reason.startsWith('blocked:') ? [BLOCKED_MARKER] : []
     });
     await api.request('POST', `/repos/${repo}/issues/${target}/comments`, { body });
     summary.push(`Handed ${stage} off on #${target} (${reason}).`);
@@ -495,20 +500,35 @@ export async function followUp(input, api, log) {
     const own = [ctx['bot-login'], ...words(ctx['trusted-bots'])].filter(Boolean).map((login) => login.toLowerCase());
     const editable = (comment) => (own.length > 0 ? own.includes(comment.user?.login?.toLowerCase() ?? '') : comment.user?.type === 'Bot');
     const line = `Resolved: ${ctx.task} ran again${ctx.runUrl ? ` (${ctx.runUrl})` : ''} and this issue is no longer blocked.`;
+    // A listed sub-issue outside the loaded issues is dropped only when it is closed, and only in a milestone-wide run.
+    const loaded = new Set(issues.map((issue) => issue.number));
+    const closedCache = new Map();
+    const isClosed = async (number) => {
+      if (scopeIssue || loaded.has(number)) return false;
+      if (!closedCache.has(number)) {
+        try {
+          closedCache.set(number, (await api.request('GET', `/repos/${repo}/issues/${number}`)).data?.state === 'closed');
+        } catch {
+          closedCache.set(number, false);
+        }
+      }
+      return closedCache.get(number);
+    };
     for (const issue of issues) {
       const comments = await api.paginate(`/repos/${repo}/issues/${issue.number}/comments`);
       for (const comment of comments) {
         const fields = parseResumeMarker(comment.body);
         if (!fields || fields.stage !== ctx.task || !editable(comment) || !isOpenHandoff(comment.body)) continue;
-        // Only handoffs about blocked issues: this issue's own, or a parent's list. A milestone-wide one (a failed run,
-        // a loop or dispatch problem) was not about a blocked issue and stays.
-        if (Number(fields.issue) !== issue.number && !fields.issues) continue;
+        // Only handoffs posted because issues were blocked: a failed run, a loop, or a dispatch problem stays open.
+        if (!(comment.body ?? '').includes(BLOCKED_MARKER)) continue;
         try {
-          // Resumes edit a parent's list in parallel: decide from the comment as it is now.
+          // Resumes edit a parent's list in parallel: decide from the comment as it is now (best effort, GitHub has no
+          // conditional edit).
           const fresh = (await api.request('GET', `/repos/${repo}/issues/comments/${comment.id}`)).data?.body ?? '';
           if (!isOpenHandoff(fresh)) continue;
           const listed = parseIssueList(parseResumeMarker(fresh)?.issues);
-          const rest = listed.filter((number) => !unblocked.has(number));
+          const rest = [];
+          for (const number of listed) if (!unblocked.has(number) && !(await isClosed(number))) rest.push(number);
           let body;
           if (rest.length === 0 && !stillBlocked.has(issue.number)) {
             body = setHandoffState(fresh, 'resolved', line);

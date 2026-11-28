@@ -18,9 +18,10 @@ merging a pull request that adds one tags the release and moves the major tag.
   joins the open handoff. `/ai-resume` on the parent resumes the stage once for the milestone with an instruction line
   naming those sub-issues; on a sub-issue it resumes only that one, scoped to it, and the parent's handoff stays open for
   the rest. Issues without a parent keep their own handoff, and technical-refinement handoffs of a Jira source now link
-  the Jira ticket too. When business or technical refinement runs again, the follow-up resolves its own open handoffs on
-  the issues it no longer leaves blocked (`state=resolved`), and a parent's handoff drops its unblocked sub-issues, so one
-  resume of a shared question leaves no stale handoff behind. Pair with fbrissi/ai-skills `v0.19.0`, whose refinement keeps the original issue as the parent
+  the Jira ticket too. When business or technical refinement runs again, the follow-up resolves its own open handoffs for
+  blocked issues (`<!-- ai-delivery blocked -->`) on the issues it no longer leaves blocked (`state=resolved`), and a
+  parent's handoff drops its unblocked or closed sub-issues, so one resume of a shared question leaves no stale handoff
+  behind. Handoffs of failed runs, loops, and dispatch problems stay open. Pair with fbrissi/ai-skills `v0.19.0`, whose refinement keeps the original issue as the parent
   and asks the questions there.
 
 ## v1.25.0
