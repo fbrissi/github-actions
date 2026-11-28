@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.25.0
+
+- **Campaign assets in social content:** the social workflows default `skills-ref` to fbrissi/ai-skills `v0.18.0`. A profile
+  can now set `campaign_brief`, a brief whose `## Assets` lists stock music, sound effects, photos, and clips already in
+  Google Drive with license evidence and SHA-256; the agents read it first, download the assets with
+  `drive.mjs download-assets` (hash-checked), and fall back to the profile library and real screens. Nothing changes for
+  a profile without `campaign_brief`.
+
 ## v1.24.1
 
 - **Resume never lets another bot pick the workflow:** `/ai-resume` dispatches the `workflow=` named in a handoff marker
