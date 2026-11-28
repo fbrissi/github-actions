@@ -5,6 +5,7 @@ import {
   parseProject,
   parseProjectStatusOptions,
   DEFAULT_STAGE_WORKFLOWS,
+  blockerText,
   buildHandoff,
   decideFailure,
   decideSuccess,
@@ -154,6 +155,22 @@ describe('handoff', () => {
     assert.equal(parseResumeMarker(fewer).issues, '12');
     assert.equal(parseResumeMarker(fewer).state, 'open');
     assert.deepEqual(parseIssueList('#3, 1,x,3'), [1, 3]);
+  });
+
+  it('rewrites the lines that name the sub-issues and nothing else', () => {
+    const labels = { 'technical-blocked': 'status:technical-blocked' };
+    const parent = buildHandoff({
+      stage: 'technical-refinement', milestone: 'Batch (sub-issue #2)', workflow: 'a.yml', issues: [4],
+      blocker: blockerText('blocked:technical-blocked', { stage: 'technical-refinement', issue: 9, issues: [4], labels })
+    });
+    const round = setHandoffIssues(setHandoffIssues(setHandoffIssues(parent, []), [7]), [7, 8]);
+    assert.match(round, /\(milestone `Batch \(sub-issue #2\)`, sub-issues #7, #8\) and needs a human\./);
+    assert.match(round, /^Sub-issues #7, #8 are labeled `status:technical-blocked`: technical-refinement needs the answers to the questions on this parent issue \(#9\) before they continue\./m);
+    assert.match(round, /a resume here resumes #7, #8,/);
+    assert.equal(parseResumeMarker(round).milestone, 'Batch (sub-issue #2)');
+    const emptied = setHandoffIssues(parent, []);
+    assert.match(emptied, /\(milestone `Batch \(sub-issue #2\)`\) and needs a human\./);
+    assert.match(emptied, /^Answer where the questions are, then resume\.$/m);
   });
 
   it('cannot be closed early by a milestone title', () => {

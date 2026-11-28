@@ -186,7 +186,7 @@ describe('followUp', () => {
   });
 
   it('adds newly blocked sub-issues to the open handoff on their parent', async () => {
-    const open = { id: 70, user: { type: 'Bot' }, body: buildHandoff({ stage: 'technical-refinement', milestone: 'JIRA:DEV-1', workflow: 'ai-tech.yml', issues: [4] }) };
+    const open = { id: 70, user: { type: 'Bot' }, body: buildHandoff({ stage: 'technical-refinement', milestone: 'JIRA:DEV-1', workflow: 'ai-tech.yml', issues: [4], markers: [BLOCKED_MARKER] }) };
     const issues = [{ number: 4, labels: [label('status:technical-blocked')] }, { number: 5, labels: [label('status:technical-blocked')] }];
     const api = milestoneRepo({
       issues,
@@ -208,7 +208,7 @@ describe('followUp', () => {
   });
 
   it('never edits another App\'s handoff on the parent', async () => {
-    const other = { id: 72, user: { login: 'reviewer[bot]', type: 'Bot' }, body: buildHandoff({ stage: 'technical-refinement', milestone: 'JIRA:DEV-1', workflow: 'ai-tech.yml', issues: [4] }) };
+    const other = { id: 72, user: { login: 'reviewer[bot]', type: 'Bot' }, body: buildHandoff({ stage: 'technical-refinement', milestone: 'JIRA:DEV-1', workflow: 'ai-tech.yml', issues: [4], markers: [BLOCKED_MARKER] }) };
     const api = milestoneRepo({
       issues: [{ number: 5, labels: [label('status:technical-blocked')] }],
       extra: [['GET', /issues\/9\/comments$/, [other]]],
@@ -217,6 +217,18 @@ describe('followUp', () => {
     await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1', 'bot-login': 'agent[bot]' }), api, silent);
     assert.equal(api.calls.filter((call) => call.method === 'PATCH' && call.path.endsWith('comments/72')).length, 0);
     assert.match(posts(api, /issues\/9\/comments$/)[0].body.body, /issues=5 state=open/);
+  });
+
+  it('never adds sub-issues to a failed-run handoff on the parent', async () => {
+    const failed = { id: 73, user: { type: 'Bot' }, body: buildHandoff({ stage: 'technical-refinement', milestone: 'JIRA:DEV-1', workflow: 'ai-tech.yml' }) };
+    const api = milestoneRepo({
+      issues: [{ number: 5, labels: [label('status:technical-blocked')] }],
+      extra: [['GET', /issues\/9\/comments$/, [failed]]],
+      graphql: parents({ 5: 9 })
+    });
+    await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent);
+    assert.equal(api.calls.filter((call) => call.method === 'PATCH' && call.path.endsWith('comments/73')).length, 0);
+    assert.match(posts(api, /issues\/9\/comments$/)[0].body.body, /^<!-- ai-delivery blocked -->\n.*issues=5 state=open/s);
   });
 
   it('hands sub-issues off on their own when the parent is in another repository or cannot be read', async () => {
@@ -230,7 +242,7 @@ describe('followUp', () => {
   });
 
   it('adds blocked sub-issues to the open handoff of a parent that is blocked too', async () => {
-    const own = { id: 71, user: { type: 'Bot' }, body: buildHandoff({ stage: 'technical-refinement', milestone: 'JIRA:DEV-1', issue: 9, workflow: 'ai-tech.yml' }) };
+    const own = { id: 71, user: { type: 'Bot' }, body: buildHandoff({ stage: 'technical-refinement', milestone: 'JIRA:DEV-1', issue: 9, workflow: 'ai-tech.yml', markers: [BLOCKED_MARKER] }) };
     const api = milestoneRepo({
       issues: [{ number: 4, labels: [label('status:technical-blocked')] }, { number: 9, labels: [label('status:technical-blocked')] }],
       extra: [['GET', /issues\/9\/comments$/, [own]], ['GET', /issues\/comments\/71$/, own], ['PATCH', /issues\/comments\/71$/, {}]],
@@ -327,7 +339,7 @@ describe('followUp', () => {
       };
       const kept = await run('status:technical-blocked');
       assert.match(kept.body.body, /issues= state=open/);
-      assert.match(kept.body.body, /No sub-issue of this parent issue \(#9\) is blocked at technical-refinement any more\./);
+      assert.match(kept.body.body, /No sub-issue of this parent issue \(#9\) is labeled `status:technical-blocked` for technical-refinement any more\./);
       assert.doesNotMatch(kept.body.body, /a resume here resumes/);
       assert.match((await run('status:needs-review')).body.body, /state=resolved/);
     });

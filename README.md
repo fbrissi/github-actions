@@ -859,7 +859,8 @@ closed ones), rewording the lines that name them, and is resolved once none is l
 blocked. Handoffs of other stages, of issues still blocked, and of failed runs, loops, or dispatch problems stay open; a
 resolved handoff is closed like a resumed one. Resolution is best effort: the comment is read again right before each
 edit, but GitHub has no conditional edit, and a failed edit is only a warning. Only issues the run loaded are checked,
-so a parent outside the milestone (or outside a scoped run) keeps its handoff until it is resumed.
+so a parent outside the milestone (or outside a scoped run) keeps its handoff until it is resumed. Handoffs posted before
+`v1.26.0` have no marker and are never resolved this way; resume or close them by hand.
 
 ### Resume
 

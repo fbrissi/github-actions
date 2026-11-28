@@ -429,7 +429,8 @@ export async function followUp(input, api, log) {
     // Only this App's handoffs may be edited (another App's comment cannot be); without `bot-login`, any bot's counts.
     const own = [ctx['bot-login'], ...words(ctx['trusted-bots'])].filter(Boolean).map((login) => login.toLowerCase());
     const editable = (comment) => (own.length > 0 ? own.includes(comment.user?.login?.toLowerCase() ?? '') : comment.user?.type === 'Bot');
-    const open = comments.filter((comment) => editable(comment) && isOpenHandoff(comment.body)
+    // Only a handoff for blocked issues takes sub-issues: one of a failed run or a loop would never be resolved.
+    const open = comments.filter((comment) => editable(comment) && isOpenHandoff(comment.body) && (comment.body ?? '').includes(BLOCKED_MARKER)
       && parseResumeMarker(comment.body)?.stage === stage).at(-1);
     // Resumes edit the list in parallel: merge into the comment as it is now (best effort, GitHub has no conditional edit).
     const fresh = open ? (await api.request('GET', `/repos/${repo}/issues/comments/${open.id}`)).data?.body ?? '' : '';
