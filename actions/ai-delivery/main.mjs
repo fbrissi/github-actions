@@ -424,7 +424,10 @@ export async function followUp(input, api, log) {
   // when it is blocked too) gains the newly blocked sub-issues.
   async function handOffParent({ parent, stage, reason, issues: blocked }) {
     const comments = await api.paginate(`/repos/${repo}/issues/${parent}/comments`);
-    const open = comments.filter((comment) => comment.user?.type === 'Bot' && isOpenHandoff(comment.body)
+    // Only this App's handoffs may be edited (another App's comment cannot be); without `bot-login`, any bot's counts.
+    const own = [ctx['bot-login'], ...words(ctx['trusted-bots'])].filter(Boolean).map((login) => login.toLowerCase());
+    const editable = (comment) => (own.length > 0 ? own.includes(comment.user?.login?.toLowerCase() ?? '') : comment.user?.type === 'Bot');
+    const open = comments.filter((comment) => editable(comment) && isOpenHandoff(comment.body)
       && parseResumeMarker(comment.body)?.stage === stage).at(-1);
     if (open) {
       const listed = parseIssueList(parseResumeMarker(open.body).issues);
@@ -803,10 +806,12 @@ export async function resume(ctx, api, log, event) {
     return summary;
   } catch (error) {
     if (handoff && parent && !closes) {
-      // Put only this sub-issue back, keeping what its siblings changed meanwhile.
+      // Put only this sub-issue back, keeping what its siblings changed meanwhile, and reopen the handoff when the
+      // parent or the last sibling closed it in the meantime, so the sub-issue stays resumable.
       const now = await currentBody();
       const listed = parseIssueList(parseResumeMarker(now)?.issues);
-      await api.request('PATCH', `/repos/${repo}/issues/comments/${handoff.id}`, { body: setHandoffIssues(now, [...listed, Number(target)]) });
+      const restored = setHandoffIssues(now, [...listed, Number(target)]);
+      await api.request('PATCH', `/repos/${repo}/issues/comments/${handoff.id}`, { body: isOpenHandoff(now) ? restored : setHandoffState(restored, 'open') });
     } else if (handoff) {
       await api.request('PATCH', `/repos/${repo}/issues/comments/${handoff.id}`, { body: originalBody });
     }

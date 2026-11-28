@@ -278,6 +278,7 @@ describe('dependencies', () => {
   it('reads the dependency notes of a technical plan', () => {
     assert.deepEqual(parseDependencies('## Technical plan\n- Depends on #12: the API.\nblocked by #3, #4 and #5\nSee #7.'), [3, 4, 5, 12]);
     assert.deepEqual(parseDependencies('* Depends on: #8'), [8]);
+    assert.deepEqual(parseDependencies('1. Depends on #3\n**Depends on** #4\n- **Depends on:** #5'), [3, 4, 5]);
     assert.deepEqual(parseDependencies('It no longer depends on #3.'), []);
     assert.deepEqual(parseDependencies(null), []);
   });

@@ -207,6 +207,18 @@ describe('followUp', () => {
     assert.equal(again.calls.filter((call) => call.method === 'PATCH' || (call.method === 'POST' && call.path.endsWith('comments'))).length, 0);
   });
 
+  it('never edits another App\'s handoff on the parent', async () => {
+    const other = { id: 72, user: { login: 'reviewer[bot]', type: 'Bot' }, body: buildHandoff({ stage: 'technical-refinement', milestone: 'JIRA:DEV-1', workflow: 'ai-tech.yml', issues: [4] }) };
+    const api = milestoneRepo({
+      issues: [{ number: 5, labels: [label('status:technical-blocked')] }],
+      extra: [['GET', /issues\/9\/comments$/, [other]]],
+      graphql: parents({ 5: 9 })
+    });
+    await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1', 'bot-login': 'agent[bot]' }), api, silent);
+    assert.equal(api.calls.filter((call) => call.method === 'PATCH' && call.path.endsWith('comments/72')).length, 0);
+    assert.match(posts(api, /issues\/9\/comments$/)[0].body.body, /issues=5 state=open/);
+  });
+
   it('hands sub-issues off on their own when the parent is in another repository or cannot be read', async () => {
     const issues = [{ number: 4, labels: [label('status:technical-blocked')] }];
     for (const graphql of [parents({ 4: 9 }, 'octo/other'), () => { throw new Error('Field parent does not exist'); }]) {
@@ -615,6 +627,17 @@ describe('resume', () => {
       }], ...issueRoutes(5, [], parentComments)];
       const api = fakeApi(failing, parents({ 5: 9 }));
       await assert.rejects(resume(ctx(), api, silent, issueEvent(5)), /boom/);
+      assert.match(parentComments[0].body, /issues=4,5 state=open/);
+    });
+
+    it('reopens the parent handoff for the sub-issue when it was closed meanwhile and the dispatch fails', async () => {
+      const parentComments = [parentHandoff([4, 5])];
+      const failing = [['POST', /dispatches$/, () => {
+        parentComments[0].body = setHandoffState(parentComments[0].body, 'resumed', 'Resumed by @carol.');
+        throw Object.assign(new Error('boom'), { status: 500 });
+      }], ...issueRoutes(4, [], parentComments)];
+      const api = fakeApi(failing, parents({ 4: 9 }));
+      await assert.rejects(resume(ctx(), api, silent, issueEvent(4)), /boom/);
       assert.match(parentComments[0].body, /issues=4,5 state=open/);
     });
 

@@ -85,7 +85,7 @@ A handoff for the stage of the running workflow names that caller's own file (fr
 | `profile` | `docs/ai/delivery.md` | Delivery profile on the default branch read for the Project lines. |
 | `chain` | `true` | `follow-up` dispatches the next stage; `false` only hands off. |
 | `escalation-label` | `ai:needs-human` | Escalation label; a `pr-fix` resume removes it. |
-| `bot-login`, `trusted-bots` | `""` | `resume`: bot logins whose handoff comments may be resumed. |
+| `bot-login`, `trusted-bots` | `""` | `resume`: bot logins whose handoff comments may be resumed. `follow-up`: the only bots whose open parent handoff it edits (empty: any bot). |
 | `jira-base-url` | `""` | Links the Jira ticket in business refinement handoffs. |
 | `required-approvals` | `1` | `request-review`: approvals the pull request needs. |
 

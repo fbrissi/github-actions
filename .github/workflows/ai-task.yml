@@ -487,3 +487,5 @@ jobs:
           profile: ${{ inputs.profile }}
           chain: ${{ inputs.chain }}
           jira-base-url: ${{ inputs.jira-base-url || vars.JIRA_BASE_URL }}
+          # Only this App's own handoffs are edited when blocked sub-issues join their parent's handoff.
+          bot-login: ${{ steps.app-token.outputs.app-slug }}[bot]

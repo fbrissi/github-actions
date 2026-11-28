@@ -269,7 +269,7 @@ export function setHandoffIssues(body, numbers) {
 // `Depends on #3` / `blocked by #3, #4` lines of an issue body (the technical plan's dependency notes).
 export function parseDependencies(body = '') {
   const numbers = [];
-  for (const match of String(body ?? '').matchAll(/^[ \t]*(?:[-*][ \t]*)?(?:depends on|blocked by)[ \t]*:?((?:[ \t,]*(?:and[ \t]+)?#[1-9][0-9]*)+)/gim)) {
+  for (const match of String(body ?? '').matchAll(/^[ \t]*(?:(?:[-*]|[0-9]+\.)[ \t]*)?(?:\*\*)?(?:depends on|blocked by)(?:\*\*)?[ \t]*:?(?:\*\*)?((?:[ \t,]*(?:and[ \t]+)?#[1-9][0-9]*)+)/gim)) {
     for (const ref of match[1].matchAll(/#([1-9][0-9]*)/g)) numbers.push(Number(ref[1]));
   }
   return parseIssueList(numbers.join(','));
