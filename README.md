@@ -932,8 +932,9 @@ more instructions on the next lines
 The stage is optional. It is one of the stages listed in [Comment commands](#comment-commands), or a skill or agent
 name a blocker comment used as its stage (the aliases listed there, for example `delivery-orchestration` ->
 `orchestrate` and `dev` -> `implement`); an unknown stage-like word gets a reply with the valid stages. Anything
-after it on the first line, plus the following lines, becomes the `instructions` of the resumed run (appended to its prompt for that run only). `.github/workflows/ai-resume.yml` runs on the
-`issue_comment` `created` event. Its job only starts for comments that begin with `/ai-resume`, are not written by
+after it on the first line, plus the following lines, becomes the `instructions` of the resumed run
+(appended to its prompt for that run only). `.github/workflows/ai-resume.yml` runs on the `issue_comment` `created`
+event. Its job only starts for comments that begin with `/ai-resume`, are not written by
 a bot, and come from an `OWNER`, `MEMBER`, or `COLLABORATOR`; the script then checks that the author has write,
 maintain, or admin permission. It then:
 
