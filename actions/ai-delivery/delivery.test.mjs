@@ -224,6 +224,16 @@ describe('parseResumeCommand', () => {
   });
 });
 
+describe('idle blocker', () => {
+  it('names the open issues and what makes an issue startable', () => {
+    const labels = { 'in-progress': 'status:in-progress', 'in-review': 'status:in-review', ready: 'status:ready', done: 'status:done' };
+    const text = blockerText('idle', { runUrl: 'https://run/1', labels, waiting: [4, 5] });
+    assert.match(text, /Orchestrate started nothing \(https:\/\/run\/1\)/);
+    assert.match(text, /#4, #5 are open but not startable/);
+    assert.match(text, /`status:ready`, is not a parent issue, and every dependency is `status:done`/);
+  });
+});
+
 describe('decideSuccess', () => {
   it('business refinement hands off blocked issues and still dispatches technical refinement for the others', () => {
     const mixed = decideSuccess({ task: 'business-refinement', issues: [issue(1, 'business-blocked'), issue(2, 'needs-technical-refinement')] });
@@ -259,6 +269,27 @@ describe('decideSuccess', () => {
     assert.equal(decideSuccess({ task: 'readiness-review', issues: [issue(1, 'done')] }).dispatch, null);
   });
 
+  it('orchestrate chains back to a refinement state or hands off when it started nothing', () => {
+    assert.deepEqual(decideSuccess({ task: 'orchestrate', issues: [issue(1, 'ready'), issue(2, 'needs-review'), issue(3, 'needs-review')] }).dispatch,
+      { stage: 'readiness-review', issues: [2, 3] });
+    assert.equal(decideSuccess({ task: 'orchestrate', issues: [issue(1, 'needs-review'), issue(2, 'needs-technical-refinement')] }).dispatch.stage, 'technical-refinement');
+    const idle = decideSuccess({ task: 'orchestrate', issues: [issue(1, 'ready'), issue(2, 'done'), issue(3)] });
+    assert.equal(idle.dispatch, null);
+    assert.deepEqual(idle.handoffs, [{ issue: null, stage: 'orchestrate', reason: 'idle', waiting: [1] }]);
+  });
+
+  it('orchestrate stays quiet while work runs, is in review, is blocked, or is all done', () => {
+    for (const issues of [
+      [issue(1, 'in-progress'), issue(2, 'needs-review')],
+      [issue(1, 'in-review'), issue(2, 'ready')],
+      [issue(1, 'technical-blocked'), issue(2, 'ready')],
+      [issue(1, 'done'), issue(2)]
+    ]) {
+      const decision = decideSuccess({ task: 'orchestrate', issues });
+      assert.deepEqual([decision.dispatch, decision.handoffs], [null, []]);
+    }
+  });
+
   it('readiness review orchestrates the ready issues next to a blocked one', () => {
     const decision = decideSuccess({ task: 'readiness-review', issues: [issue(1, 'technical-blocked'), issue(2, 'ready'), issue(3, 'ready')] });
     assert.deepEqual(decision.handoffs, [{ issue: 1, stage: 'technical-refinement', reason: 'blocked:technical-blocked' }]);
@@ -275,8 +306,8 @@ describe('decideSuccess', () => {
     assert.equal(none.held.length, 2);
   });
 
-  it('orchestrate needs no chaining', () => {
-    assert.deepEqual(decideSuccess({ task: 'orchestrate', issues: [issue(1, 'ready')] }), { handoffs: [], dispatch: null, release: [], held: [] });
+  it('orchestrate needs no chaining while it has work running', () => {
+    assert.deepEqual(decideSuccess({ task: 'orchestrate', issues: [issue(1, 'ready'), issue(2, 'in-progress')] }), { handoffs: [], dispatch: null, release: [], held: [] });
   });
 
   it('implement hands off escalations and runs that opened no pull request', () => {

@@ -96,6 +96,13 @@ sequenceDiagram
 - The next stage follows the labels: technical refinement when an issue needs it, else readiness review, else
   orchestrate for `ready` issues that do not depend on a blocked one. `orchestrate` dispatches `implement` itself, and
   `implement` stops at its pull request.
+- A refinement or readiness run scoped to one issue also reads that issue's open sub-issues in the same milestone, so the sub-issues a
+  refinement splits off chain on; when the next stage is for them it runs for the whole milestone.
+- An `orchestrate` run that leaves nothing `in-progress` or `in-review` (and nothing blocked) sends issues still in a
+  refinement state back to that stage; when none is, it posts one `idle` handoff on the milestone tracking issue
+  naming the open issues with a status label it could not start (never a parent issue), instead of stopping silently.
+  The next orchestrate run that finds work again resolves it. A `ready` issue that depends on one readiness leaves in
+  `needs-review` can bounce between the two stages until `max-auto-dispatches` hands off.
 - A blocked issue only stops itself: it gets one handoff (sub-issues share one on their parent) and the other issues
   chain on.
 - Guards: `max-auto-dispatches` per stage and `max-send-backs` to an earlier refinement (both default `3`) hand off
@@ -211,7 +218,7 @@ sequenceDiagram
   A->>Pu: Local commits
   Pu->>GH: Fast-forward push to the PR head branch only
   A->>Fi: Result with ai-complement-dispatch lines
-  Fi->>S: Up to three validated, scoped stage dispatches
+  Fi->>S: Up to three validated, scoped stage dispatches<br/>(this issue, issues its PR closes, or issues the agent created)
   Fi->>GH: Edit the reply with summary, commit, and runs
 ```
 

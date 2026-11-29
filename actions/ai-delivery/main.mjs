@@ -5,6 +5,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
   BLOCKED_MARKER,
+  IDLE_MARKER,
   BLOCKED_STAGE,
   NEXT_STEP,
   STAGES,
@@ -51,6 +52,7 @@ const TASKS = ['business-refinement', 'technical-refinement', 'readiness-review'
 // Issue and dependency tasks are not part of a milestone's delivery: their follow-up hands off a failed run, and an
 // issue-resolve run that left no pull request or blocker comment.
 const ISSUE_TASKS = ['issue-intake', 'issue-resolve', 'dependency-update'];
+const REFINEMENT_TASKS = ['business-refinement', 'technical-refinement', 'readiness-review'];
 const NAMES = [
   'command', 'task', 'result', 'milestone', 'result-milestone', 'issue', 'pr', 'branch', 'base-branch', 'source',
   'milestone-template', 'requested-by', 'blocker', 'marker', 'status-labels', 'stage-workflows', 'max-auto-dispatches',
@@ -194,6 +196,52 @@ export async function parentIssue(api, repo, issueNumber, log) {
   } catch (error) {
     log.warning(`Could not read the parent of #${issueNumber}: ${error.message}`);
     return null;
+  }
+}
+
+const SUB_ISSUES_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issue(number: $number) { subIssues(first: 100) { nodes { number state repository { nameWithOwner } } } } }
+}`;
+
+// The open sub-issues of an issue in the same repository and milestone, as REST issues. A refinement stage scoped to one
+// issue may split it into sub-issues: the follow-up reads them too, so they chain on instead of waiting in their state.
+export async function openSubIssues(api, repo, parent, log) {
+  const [owner, name] = repo.split('/');
+  let nodes;
+  try {
+    const data = await api.graphql(SUB_ISSUES_QUERY, { owner, name, number: Number(parent.number) });
+    nodes = data?.repository?.issue?.subIssues?.nodes ?? [];
+  } catch (error) {
+    log.warning(`Could not read the sub-issues of #${parent.number}: ${error.message}`);
+    return [];
+  }
+  const subIssues = [];
+  for (const node of nodes) {
+    if (node?.state !== 'OPEN' || node.repository?.nameWithOwner?.toLowerCase() !== repo.toLowerCase()) continue;
+    let issue;
+    try {
+      ({ data: issue } = await api.request('GET', `/repos/${repo}/issues/${node.number}`));
+    } catch (error) {
+      log.warning(`Could not read sub-issue #${node.number} of #${parent.number}: ${error.message}`);
+      continue;
+    }
+    if (!issue || issue.pull_request || issue.state !== 'open') continue;
+    if ((issue.milestone?.number ?? null) !== (parent.milestone?.number ?? null)) continue;
+    subIssues.push(issue);
+  }
+  return subIssues;
+}
+
+// Whether an issue has sub-issues (open or closed): a parent is never started by orchestration, so it is not idle work.
+// When they cannot be read, the issue counts as a leaf.
+async function isParentIssue(api, repo, issueNumber, log) {
+  const [owner, name] = repo.split('/');
+  try {
+    const data = await api.graphql(SUB_ISSUES_QUERY, { owner, name, number: Number(issueNumber) });
+    return (data?.repository?.issue?.subIssues?.nodes ?? []).length > 0;
+  } catch (error) {
+    log.warning(`Could not read the sub-issues of #${issueNumber}: ${error.message}`);
+    return false;
   }
 }
 
@@ -382,8 +430,10 @@ export async function followUp(input, api, log) {
   }
 
   let rawIssues = [];
-  if (scopeIssue) rawIssues = [scopeIssue];
-  else if (milestone) {
+  if (scopeIssue) {
+    rawIssues = [scopeIssue];
+    if (REFINEMENT_TASKS.includes(ctx.task)) rawIssues.push(...await openSubIssues(api, repo, scopeIssue, log));
+  } else if (milestone) {
     rawIssues = (await api.paginate(`/repos/${repo}/issues?milestone=${milestone.number}&state=open`))
       .filter((issue) => !issue.pull_request);
   }
@@ -407,6 +457,12 @@ export async function followUp(input, api, log) {
   const decision = result === 'success'
     ? decideSuccess({ task: ctx.task, issues, pr, escalated, resolved })
     : decideFailure({ task: ctx.task, issues, pr });
+  for (const item of decision.handoffs.filter((handoff) => handoff.reason === 'idle')) {
+    const leaves = [];
+    for (const issueNumber of item.waiting) if (!(await isParentIssue(api, repo, issueNumber, log))) leaves.push(issueNumber);
+    item.waiting = leaves;
+  }
+  decision.handoffs = decision.handoffs.filter((handoff) => handoff.reason !== 'idle' || handoff.waiting.length > 0);
 
   for (const issueNumber of decision.release) {
     const issue = issues.find((item) => item.number === issueNumber);
@@ -427,13 +483,17 @@ export async function followUp(input, api, log) {
   summary.push(...await syncProjectStatus(api, repo, config, finalStates, log));
 
   let trackingNumber = null;
+  const trackingName = `${milestoneTitle || ctx.source || 'AI delivery'} - ${ctx.task}`;
+  async function existingTrackingIssue() {
+    const open = await api.paginate(`/repos/${repo}/issues?state=open${milestone ? `&milestone=${milestone.number}` : ''}`);
+    return open.find((issue) => !issue.pull_request && issue.title === trackingName)?.number ?? null;
+  }
   async function trackingIssue() {
     if (trackingNumber) return trackingNumber;
-    const name = `${milestoneTitle || ctx.source || 'AI delivery'} - ${ctx.task}`;
-    const open = await api.paginate(`/repos/${repo}/issues?state=open${milestone ? `&milestone=${milestone.number}` : ''}`);
-    const existing = open.find((issue) => !issue.pull_request && issue.title === name);
+    const name = trackingName;
+    const existing = await existingTrackingIssue();
     if (existing) {
-      trackingNumber = existing.number;
+      trackingNumber = existing;
     } else {
       const { data } = await api.request('POST', `/repos/${repo}/issues`, {
         title: name,
@@ -519,7 +579,7 @@ export async function followUp(input, api, log) {
       workflow: config.workflowFor(stage),
       blocker,
       links,
-      markers: reason.startsWith('blocked:') ? [BLOCKED_MARKER] : []
+      markers: reason.startsWith('blocked:') ? [BLOCKED_MARKER] : reason === 'idle' ? [IDLE_MARKER] : []
     });
     await api.request('POST', `/repos/${repo}/issues/${target}/comments`, { body });
     summary.push(`Handed ${stage} off on #${target} (${reason}).`);
@@ -590,13 +650,32 @@ export async function followUp(input, api, log) {
     }
   }
 
+  // An orchestrate run that is not idle any more resolves the open idle handoff of the milestone, so a later idle or
+  // failed run is not swallowed by the dedupe of open handoffs.
+  if (result === 'success' && ctx.task === 'orchestrate' && milestone && !decision.handoffs.some((item) => item.reason === 'idle')) {
+    try {
+      const tracking = await existingTrackingIssue();
+      const own = [ctx['bot-login'], ...words(ctx['trusted-bots'])].filter(Boolean).map((login) => login.toLowerCase());
+      const editable = (comment) => (own.length > 0 ? own.includes(comment.user?.login?.toLowerCase() ?? '') : comment.user?.type === 'Bot');
+      const comments = tracking ? await api.paginate(`/repos/${repo}/issues/${tracking}/comments`) : [];
+      for (const comment of comments) {
+        if (!editable(comment) || !isOpenHandoff(comment.body) || !(comment.body ?? '').includes(IDLE_MARKER)) continue;
+        const line = `Resolved: orchestrate ran again${ctx.runUrl ? ` (${ctx.runUrl})` : ''} and is no longer idle.`;
+        await api.request('PATCH', `/repos/${repo}/issues/comments/${comment.id}`, { body: setHandoffState(comment.body, 'resolved', line) });
+        summary.push(`Resolved the idle orchestrate handoff on #${tracking}.`);
+      }
+    } catch (error) {
+      log.warning(`Could not resolve the idle orchestrate handoff: ${error.message}`);
+    }
+  }
+
   // Blocked sub-issues are handed off together on their parent, where their questions are; the others on their own.
   const groups = new Map();
   for (const item of decision.handoffs) {
     const parent = item.reason.startsWith('blocked:') && item.issue ? await parentIssue(api, repo, item.issue, log) : null;
     if (!parent) {
       // Milestone-wide stages resume the whole milestone unless this run was scoped to one issue.
-      const resumeIssue = item.reason === 'failed' && !scopeIssue ? '' : undefined;
+      const resumeIssue = ['failed', 'idle'].includes(item.reason) && !scopeIssue ? '' : undefined;
       await handOff({ ...item, resumeIssue });
       continue;
     }
@@ -610,7 +689,9 @@ export async function followUp(input, api, log) {
   if (decision.dispatch) {
     const { stage } = decision.dispatch;
     const firstIssue = decision.dispatch.issues[0] ?? issues[0]?.number ?? null;
-    const scoped = scopeIssue ? String(scopeIssue.number) : '';
+    // A run scoped to one issue keeps the scope unless the next stage is for its sub-issues: then it covers the milestone,
+    // since the stage callers take one issue or a whole milestone.
+    const scoped = scopeIssue && decision.dispatch.issues.every((item) => item === scopeIssue.number) ? String(scopeIssue.number) : '';
     if (ctx.chain === 'false') {
       summary.push(`Chaining is off; ${stage} was not dispatched.`);
     } else if (!milestone) {

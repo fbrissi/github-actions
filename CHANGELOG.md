@@ -8,6 +8,17 @@ merging a pull request that adds one tags the release and moves the major tag.
 
 ## v1.27.1
 
+- **Fix (`ai-complement`):** a dispatch line may now target an issue the agent created in the same run (open, written
+  by the same App after the `working on it` reply, in the command's milestone), so a request split into new issues
+  can be sent through refinement instead of being ignored as `not this issue`.
+- **Fix (`ai-delivery` `follow-up`):** a refinement or readiness run scoped to one issue also reads its open
+  sub-issues in the same milestone: blocked ones get their handoff on the parent, and when the next stage is for the
+  sub-issues it is dispatched for the whole milestone instead of for the parent only, which left them waiting in
+  `needs-review`.
+- **Fix (`ai-delivery` `follow-up`):** after `orchestrate`, when nothing is `in-progress`, `in-review`, or blocked,
+  issues still waiting in a refinement state are sent back to that stage, and otherwise one `idle` handoff on the
+  milestone tracking issue names the open issues it could not start (never a parent issue), instead of ending silently;
+  the next orchestrate run that finds work again resolves it.
 - **Docs:** new `Comment commands` section in the README, a table of every comment that runs a command
   (`/ai-resume`, `/ai-resume <stage>`, `/ai-complement`, `/adjust`, `/aprove`) with where it runs, who may run it,
   what it does, and its workflow; the Resume section points to it instead of repeating the stage list.
