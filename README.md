@@ -416,13 +416,14 @@ it); `skip-head-prefixes` (`""`); `skills` (`qa-e2e bdd-scenarios`) and `ai-skil
 `ignore-authors`, `review-check-name` (`Code Review`), `qa-workflow` (`qa.yml`, the caller's file name), and
 `review-workflow` (`code-review.yml`); `prompt` (it must keep the `qa-result:` last line) and `instructions`;
 `environment`, `timeout-minutes` (`40`), and `job-timeout-minutes` (`55`); and `harness`, the model inputs,
-`agent-client-id`, `runs-on`, and the dependency inputs as in [Code Review](#inputs). The agent App needs `Contents`
-and `Checks: Read`, and `Issues` and `Pull requests: Read and write`: the agent gets a read-only token, and the write
-token that attaches its evidence is created in a separate job on a fresh runner. Output: `result` (`approved`, `changes-required`, `skipped`, or `none`).
+`agent-client-id`, `runs-on`, and the dependency inputs as in [Code Review](#inputs). The agent App needs `Checks: Read`,
+and `Contents`, `Issues`, and `Pull requests: Read and write`: the agent gets a read-only token, and the write token
+that attaches its evidence (GitHub's attachment upload requires repository write access) is created in a separate job
+on a fresh runner that runs no repository code. Output: `result` (`approved`, `changes-required`, `skipped`, or `none`).
 **QA evidence.** The QA agent saves the screenshots and recordings an issue, its acceptance criteria, or the pull
 request asks for (and one per finding it can show) in `$QA_EVIDENCE_DIR`, with captions in `captions.txt`. The QA job
 only uploads the regular files there as a `qa-evidence-<pr>-<sha>` artifact (7 days). The `Attach QA evidence` job, on a
-fresh runner, creates an App token with `issues` and `pull-requests` write and runs
+fresh runner, creates an App token with `contents`, `issues`, and `pull-requests` write and runs
 [`qa-evidence`](actions/qa-evidence/README.md): it accepts only files whose bytes are an image or video, attaches them
 with the official `gh pr comment --attach` upload (GitHub CLI 2.103.2 or newer, installed when the runner has an older
 one), and puts the same comment, with the uploaded links, on the open issues the pull request closes (linked, or named

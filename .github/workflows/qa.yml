@@ -493,7 +493,8 @@ jobs:
         with:
           client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
           private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
-          permission-contents: read
+          # GitHub's attachment upload needs write access to the repository; the job runs no repository code.
+          permission-contents: write
           permission-issues: write
           permission-pull-requests: write
 
