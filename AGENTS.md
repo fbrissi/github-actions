@@ -14,4 +14,4 @@ Reusable GitHub Actions workflows (`.github/workflows/*.yml` with `on: workflow_
 - Pass inputs to scripts through `env`, never `${{ }}` inside `run`; keep `permissions: {}` at the workflow level.
 - Commits: `feat|fix|chore|docs|refactor|test|style: short lowercase summary`.
 - Every PR into `main` adds one new `## vX.Y.Z` section at the top of `CHANGELOG.md` (major for breaking input, secret, output, or behavior changes; minor for features; patch for fixes). Merging tags the release; never move tags by hand.
-- AI flows: `docs/ai/` holds the profiles of the AI agents that run on this repository (`ai-dependency-update.yml`).
+- AI flows: `docs/ai/` holds the profiles of the AI agents that run on this repository (`ai-dependency-update.yml`). How the workflows chain (delivery, PR loop, issues, dependencies, social content, release) is in [`docs/flows.md`](docs/flows.md); the comments that run a command are in [README.md#comment-commands](README.md#comment-commands).

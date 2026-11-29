@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.27.1
+
+- **Docs:** new `Comment commands` section in the README, a table of every comment that runs a command
+  (`/ai-resume`, `/ai-resume <stage>`, `/ai-complement`, `/adjust`, `/aprove`) with where it runs, who may run it,
+  what it does, and its workflow; the Resume section points to it instead of repeating the stage list.
+- **Docs:** new `docs/flows.md` with Mermaid diagrams of how the workflows chain: AI delivery pipeline, stage chaining
+  and handoffs, pull request loop, issue intake and resolve, dependency updates, complement, social content, and
+  release, plus the labels and markers each flow keeps on GitHub. Linked from the README and `AGENTS.md`.
+- **Docs:** the README stage caller tables and the `stage-workflows` descriptions of `ai-task.yml` and `ai-resume.yml`
+  now list the `merge-decision`, `code-review`, and `qa` callers; the `issue-resolve` row is back inside the
+  How stages chain table; the catalog says LinkedIn batches are also published by the scheduled runs.
+
 ## v1.27.0
 
 - **`/ai-complement` command:** new `ai-complement.yml` reusable workflow and `ai-complement` action. A person with

@@ -113,7 +113,7 @@ on:
         type: boolean
         default: true
       stage-workflows:
-        description: Multiline `stage=workflow file` overrides of the stage callers the follow-up dispatches and the handoffs resume (defaults `ai-business-refinement.yml`, `ai-technical-refinement.yml`, `ai-readiness-review.yml`, `ai-orchestrate.yml`, `ai-implement.yml`, `pr-fix.yml`, `merge-decision.yml`, `ai-issue-intake.yml`, `ai-issue-resolve.yml`, `ai-dependency-update.yml`).
+        description: Multiline `stage=workflow file` overrides of the stage callers the follow-up dispatches and the handoffs resume (defaults `ai-business-refinement.yml`, `ai-technical-refinement.yml`, `ai-readiness-review.yml`, `ai-orchestrate.yml`, `ai-implement.yml`, `pr-fix.yml`, `merge-decision.yml`, `ai-issue-intake.yml`, `ai-issue-resolve.yml`, `ai-dependency-update.yml`, `code-review.yml`, `qa.yml`).
         required: false
         type: string
         default: ""

@@ -9,6 +9,9 @@ deploys, credential rotation) stays in each project.
 
 ## Catalog
 
+Comments that run a command are listed in [Comment commands](#comment-commands); how the workflows chain into the
+delivery, issue, dependency, social content, and release flows is in [docs/flows.md](docs/flows.md).
+
 | Component | Type | Purpose |
 |---|---|---|
 | [`code-review.yml`](#code-review) | Reusable workflow | AI review of a pull request, reported as a `Code Review` check run. |
@@ -26,7 +29,7 @@ deploys, credential rotation) stays in each project.
 | [`terraform-permissions.yml`](#terraform-permissions) | Reusable workflow | Fails before merge when the Cloudflare Terraform token lacks a permission. |
 | [`social-content-generate.yml`](#generate) | Reusable workflow | Generates a Facebook, Instagram, or YouTube content batch per platform with its fbrissi/ai-skills agent and opens the review issue (deterministic fallback when the agent does not). |
 | [`social-content-adjust.yml`](#adjust) | Reusable workflow | Reworks the items a writer's `/adjust` comment names on a review issue with the platform agent. |
-| [`social-content-publish.yml`](#publish) | Reusable workflow | Deterministic publishing of an approved batch: `/aprove` schedules Facebook and YouTube natively; scheduled runs publish Instagram items. |
+| [`social-content-publish.yml`](#publish) | Reusable workflow | Deterministic publishing of an approved batch: `/aprove` schedules Facebook and YouTube natively; scheduled runs publish Instagram and LinkedIn items. |
 | [`ai-harness`](actions/ai-harness/README.md) | Composite action | Installs OpenCode or Claude Code (pinned) and runs one prompt. |
 | [`ai-task`](actions/ai-task/README.md) | Composite action | Validates an AI delivery task, installs its agents and skills, and runs it with `ai-harness`. |
 | [`ai-delivery`](actions/ai-delivery/README.md) | Composite action | Deterministic delivery steps: chain or hand off after a stage, handoff comments, resume, review requests. |
@@ -66,6 +69,50 @@ flowchart LR
   W3 -. "dispatch pr_number" .-> C4
   A2 -. "dispatch next<br/>or resumed stage" .-> C1
 ```
+
+## Comment commands
+
+People steer the AI flows by commenting on issues and pull requests. Each command is matched on the first line of a
+new comment (`issue_comment` `created`); edited comments and comments written by bots never run a command, so an agent
+cannot trigger one. Every command checks the commenter's real permission with
+`GET /repos/{owner}/{repo}/collaborators/{user}/permission`: `write`, `maintain`, or `admin` (the API's `role_name`,
+else `permission`). The AI callers also prefilter on `OWNER`, `MEMBER`, or `COLLABORATOR`. A rejected command gets a
+reply with the reason. [docs/flows.md](docs/flows.md) shows where each command enters the flows.
+
+| Command | Where | Who may run it | What it does | Workflow |
+|---|---|---|---|---|
+| `/ai-resume` | An issue or pull request with an open handoff (`<!-- ai-resume ... state=open -->`) of the agent App or a `trusted-bots` bot; on a sub-issue, also its parent's open handoff that lists it. | Write, maintain, or admin; not a bot. | Resumes the stage of the newest open handoff (the stage the handoff names, with its milestone, issue, branch, or pull request), marks the handoff `state=resumed`, resets the milestone's dispatch counters, and replies with the run link. With no open handoff it dispatches nothing and replies asking for a stage. | [`ai-resume.yml`](#resume) (`ai-delivery` `resume`) |
+| `/ai-resume <stage> [<instructions>]`, more instructions on the next lines | Issue or pull request. Without a handoff of that stage the target is the item itself, so the stage needs what it runs on: `pr-fix`, `merge-decision`, `code-review`, and `qa` a pull request; `technical-refinement` and `readiness-review` an issue or a milestone; `business-refinement` and `orchestrate` a milestone; `issue-resolve` an issue; `implement` only from its handoff (it needs the issue and the branch); `issue-intake` and `dependency-update` anywhere. | Write, maintain, or admin; not a bot. | Runs that stage again (from its newest handoff here when there is one) with `<instructions>` appended to that run's prompt. `pr-fix` also removes `ai:needs-human`; `merge-decision` posts `<!-- merge-decision redecide -->`, so the current head is decided again. Stages: `business-refinement`, `technical-refinement`, `readiness-review`, `orchestrate`, `implement`, `pr-fix`, `merge-decision`, `issue-intake`, `issue-resolve`, `dependency-update`, `code-review`, `qa`. Agent and skill names are accepted as aliases (`business-analyst`, `tech-lead`, `readiness-reviewer`, `delivery-orchestration`, `delivery-orchestrator`, `dev`, `quality-cycle`, `task-implementer`, `issue-resolver`, `dependency-updater`, `dependency-updates`); an unknown hyphenated word gets a reply with the valid stages. | [`ai-resume.yml`](#resume) (`ai-delivery` `resume`) |
+| `/ai-complement <request>` (or `/ai-complemente`), more of the request on the next lines | Issue or pull request; not a pull request from a fork. Commits are pushed only to an open pull request's head branch that is not the default branch (and matches `branch-prefixes` when set), never to `.github/workflows/`. | Write, maintain, or admin; not a bot. | Runs an AI agent on the request in the item's context: comments, issue and pull request edits, and commits pushed fast-forward to the pull request head branch. It may dispatch up to three issue- or pull-request-scoped stages (`dispatch-stages`: `technical-refinement`, `readiness-review`, `issue-resolve`, `pr-fix`, `merge-decision`, `code-review`, `qa`), only for the issue it runs on, the issues its pull request closes, or that pull request; never `implement`, a milestone, or a repository-wide task. | [`ai-complement.yml`](#complement) (`ai-complement` action) |
+| `/adjust <id>: <request>` (`command` input, default `/adjust`, equal to the profile's `review.commands.adjust`) | Open social content review issue (not a pull request) with the review `label` (default `marketing-content`), the batch header, and the manifest marker; refused once the batch is approved or an item is `scheduled`, `published`, or `unknown`. | Write, maintain, or admin; not a bot. | The platform agent regenerates only the items the `/adjust` comments since the last revision name, bumps the revision, uploads to Drive, and edits the issue. | [`social-content-adjust.yml`](#adjust) |
+| `/aprove` (`command` input, default `/aprove`, equal to the profile's `review.commands.approve`) | The same review issue, at the latest revision: the comment must be newer than the last revision comment. | Write, maintain, or admin; not a bot. | Approves the batch: Facebook and YouTube are scheduled natively at once; Instagram and LinkedIn are recorded as approved and published by the scheduled runs. | [`social-content-publish.yml`](#publish) |
+
+Examples:
+
+```text
+/ai-resume
+```
+
+```text
+/ai-resume technical-refinement
+```
+
+```text
+/ai-resume code-review focus on the tenant checks of the new endpoint
+and on the migration rollback
+```
+
+```text
+/ai-complement change the color of the Send button from gray to green
+```
+
+```text
+/adjust <item id>: shorter caption, keep the call to action
+```
+
+Everything after the stage, on the first line and the next ones, is the instructions; there is no separator. Pull
+request reviews and check runs are not commands: they drive [PR Feedback Dispatch](#pr-feedback-dispatch) and the
+[quality join](#review-and-qa-in-separate-jobs) on their own.
 
 ## Versioning
 
@@ -756,11 +803,11 @@ After every run, the `follow-up` job takes a fresh App token (the task's token m
 | `readiness-review` | each `business-blocked` or `technical-blocked` issue | `business-refinement`, else `technical-refinement`, else `orchestrate` when a `ready` issue does not depend on a blocked one |
 | `orchestrate` | – | nothing: it dispatches `implement` itself, and the orchestrate-on-merge caller re-runs it |
 | `implement` | the issue, when it is blocked, its PR or issue has `ai:needs-human`, or the run ended without a PR | nothing: the [PR follow-up](#pr-follow-up-for-task-branches) takes the PR from here |
+| `issue-resolve` | the run failed, or it left the issue open with no open pull request referencing it and no `ai-delivery blocker` comment since the run was created | nothing: the PR follow-up takes the PR from here |
 
 A blocked issue only stops itself: it gets its handoff and waits, while the other issues chain on. Orchestration is not
 dispatched for a `ready` issue that depends (`Depends on #<n>` or `blocked by #<n>` in its body, directly or through
 other issues) on a blocked one; the follow-up summary lists it as held, and `delivery-orchestration` never starts it.
-| `issue-resolve` | the run failed, or it left the issue open with no open pull request referencing it and no `ai-delivery blocker` comment since the run was created | nothing: the PR follow-up takes the PR from here |
 
 The stages and the labels that move a milestone between them:
 
@@ -882,12 +929,10 @@ line starts with `/ai-resume`:
 more instructions on the next lines
 ```
 
-The stage is optional. It is a stage name (`business-refinement`, `technical-refinement`, `readiness-review`,
-`orchestrate`, `implement`, `pr-fix`, `merge-decision`, `issue-intake`, `issue-resolve`, `dependency-update`) or a skill or agent name a blocker comment
-used as its stage (`delivery-orchestration` -> `orchestrate`; `dev`, `quality-cycle`, `task-implementer` ->
-`implement`; `issue-resolver` -> `issue-resolve`; `dependency-updater` and `dependency-updates` -> `dependency-update`; and the other task agents); an unknown stage-like word gets a reply
-with the valid stages. Anything after it on the first line, plus the following lines, becomes the `instructions` of
-the resumed run (appended to its prompt for that run only). `.github/workflows/ai-resume.yml` runs on the
+The stage is optional. It is one of the stages listed in [Comment commands](#comment-commands), or a skill or agent
+name a blocker comment used as its stage (the aliases listed there, for example `delivery-orchestration` ->
+`orchestrate` and `dev` -> `implement`); an unknown stage-like word gets a reply with the valid stages. Anything
+after it on the first line, plus the following lines, becomes the `instructions` of the resumed run (appended to its prompt for that run only). `.github/workflows/ai-resume.yml` runs on the
 `issue_comment` `created` event. Its job only starts for comments that begin with `/ai-resume`, are not written by
 a bot, and come from an `OWNER`, `MEMBER`, or `COLLABORATOR`; the script then checks that the author has write,
 maintain, or admin permission. It then:
@@ -961,7 +1006,7 @@ jobs:
 
 | Input | Default | Description |
 |---|---|---|
-| `stage-workflows` | `""` | `stage=file` overrides used when a handoff does not name its workflow (defaults below). |
+| `stage-workflows` | `""` | `stage=file` overrides used when a handoff does not name its workflow (defaults in [Callers](#callers)). |
 | `trusted-bots` | `""` | Other bot logins whose handoffs may be resumed, for example the PR Fix App. The agent App's own bot is always trusted. |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the agent App. |
 | `environment` | `""` | Environment of the job. |
@@ -1134,9 +1179,12 @@ job only needs `contents: read`; everything the agent does goes through the App 
 | `orchestrate` | `ai-orchestrate.yml` | `milestone`, `requested_by` |
 | `implement` | `ai-implement.yml` | `issue`, `branch`, `base_branch`, `requested_by` |
 | `pr-fix` | `pr-fix.yml` | `pr_number` |
+| `merge-decision` | `merge-decision.yml` | `pr_number` |
 | `issue-intake` | `ai-issue-intake.yml` | `requested_by` |
 | `issue-resolve` | `ai-issue-resolve.yml` | `issue`, `requested_by` |
 | `dependency-update` | `ai-dependency-update.yml` | `requested_by` |
+| `code-review` | `code-review.yml` | `pr_number` |
+| `qa` | `qa.yml` | `pr_number` |
 
 Declare an optional `instructions` input too and pass it to the reusable workflow (`instructions:
 ${{ inputs.instructions }}`): an `/ai-resume` command sends it, and a person can set it when running the caller by
@@ -1642,7 +1690,7 @@ Task parameters are the [`ai-task` action inputs](actions/ai-task/README.md#inpu
 |---|---|---|
 | `requested-by` | `github.triggering_actor` | Person mentioned when the flow needs a human, stored in the milestone and passed on to every chained stage. Bots fall back to the milestone marker. |
 | `chain` | `true` | Dispatch the next stage after the run. When false the follow-up only hands off. |
-| `stage-workflows` | `""` | Multiline `stage=file` overrides of the stage callers. Defaults: `business-refinement=ai-business-refinement.yml`, `technical-refinement=ai-technical-refinement.yml`, `readiness-review=ai-readiness-review.yml`, `orchestrate=ai-orchestrate.yml`, `implement=ai-implement.yml`, `pr-fix=pr-fix.yml`, `issue-intake=ai-issue-intake.yml`, `issue-resolve=ai-issue-resolve.yml`, `dependency-update=ai-dependency-update.yml`. |
+| `stage-workflows` | `""` | Multiline `stage=file` overrides of the stage callers. Defaults: `business-refinement=ai-business-refinement.yml`, `technical-refinement=ai-technical-refinement.yml`, `readiness-review=ai-readiness-review.yml`, `orchestrate=ai-orchestrate.yml`, `implement=ai-implement.yml`, `pr-fix=pr-fix.yml`, `merge-decision=merge-decision.yml`, `issue-intake=ai-issue-intake.yml`, `issue-resolve=ai-issue-resolve.yml`, `dependency-update=ai-dependency-update.yml`, `code-review=code-review.yml`, `qa=qa.yml`. |
 | `max-auto-dispatches` | `3` | Automatic dispatches of one stage per milestone before the follow-up hands off instead. |
 | `max-send-backs` | `3` | Send-backs per milestone to an earlier refinement stage (readiness review or technical refinement back to a refinement) before the follow-up hands off to the requester instead. |
 | `app-token-permission-issue-fields` | `""` | Set to `write` so the agent can set organization issue fields (Priority, Effort, dates). The agent App must have the Issue fields permission. |
