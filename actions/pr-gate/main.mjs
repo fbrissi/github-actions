@@ -10,7 +10,7 @@ const NAMES = [
   'command', 'fix-branch-prefixes', 'pr-number', 'opt-in-label', 'branch-prefixes', 'max-rounds', 'escalation-label', 'check-name',
   'required-human-approvals', 'human-approval-exempt-base-prefixes', 'human-approval-exempt-authors', 'approval-labels', 'hold-labels', 'round', 'start-sha', 'outcome',
   'head-sha', 'result', 'check-run-id', 'merge-workflow', 'fix-workflow', 'ignore-authors', 'ignore-reply-authors',
-  'merge-check-name', 'output-file', 'qa-check-name', 'review-check-name', 'qa-workflow', 'review-workflow'
+  'merge-check-name', 'output-file', 'qa-check-name', 'review-check-name', 'qa-workflow', 'review-workflow', 'base-ref'
 ];
 
 export const envName = (name) => `PR_GATE_${name.toUpperCase().replaceAll('-', '_')}`;
@@ -72,11 +72,24 @@ function fixStanding(ctx, pr, comments, prefixes) {
   return { markers, rounds: markers.length };
 }
 
-export async function fixGate(ctx, api) {
+// The pull request once GitHub has computed whether it merges (it does so lazily, after the first read).
+async function readMergeable(api, repo, number, sleep, attempts = 5) {
+  let pr;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    ({ data: pr } = await api.request('GET', `/repos/${repo}/pulls/${number}`));
+    if (pr.state !== 'open' || pr.mergeable !== null) break;
+    if (attempt < attempts) await sleep(3000);
+  }
+  return pr;
+}
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export async function fixGate(ctx, api, sleep = pause) {
   const { repo, runUrl } = ctx;
   const number = prNumber(ctx);
   const maxRounds = Number(ctx['max-rounds'] || 3);
-  const { data: pr } = await api.request('GET', `/repos/${repo}/pulls/${number}`);
+  const pr = await readMergeable(api, repo, number, sleep);
   const comments = await api.paginate(`/repos/${repo}/issues/${number}/comments`);
   const standing = fixStanding(ctx, pr, comments, words(ctx['branch-prefixes']));
   if (standing.reason) return skip(standing.reason);
@@ -100,7 +113,10 @@ export async function fixGate(ctx, api) {
     action: 'skip',
     pr_number: String(pr.number),
     head_ref: pr.head.ref,
+    base_ref: pr.base.ref,
     base_sha: pr.base.sha,
+    // GitHub runs no pull_request checks on a conflicting head, so the pass must merge the base for its push to be tested.
+    conflicting: String(pr.mergeable === false),
     round: String(rounds + 1)
   };
   if (rounds >= maxRounds) {
@@ -304,7 +320,16 @@ export async function mergeGate(ctx, api, sleep = (ms) => new Promise((resolve) 
     if (route === 'fix') return { outputs: { ...outputs, repair: 'fix', repair_reason: reason }, summary: [`skipped: ${reason}; dispatching ${ctx['fix-workflow']}.`] };
     return { outputs: { ...outputs, repair: 'handoff', repair_reason: reason }, summary: [`skipped: ${reason}.`], notice: `${reason}.` };
   };
-  if (pr.mergeable === false || pr.mergeable_state === 'dirty') return repair(`PR #${number} has merge conflicts`, true);
+  if (pr.mergeable === false || pr.mergeable_state === 'dirty') {
+    // A fix pass already running on this head (dispatched by the join, say) merges the base itself: another one would
+    // only spend a round on the head it pushes.
+    const fixName = ctx['check-name'] || 'PR Fix';
+    const fixRuns = await paginateKey(api, `/repos/${repo}/commits/${headSha}/check-runs?check_name=${encodeURIComponent(fixName)}&filter=latest`, 'check_runs');
+    if (fixRuns.some((check) => check.status !== 'completed')) {
+      return skip(`PR #${number} has merge conflicts; the ${fixName} pass running on ${headSha} merges the base.`);
+    }
+    return repair(`PR #${number} has merge conflicts`, true);
+  }
 
   const runs = await paginateKey(api, `/repos/${repo}/actions/runs?head_sha=${headSha}`, 'workflow_runs');
   const ignoredSuites = new Set(runs.filter((run) => DISPATCHER_EVENTS.has(run.event)).map((run) => run.check_suite_id));
@@ -653,7 +678,57 @@ export async function feedbackDispatch(ctx, api) {
   return { outputs: {}, summary, ...(notices.length > 0 ? { notice: notices.join(' ') } : {}) };
 }
 
+// After a pull request merged into `base-ref`, the other open pull requests into it may conflict now. GitHub runs no
+// pull_request checks on a conflicting head, so their review and QA would never finish and nothing would move them:
+// each conflicting one gets `merge-workflow`, whose gate sends it to a fix pass that merges the base (or hands it off).
+export async function siblingConflicts(ctx, api, sleep = pause) {
+  const { repo } = ctx;
+  const base = ctx['base-ref'];
+  const workflow = ctx['merge-workflow'];
+  if (!base) throw new Error("'base-ref' is required.");
+  if (!workflow) return { outputs: { conflicting: '' }, summary: ['No merge workflow to dispatch.'] };
+  if (!WORKFLOW_FILE.test(workflow)) throw new Error(`'merge-workflow' must be a workflow file name, got '${workflow}'.`);
+  const prefixes = words(ctx['branch-prefixes']);
+  const merged = /^[1-9][0-9]*$/.test(ctx['pr-number'].replace(/^#/, '')) ? prNumber(ctx) : null;
+  const open = (await api.paginate(`/repos/${repo}/pulls?state=open&base=${encodeURIComponent(base)}&per_page=100`))
+    .filter((pr) => pr.number !== merged && !pr.draft && pr.head?.repo?.full_name === repo
+      && (prefixes.length === 0 || prefixes.some((prefix) => pr.head.ref.startsWith(prefix))));
+  const summary = [];
+  const conflicting = [];
+  const unknown = [];
+  for (const item of open) {
+    const pr = await readMergeable(api, repo, item.number, sleep, 10);
+    if (pr.state !== 'open') continue;
+    if (pr.mergeable === false) conflicting.push(pr.number);
+    else if (pr.mergeable === null) unknown.push(pr.number);
+  }
+  // A conflicting head gets no checks, so nothing else would decide these again: the merge decision reads them again
+  // and skips unless they conflict.
+  if (unknown.length > 0) summary.push(`GitHub has not computed whether ${unknown.map((n) => `#${n}`).join(', ')} merge; dispatching the decision for them too.`);
+  conflicting.push(...unknown);
+  if (conflicting.length === 0) {
+    summary.unshift(`No open pull request into ${base} conflicts (${open.length} checked).`);
+    return { outputs: { conflicting: '' }, summary };
+  }
+  const { data: repository } = await api.request('GET', `/repos/${repo}`);
+  const notices = [];
+  for (const number of conflicting) {
+    try {
+      await api.request('POST', `/repos/${repo}/actions/workflows/${workflow}/dispatches`, {
+        ref: repository.default_branch,
+        inputs: { pr_number: String(number) }
+      });
+      summary.push(`PR #${number} ${unknown.includes(number) ? 'may conflict' : 'conflicts'} with ${base}: dispatched ${workflow}.`);
+    } catch (error) {
+      notices.push(`Could not dispatch ${workflow} for conflicting PR #${number} (${error.status ?? error.message}).`);
+    }
+  }
+  summary.push(...notices);
+  return { outputs: { conflicting: conflicting.join(',') }, summary, ...(notices.length > 0 ? { notice: notices.join(' ') } : {}) };
+}
+
 const COMMANDS = {
+  'sibling-conflicts': siblingConflicts,
   'fix-gate': fixGate,
   'fix-record': fixRecord,
   'feedback-dispatch': feedbackDispatch,

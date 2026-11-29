@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { envName, feedbackDispatch, qualityJoinCommand, reviewOutcome, fixFinish, fixGate, fixRecord, isCleanGrade, mergeDispatch, mergeGate, mergeOutcome, mergeRecord, parseMergeOutcome, readContext } from './main.mjs';
+import { envName, feedbackDispatch, qualityJoinCommand, reviewOutcome, fixFinish, fixGate, fixRecord, isCleanGrade, mergeDispatch, mergeGate, mergeOutcome, mergeRecord, parseMergeOutcome, readContext, siblingConflicts } from './main.mjs';
 
 const REPO = 'octo/app';
 const HEAD = 'a'.repeat(40);
@@ -86,6 +86,18 @@ describe('fix-gate', () => {
     assert.equal((await fixGate(ctxFor(base), fixRepo({ pr: fork }))).outputs.action, 'skip');
   });
 
+  it('tells the pass to merge the base when the pull request conflicts, waiting for GitHub to compute it', async () => {
+    let reads = 0;
+    const api = fakeApi([
+      ['GET', /^\/repos\/octo\/app\/pulls\/7$/, () => (reads++ === 0 ? pull({ mergeable: null }) : pull({ mergeable: false, mergeable_state: 'dirty' }))],
+      ['GET', /^\/repos\/octo\/app\/issues\/7\/comments$/, []],
+      ['POST', /^\/repos\/octo\/app\/check-runs$/, { id: 99 }]
+    ]);
+    const result = await fixGate(ctxFor(base), api, async () => {});
+    assert.deepEqual([result.outputs.action, result.outputs.conflicting, result.outputs.base_ref], ['fix', 'true', 'feat/jira-dev-1']);
+    assert.equal((await fixGate(ctxFor(base), fixRepo())).outputs.conflicting, 'false');
+  });
+
   it('skips while the escalation label is present', async () => {
     const result = await fixGate(ctxFor(base), fixRepo({ pr: pull({ labels: [{ name: 'ai:needs-human' }] }) }));
     assert.equal(result.outputs.action, 'skip');
@@ -158,6 +170,63 @@ describe('fix-record and fix-finish', () => {
     assert.equal(api.calls.at(-1).body.conclusion, 'failure');
     await fixFinish(ctxFor({ result: 'success', 'check-run-id': '99' }), api);
     assert.equal(api.calls.at(-1).body.conclusion, 'success');
+  });
+});
+
+describe('sibling-conflicts', () => {
+  const sibling = (number, overrides = {}) => pull({ number, head: { ref: `feature/v1-${number}`, sha: HEAD, repo: { full_name: REPO } }, base: { ref: 'release/v1', sha: OLD }, ...overrides });
+  function siblingRepo(pulls, { reads = {}, dispatch = {} } = {}) {
+    const seen = {};
+    return fakeApi([
+      ['GET', /^\/repos\/octo\/app\/pulls\?state=open&base=release%2Fv1&per_page=100$/, pulls],
+      ['GET', /^\/repos\/octo\/app\/pulls\/(\d+)$/, (match) => {
+        const number = Number(match[1]);
+        seen[number] = (seen[number] ?? 0) + 1;
+        const answers = reads[number] ?? [{}];
+        return { ...pulls.find((item) => item.number === number), ...answers[Math.min(seen[number], answers.length) - 1] };
+      }],
+      ['GET', /^\/repos\/octo\/app$/, { default_branch: 'main' }],
+      ['POST', /^\/repos\/octo\/app\/actions\/workflows\/merge-decision\.yml\/dispatches$/, dispatch]
+    ]);
+  }
+  const ctx = (values = {}) => ctxFor({ 'base-ref': 'release/v1', 'merge-workflow': 'merge-decision.yml', 'branch-prefixes': 'feature/ bugfix/', 'pr-number': '5', ...values });
+
+  it('dispatches the merge decision for each conflicting sibling, once GitHub computed it', async () => {
+    const pulls = [sibling(5), sibling(8), sibling(9), sibling(10, { draft: true }), sibling(11, { head: { ref: 'release/x', sha: HEAD, repo: { full_name: REPO } } }), sibling(12, { head: { ref: 'feature/f', sha: HEAD, repo: { full_name: 'fork/app' } } })];
+    const api = siblingRepo(pulls, { reads: { 8: [{ mergeable: null }, { mergeable: false, mergeable_state: 'dirty' }], 9: [{ mergeable: true }] } });
+    const result = await siblingConflicts(ctx(), api, async () => {});
+    const dispatches = api.calls.filter((call) => call.method === 'POST');
+    assert.deepEqual(dispatches.map((call) => call.body), [{ ref: 'main', inputs: { pr_number: '8' } }]);
+    assert.equal(result.outputs.conflicting, '8');
+    assert.ok(!api.calls.some((call) => /pulls\/(5|10|11|12)$/.test(call.path)));
+    assert.match(result.summary.join('\n'), /PR #8 conflicts with release\/v1: dispatched merge-decision\.yml/);
+  });
+
+  it('dispatches nothing for clean siblings, and the decision for those GitHub has not computed', async () => {
+    const api = siblingRepo([sibling(8), sibling(9)], { reads: { 8: [{ mergeable: true }], 9: [{ mergeable: null }] } });
+    const result = await siblingConflicts(ctx(), api, async () => {});
+    assert.deepEqual(api.calls.filter((call) => call.method === 'POST').map((call) => call.body.inputs.pr_number), ['9']);
+    assert.match(result.summary.join('\n'), /#9 merge; dispatching the decision for them too[\s\S]*PR #9 may conflict/);
+  });
+
+  it('reports a failed dispatch without failing the others', async () => {
+    const api = fakeApi([
+      ['GET', /pulls\?state=open/, [sibling(8), sibling(9)]],
+      ['GET', /^\/repos\/octo\/app\/pulls\/(\d+)$/, (match) => sibling(Number(match[1]), { mergeable: false })],
+      ['GET', /^\/repos\/octo\/app$/, { default_branch: 'main' }],
+      ['POST', /dispatches$/, (match, body) => { if (body.inputs.pr_number === '8') throw Object.assign(new Error('nope'), { status: 403 }); return {}; }]
+    ]);
+    const result = await siblingConflicts(ctx(), api, async () => {});
+    assert.match(result.notice, /Could not dispatch merge-decision\.yml for conflicting PR #8 \(403\)/);
+    assert.match(result.summary.join('\n'), /PR #9 conflicts/);
+  });
+
+  it('needs a base and does nothing without a merge workflow', async () => {
+    await assert.rejects(siblingConflicts(ctx({ 'base-ref': '' }), fakeApi([]), async () => {}), /'base-ref' is required/);
+    const api = fakeApi([]);
+    assert.match((await siblingConflicts(ctx({ 'merge-workflow': '' }), api, async () => {})).summary[0], /No merge workflow/);
+    assert.equal(api.calls.length, 0);
+    await assert.rejects(siblingConflicts(ctx({ 'merge-workflow': '../x.yml' }), api, async () => {}), /workflow file name/);
   });
 });
 
@@ -596,6 +665,17 @@ describe('merge-gate', () => {
     assert.equal(optedOut.outputs.repair, 'handoff');
     assert.match(optedOut.notice, /has merge conflicts/);
     assert.equal((await mergeGate(ctxFor(base), mergeRepo({ pr: conflicted }), noSleep)).outputs.repair, 'handoff');
+  });
+
+  it('leaves a conflicting pull request to the fix pass already running on its head', async () => {
+    const conflicted = pull({ mergeable: false, mergeable_state: 'dirty', labels: [{ name: 'ai:auto-fix' }] });
+    const fixCtx = ctxFor({ ...base, 'fix-workflow': 'pr-fix.yml', 'opt-in-label': 'ai:auto-fix', 'escalation-label': 'ai:needs-human' });
+    const running = [{ name: 'PR Fix', status: 'in_progress', app: { id: 1 }, check_suite: { id: 9 } }];
+    const result = await mergeGate(fixCtx, mergeRepo({ pr: conflicted, checks: running }), noSleep);
+    assert.equal(result.outputs.repair, undefined);
+    assert.match(result.summary[0], /the PR Fix pass running on a{40} merges the base/);
+    const done = [{ ...running[0], status: 'completed', conclusion: 'success' }];
+    assert.equal((await mergeGate(fixCtx, mergeRepo({ pr: conflicted, checks: done }), noSleep)).outputs.repair, 'fix');
   });
 
   it('sends red CI to a fix pass but a failed AI check or a person\'s request for changes to a person', async () => {

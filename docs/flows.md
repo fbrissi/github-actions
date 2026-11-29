@@ -153,6 +153,10 @@ flowchart TD
 - `pr-fix.yml` pushes with an App token, so CI and the code review run again and their review closes the loop.
 - `quality-join` decides only once both the `Code Review` and `AI QA` check runs of the head completed, and records
   each decision in a `<!-- quality-join head=... -->` comment so it is dispatched once.
+- GitHub runs no checks on a conflicting head. After a merge into a release branch, the orchestrate-on-merge caller
+  runs `pr-gate` `sibling-conflicts`, which dispatches `merge-decision.yml` for each open sibling that now conflicts; its
+  gate sends it to a fix pass that merges the base. A fix pass on a conflicting pull request must merge the base, or it
+  fails and hands off.
 - QA screenshots and recordings in `$QA_EVIDENCE_DIR` leave the QA job as an artifact; a separate job on a fresh runner
   attaches them to the pull request with `gh pr comment --attach` and copies the comment to the issues it closes;
   nothing is committed.

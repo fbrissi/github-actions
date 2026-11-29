@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.29.0
+
+- **Conflicting sibling pull requests:** new `pr-gate` command `sibling-conflicts`. After a pull request merges into a
+  release branch it lists the other open `branch-prefixes` pull requests into it, waits for GitHub to compute whether
+  each merges, and dispatches `merge-workflow` for each conflicting one, whose gate sends it to a fix pass that merges
+  the base (or hands it off). GitHub runs no `pull_request` checks on a conflicting head, so such a pull request used to
+  wait silently with no review, QA, or decision. The orchestrate-on-merge caller example in the README runs it.
+- **PR Fix on a conflicting pull request:** `fix-gate` outputs `conflicting` and `base_ref`; when the pull request
+  conflicts with its base, `pr-fix.yml` asks the pass to merge the base first, and a new `Verify the base was merged`
+  step fails the pass (so Follow Up hands it off) when the pushed head does not contain the base commit. A pass that
+  only fixed the review used to push a head GitHub never tested.
+- **Merge decision on a conflicting head:** `merge-gate` no longer routes a conflict to a second fix pass while a
+  `PR Fix` check run is still running on the head; that pass merges the base. A sibling whose mergeability GitHub has
+  not computed yet also gets the decision dispatched, so it cannot be left waiting.
+
 ## v1.28.0
 
 - **QA evidence:** `qa.yml` gives the QA agent an evidence directory (`$QA_EVIDENCE_DIR`) and asks it to save there
