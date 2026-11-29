@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.28.0
+
+- **QA evidence:** `qa.yml` gives the QA agent an evidence directory (`$QA_EVIDENCE_DIR`) and asks it to save there
+  the screenshots and recordings the issue, its acceptance criteria, or the pull request asks for, with captions in
+  `captions.txt`; a criterion that asks for a screenshot fails when the agent could not save it. The QA job uploads
+  the regular files there as an artifact; a new `Attach QA evidence` job, on a fresh runner, creates the App token with
+  `issues` and `pull-requests` write and runs the new `qa-evidence` action, which accepts only real image and video
+  bytes, attaches them to the pull request with the official `gh pr comment --attach` upload, and puts the same comment,
+  with the uploaded links, on the open issues the pull request closes (updated on later runs). Nothing is committed, and
+  the write token never exists in the job the agent ran in; the agent App now needs `Issues` and
+  `Pull requests: Read and write`. A failed attach keeps the verdict and is noted in the check run.
+
 ## v1.27.1
 
 - **Fix (`ai-complement`):** a dispatch line may now target an issue the agent created in the same run (open, written

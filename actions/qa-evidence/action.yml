@@ -1,0 +1,74 @@
+name: QA Evidence
+description: >-
+  Attaches the screenshots and recordings an AI QA run saved to the pull request with the official
+  `gh pr comment --attach` upload, and posts the same comment on the issues the pull request closes.
+author: Filipe Bojikian Rissi
+
+inputs:
+  github-token:
+    description: GitHub App installation token with `pull-requests` and `issues` write (and `contents` read). Never the token the agent used.
+    required: true
+  dir:
+    description: Evidence directory the QA agent wrote to; only its top-level image and video files are attached, with captions from its `captions.txt`.
+    required: true
+  pr-number:
+    description: Pull request the evidence belongs to.
+    required: true
+  head-sha:
+    description: Commit QA tested, shown in the comment.
+    required: false
+    default: ""
+  result:
+    description: QA verdict, `approved`, `changes-required`, or empty.
+    required: false
+    default: ""
+  check-name:
+    description: QA check run name, shown in the comment.
+    required: false
+    default: AI QA
+
+outputs:
+  attached:
+    description: Number of files attached (0 when the directory had none).
+    value: ${{ steps.run.outputs.attached }}
+
+runs:
+  using: composite
+  steps:
+    # `--attach` uploads with an App installation token from gh 2.103.2 on.
+    - name: Setup GitHub CLI
+      uses: fbrissi/github-actions/actions/setup-gh@v1
+      with:
+        min-version: 2.103.2
+
+    - name: Check Node
+      id: node
+      shell: bash
+      run: |
+        if command -v node >/dev/null 2>&1; then
+          echo 'setup=false' >> "$GITHUB_OUTPUT"
+        else
+          echo 'setup=true' >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Setup Node
+      if: ${{ steps.node.outputs.setup == 'true' }}
+      uses: actions/setup-node@v7
+      with:
+        node-version: 24
+
+    - name: Attach the QA evidence
+      id: run
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        QA_EVIDENCE_DIR: ${{ inputs.dir }}
+        QA_EVIDENCE_PR_NUMBER: ${{ inputs.pr-number }}
+        QA_EVIDENCE_HEAD_SHA: ${{ inputs.head-sha }}
+        QA_EVIDENCE_RESULT: ${{ inputs.result }}
+        QA_EVIDENCE_CHECK_NAME: ${{ inputs.check-name }}
+      run: node "$GITHUB_ACTION_PATH/main.mjs"
+
+branding:
+  icon: image
+  color: purple

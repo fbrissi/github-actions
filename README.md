@@ -35,6 +35,7 @@ delivery, issue, dependency, social content, and release flows is in [docs/flows
 | [`ai-delivery`](actions/ai-delivery/README.md) | Composite action | Deterministic delivery steps: chain or hand off after a stage, handoff comments, resume, review requests. |
 | [`ai-complement`](actions/ai-complement/README.md) | Composite action | Deterministic `/ai-complement` steps: command and permission check, agent prompt, dispatch validation, and the reply. |
 | [`social-content`](actions/social-content/README.md) | Composite action | Deterministic social content steps: comment gate, prompt, review issue fallback, publisher runs, state, and reports. |
+| [`qa-evidence`](actions/qa-evidence/README.md) | Composite action | Attaches the screenshots and recordings an AI QA run saved to the pull request with `gh pr comment --attach`, and posts the same comment on the issues it closes. |
 | [`setup-gh`](actions/setup-gh/README.md) | Composite action | Makes `gh` available on any Linux runner: keeps the installed one, else installs a pinned, checksum-verified release without root. |
 | [`pr-gate`](actions/pr-gate/README.md) | Composite action | Deterministic PR follow-up gates and markers of `pr-fix.yml` and `merge-decision.yml`, for wrappers that load secrets at run time. |
 | [`terraform-cloud-wait`](actions/terraform-cloud-wait/README.md) | Composite action | Waits for the HCP Terraform apply of a commit. |
@@ -415,8 +416,19 @@ it); `skip-head-prefixes` (`""`); `skills` (`qa-e2e bdd-scenarios`) and `ai-skil
 `ignore-authors`, `review-check-name` (`Code Review`), `qa-workflow` (`qa.yml`, the caller's file name), and
 `review-workflow` (`code-review.yml`); `prompt` (it must keep the `qa-result:` last line) and `instructions`;
 `environment`, `timeout-minutes` (`40`), and `job-timeout-minutes` (`55`); and `harness`, the model inputs,
-`agent-client-id`, `runs-on`, and the dependency inputs as in [Code Review](#inputs). The agent App needs `Contents`,
-`Issues`, `Pull requests`, and `Checks: Read`. Output: `result` (`approved`, `changes-required`, `skipped`, or `none`).
+`agent-client-id`, `runs-on`, and the dependency inputs as in [Code Review](#inputs). The agent App needs `Contents`
+and `Checks: Read`, and `Issues` and `Pull requests: Read and write`: the agent gets a read-only token, and the write
+token that attaches its evidence is created in a separate job on a fresh runner. Output: `result` (`approved`, `changes-required`, `skipped`, or `none`).
+**QA evidence.** The QA agent saves the screenshots and recordings an issue, its acceptance criteria, or the pull
+request asks for (and one per finding it can show) in `$QA_EVIDENCE_DIR`, with captions in `captions.txt`. The QA job
+only uploads the regular files there as a `qa-evidence-<pr>-<sha>` artifact (7 days). The `Attach QA evidence` job, on a
+fresh runner, creates an App token with `issues` and `pull-requests` write and runs
+[`qa-evidence`](actions/qa-evidence/README.md): it accepts only files whose bytes are an image or video, attaches them
+with the official `gh pr comment --attach` upload (GitHub CLI 2.103.2 or newer, installed when the runner has an older
+one), and puts the same comment, with the uploaded links, on the open issues the pull request closes (linked, or named
+by a closing keyword in its body), updating its earlier comment there. Nothing is committed to the repository. A failed
+attach keeps the verdict and is noted in the check run summary.
+
 `quality-join.yml` inputs: `qa-check-name` (`AI QA`), `review-check-name`, `qa-workflow`, `review-workflow`,
 `fix-workflow`, `merge-workflow`, `ignore-authors` (their reviews start no join), and `runs-on`.
 

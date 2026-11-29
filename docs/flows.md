@@ -137,6 +137,7 @@ flowchart TD
   cr --> rev["Pull request review"]
   rev --> disp{"pr-feedback-dispatch.yml<br/>or quality-join.yml"}
   qa --> disp
+  qa -.->|"evidence artifact"| ev["Attach QA evidence job<br/>qa-evidence: gh pr comment --attach,<br/>copied to the closed issues"]
   disp -->|"changes requested,<br/>comments, or QA failed"| fix["pr-fix.yml<br/>one fix pass"]
   disp -->|"approved or clean grade,<br/>and QA passed"| md["merge-decision.yml"]
   fix -->|"App push"| push
@@ -152,6 +153,9 @@ flowchart TD
 - `pr-fix.yml` pushes with an App token, so CI and the code review run again and their review closes the loop.
 - `quality-join` decides only once both the `Code Review` and `AI QA` check runs of the head completed, and records
   each decision in a `<!-- quality-join head=... -->` comment so it is dispatched once.
+- QA screenshots and recordings in `$QA_EVIDENCE_DIR` leave the QA job as an artifact; a separate job on a fresh runner
+  attaches them to the pull request with `gh pr comment --attach` and copies the comment to the issues it closes;
+  nothing is committed.
 - `/ai-resume merge-decision` posts `<!-- merge-decision redecide -->`, so the current head is decided again.
 
 Details: [PR Feedback Loop](../README.md#pr-feedback-loop).
