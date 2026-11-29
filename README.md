@@ -511,7 +511,10 @@ merge workflow from the Code Review caller once the review succeeds:
    `max-rounds` more. Otherwise it creates a `PR Fix` check run on the head commit.
 2. **Run PR Fix** checks out the head branch with the App token, commits as the App bot, installs dependencies, and
    runs the harness. It never watches CI or waits for comments: the next review dispatches the next pass. It then
-   records the round and fails if the branch was rewritten.
+   records the round and fails if the branch was rewritten. When the pull request conflicts with its base (GitHub runs
+   no `pull_request` checks on a conflicting head), the prompt asks the pass to merge the base first, and the pass
+   fails, so Follow Up hands it off with a merge-the-base blocker, when the pushed head does not contain the base
+   commit. A merge decision on a conflicting head leaves it to a `PR Fix` pass already running there.
 3. **Finish PR Fix** completes the check run.
 4. **Follow Up PR Fix** (in `environment`, for the App key; after the check run is complete) posts a `pr-fix`
    [handoff](#how-stages-chain) when the pass failed (for example a runner or credential problem), mentioning the
@@ -1424,7 +1427,25 @@ jobs:
               ref: context.payload.repository.default_branch,
               inputs: { milestone },
             });
+
+      # A merge into a release branch can leave the other open pull requests into it conflicting, and GitHub runs no
+      # checks on a conflicting head: each one gets a merge decision, whose gate sends it to a fix pass.
+      - name: Re-decide conflicting sibling pull requests
+        if: ${{ !cancelled() && (startsWith(github.event.pull_request.base.ref, 'release/')) }}
+        uses: fbrissi/github-actions/actions/pr-gate@v1
+        with:
+          command: sibling-conflicts
+          github-token: ${{ github.token }}
+          base-ref: ${{ github.event.pull_request.base.ref }}
+          pr-number: ${{ github.event.pull_request.number }}
+          branch-prefixes: feature/ bugfix/
+          merge-workflow: merge-decision.yml
 ```
+
+The last step lists the open `feature/` and `bugfix/` pull requests into the same release branch, waits for GitHub to
+compute whether each merges, and dispatches `merge-decision.yml` for each conflicting one. Its gate routes the
+conflict to **Unblock Pull Request** (a fix pass that merges the base, or a handoff when no pass can run), so a
+sibling left conflicting by this merge does not wait silently.
 
 Merges made with `GITHUB_TOKEN` do not trigger `pull_request` workflows, so this only fires for PRs merged by a
 GitHub App (such as the merge App) or a person. A `workflow_dispatch` sent with `GITHUB_TOKEN`, as above, does

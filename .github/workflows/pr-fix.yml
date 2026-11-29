@@ -215,7 +215,9 @@ jobs:
       round: ${{ steps.gate.outputs.round }}
       pr_number: ${{ steps.gate.outputs.pr_number }}
       head_ref: ${{ steps.gate.outputs.head_ref }}
+      base_ref: ${{ steps.gate.outputs.base_ref }}
       base_sha: ${{ steps.gate.outputs.base_sha }}
+      conflicting: ${{ steps.gate.outputs.conflicting }}
       check_run_id: ${{ steps.gate.outputs.check_run_id }}
     steps:
       - name: Check gates
@@ -239,6 +241,8 @@ jobs:
     timeout-minutes: ${{ inputs.job-timeout-minutes }}
     environment:
       name: ${{ inputs.environment }}
+    outputs:
+      base_unmerged: ${{ steps.verify-base.outcome == 'failure' }}
     steps:
       - name: Resolve fix settings
         id: settings
@@ -253,6 +257,8 @@ jobs:
           APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
           SKILL_SOURCE: ${{ inputs.skill-source }}
           PR_NUMBER: ${{ needs.gate.outputs.pr_number }}
+          CONFLICTING: ${{ needs.gate.outputs.conflicting }}
+          BASE_REF: ${{ needs.gate.outputs.base_ref }}
           HAS_APP_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY != '' }}
         run: |
           set -euo pipefail
@@ -294,6 +300,9 @@ jobs:
           fi
           if [ -n "$QA_CHECK_NAME" ]; then
             prompt="${prompt}"$'\n\n'"QA runs in another job: when the newest '${QA_CHECK_NAME}' check run on the head commit failed, its output text is the QA report (gh api \"repos/${GITHUB_REPOSITORY}/commits/<head sha>/check-runs?check_name=<name, URL-encoded>\" --jq '.check_runs | sort_by(.started_at) | last | .output'). Fix each finding in it as review feedback, with a test where the area has tests, and the same pattern in sibling code paths. An acceptance criterion it reports as unmet is always fixed, never deferred. An environment finding outside the repository is not yours to fix: say so. Since QA findings have no thread, answer them in one pull request comment that lists each finding ID with its fix commit, or the reason it was not fixed. The push starts a new review and QA."
+          fi
+          if [ "$CONFLICTING" = 'true' ]; then
+            prompt="${prompt}"$'\n\n'"The pull request conflicts with its base branch '${BASE_REF}'. GitHub runs no checks on a conflicting head, so first merge origin/${BASE_REF} into the head branch (git merge, never rebase or force-push) and resolve every conflict from the repository context, keeping the changes of both sides, then fix the rest. The workflow fails this pass when the pushed head does not contain the base."
           fi
           if [ -n "$PROMPT_APPEND" ]; then
             prompt="${prompt}"$'\n\n'"${PROMPT_APPEND}"
@@ -490,6 +499,23 @@ jobs:
             exit 1
           fi
 
+      # A conflicting pull request gets no checks until the base is merged, so a pass that pushed without it never
+      # moves on: it fails, and the follow-up hands it off instead.
+      - name: Verify the base was merged
+        id: verify-base
+        if: ${{ always() && steps.fix.outcome == 'success' && needs.gate.outputs.conflicting == 'true' }}
+        env:
+          HEAD_REF: ${{ needs.gate.outputs.head_ref }}
+          BASE_SHA: ${{ needs.gate.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "refs/heads/${HEAD_REF}"
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || ! git merge-base --is-ancestor "$BASE_SHA" FETCH_HEAD; then
+            echo "::error::The pull request conflicted with its base, and the pushed ${HEAD_REF} does not contain the base commit ${BASE_SHA}: merge the base and resolve the conflicts."
+            exit 1
+          fi
+          echo "The pushed head contains the base commit ${BASE_SHA}."
+
   finish:
     name: Finish PR Fix
     needs: [gate, fix]
@@ -550,5 +576,6 @@ jobs:
           marker: "<!-- pr-fix failed -->"
           escalation-label: ${{ inputs.escalation-label }}
           blocker: >-
-            The automatic fix pass failed before it finished, so review feedback may still be unanswered; read the run
-            linked below, fix its cause (for example a runner or credential problem), then resume.
+            ${{ needs.fix.outputs.base_unmerged == 'true'
+            && format('The pull request conflicts with its base branch {0}, and the automatic fix pass pushed without merging it, so GitHub runs no checks on it; merge {0} into the head branch and resolve the conflicts, then resume.', needs.gate.outputs.base_ref)
+            || 'The automatic fix pass failed before it finished, so review feedback may still be unanswered; read the run linked below, fix its cause (for example a runner or credential problem), then resume.' }}
