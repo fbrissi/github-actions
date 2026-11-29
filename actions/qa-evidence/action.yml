@@ -27,7 +27,7 @@ inputs:
     required: false
     default: AI QA
   artifact-name:
-    description: Name of the artifact of the validated files; unique per run. Empty uses `qa-evidence-validated-<pr>-<run id>-<attempt>`.
+    description: Name of the artifact of the validated files; unique per run attempt, since replacing an artifact needs `actions: write`. Empty uses `qa-evidence-validated-<pr>-<run id>-<attempt>`.
     required: false
     default: ""
   retention-days:
@@ -81,8 +81,6 @@ runs:
         name: ${{ inputs.artifact-name || format('qa-evidence-validated-{0}-{1}-{2}', inputs.pr-number, github.run_id, github.run_attempt) }}
         path: ${{ steps.prepare.outputs.dir }}
         if-no-files-found: error
-        # A rerun of a job whose comment failed uploads the same name again.
-        overwrite: true
         retention-days: ${{ inputs.retention-days }}
 
     - name: Link the QA evidence

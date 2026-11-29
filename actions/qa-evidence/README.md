@@ -31,7 +31,6 @@ steps:
       pr-number: ${{ inputs.pr-number }}
       head-sha: ${{ needs.start-qa.outputs.head_sha }}
       result: ${{ needs.qa.outputs.result }}
-      artifact-name: qa-evidence-validated-${{ inputs.pr-number }}-${{ needs.start-qa.outputs.head_sha }}
 ```
 
 ## Untrusted evidence
@@ -58,7 +57,7 @@ needs read access to the repository.
 | `github-token` | – (required) | GitHub App installation token with `pull-requests` and `issues` write and `contents` read. Never a token the agent had. |
 | `dir` | – (required) | Evidence directory. |
 | `pr-number` | – (required) | Pull request the evidence belongs to. |
-| `artifact-name` | `qa-evidence-validated-<pr>-<run id>-<attempt>` | Name of the artifact of the validated files; unique per run. A rerun overwrites it. |
+| `artifact-name` | `qa-evidence-validated-<pr>-<run id>-<attempt>` | Name of the artifact of the validated files; unique per run attempt (replacing one needs `actions: write`). |
 | `retention-days` | `7` | Days the artifact is kept. |
 | `head-sha` | `""` | Commit QA tested, shown in the comment. |
 | `result` | `""` | QA verdict (`approved`, `changes-required`), shown in the comment. |

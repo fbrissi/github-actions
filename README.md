@@ -424,7 +424,7 @@ request asks for (and one per finding it can show) in `$QA_EVIDENCE_DIR`, with c
 only uploads the regular files there as a `qa-evidence-<pr>-<sha>` artifact (1 day, so rerun a failed `Attach QA evidence` job within a day). The `Attach QA evidence` job, on a
 fresh runner, creates an App token with `issues` and `pull-requests` write and runs
 [`qa-evidence`](actions/qa-evidence/README.md): it keeps only files whose bytes are an image or video, uploads them as
-the `qa-evidence-validated-<pr>-<sha>` artifact (7 days), and comments on the pull request, and on the open issues it
+the `qa-evidence-validated-<pr>-<run id>-<attempt>` artifact (7 days), and comments on the pull request, and on the open issues it
 closes (linked, or named by a closing keyword in its body; its earlier comment there is updated), with the download
 link and a caption per file. GitHub's inline attachment upload (`gh ... --attach`) refuses GitHub App installation
 tokens, so the screenshots are a download, not inline images. Nothing is committed to the repository. A failed

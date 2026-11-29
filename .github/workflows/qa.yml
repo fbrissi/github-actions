@@ -507,7 +507,6 @@ jobs:
           head-sha: ${{ needs.start-qa.outputs.head_sha }}
           result: ${{ needs.qa.outputs.result }}
           check-name: ${{ inputs.check-name }}
-          artifact-name: qa-evidence-validated-${{ inputs.pr-number }}-${{ needs.start-qa.outputs.head_sha }}
 
   finish-qa:
     name: Finish QA
