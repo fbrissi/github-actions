@@ -387,6 +387,97 @@ describe('followUp', () => {
     });
   });
 
+  describe('sub-issues of a scoped refinement', () => {
+    const milestone = { number: 3, title: 'JIRA:DEV-1' };
+    const subIssues = (map) => (query, variables) => (query.includes('subIssues')
+      ? { repository: { issue: { subIssues: { nodes: (map[variables.number] ?? []).map((item) => ({ state: 'OPEN', repository: { nameWithOwner: REPO }, ...item })) } } } }
+      : { repository: { issue: { parent: null } } });
+
+    it('chains the sub-issues it split, milestone-wide', async () => {
+      const issues = [
+        { number: 9, milestone, labels: [label('status:ready')] },
+        { number: 10, state: 'open', milestone, labels: [label('status:needs-review')] },
+        { number: 11, state: 'open', milestone, labels: [label('status:needs-review')] },
+        { number: 12, state: 'open', milestone: { number: 4, title: 'other' }, labels: [label('status:needs-review')] }
+      ];
+      const api = milestoneRepo({ issues, graphql: subIssues({ 9: [{ number: 10 }, { number: 11 }, { number: 12 }, { number: 13, state: 'CLOSED' }] }) });
+      await followUp(ctxFor({ task: 'technical-refinement', issue: '9', 'requested-by': 'alice' }), api, silent);
+      const [dispatch] = posts(api, /dispatches$/);
+      assert.equal(dispatch.path, '/repos/octo/app/actions/workflows/ai-readiness-review.yml/dispatches');
+      assert.deepEqual(dispatch.body.inputs, { milestone: 'JIRA:DEV-1', requested_by: 'alice' });
+      assert.ok(!api.calls.some((call) => call.path === '/repos/octo/app/issues/13'));
+    });
+
+    it('skips a sub-issue it cannot read', async () => {
+      const issues = [{ number: 9, milestone, labels: [label('status:ready')] }, { number: 10, state: 'open', milestone, labels: [label('status:needs-review')] }];
+      const api = milestoneRepo({ issues, graphql: subIssues({ 9: [{ number: 10 }, { number: 44 }] }) });
+      await followUp(ctxFor({ task: 'technical-refinement', issue: '9', 'requested-by': 'alice' }), api, silent);
+      assert.deepEqual(posts(api, /dispatches$/)[0].body.inputs, { milestone: 'JIRA:DEV-1', requested_by: 'alice' });
+    });
+
+    it('keeps the issue scope when the next stage is only for that issue', async () => {
+      const api = milestoneRepo({ issues: [{ number: 9, milestone, labels: [label('status:needs-review')] }], graphql: subIssues({}) });
+      await followUp(ctxFor({ task: 'technical-refinement', issue: '9', 'requested-by': 'alice' }), api, silent);
+      assert.deepEqual(posts(api, /dispatches$/)[0].body.inputs, { milestone: 'JIRA:DEV-1', issue: '9', requested_by: 'alice' });
+    });
+  });
+
+  describe('orchestrate follow-up', () => {
+    const tracking = [
+      ['GET', /^\/repos\/octo\/app\/issues\?state=open&milestone=3$/, []],
+      ['POST', /^\/repos\/octo\/app\/issues$/, { number: 20 }]
+    ];
+
+    it('sends issues still waiting for readiness back to it', async () => {
+      const api = milestoneRepo({ issues: [{ number: 4, labels: [label('status:ready')] }, { number: 5, labels: [label('status:needs-review')] }] });
+      await followUp(ctxFor({ task: 'orchestrate', milestone: 'JIRA:DEV-1', 'requested-by': 'alice' }), api, silent);
+      const [dispatch] = posts(api, /dispatches$/);
+      assert.equal(dispatch.path, '/repos/octo/app/actions/workflows/ai-readiness-review.yml/dispatches');
+      assert.deepEqual(dispatch.body.inputs, { milestone: 'JIRA:DEV-1', requested_by: 'alice' });
+    });
+
+    it('hands off on a tracking issue when it started nothing', async () => {
+      const api = milestoneRepo({ issues: [{ number: 4, labels: [label('status:ready')] }], extra: tracking });
+      await followUp(ctxFor({ task: 'orchestrate', milestone: 'JIRA:DEV-1', 'requested-by': 'alice' }), api, silent);
+      assert.equal(posts(api, /dispatches$/).length, 0);
+      assert.equal(posts(api, /issues$/)[0].body.title, 'JIRA:DEV-1 - orchestrate');
+      const { body } = posts(api, /issues\/20\/comments$/)[0].body;
+      assert.match(body, /Orchestrate started nothing/);
+      assert.match(body, /#4 is open but not startable/);
+      assert.match(body, /gh workflow run ai-tech\.yml -f milestone=JIRA:DEV-1 -f requested_by=alice\n/);
+      assert.match(body, /<!-- ai-resume stage=orchestrate milestone=JIRA:DEV-1 issue= /);
+    });
+
+    it('never names a parent issue as idle work', async () => {
+      const graphql = (query, variables) => ({ repository: { issue: { subIssues: { nodes: variables.number === 4 ? [{ number: 5 }] : [] } } } });
+      const api = milestoneRepo({ issues: [{ number: 4, labels: [label('status:ready')] }, { number: 5, labels: [label('status:done')] }], extra: tracking, graphql });
+      await followUp(ctxFor({ task: 'orchestrate', milestone: 'JIRA:DEV-1' }), api, silent);
+      assert.equal(posts(api, /comments$/).length, 0);
+    });
+
+    it('resolves its open idle handoff once work runs again', async () => {
+      const idle = { id: 70, user: { type: 'Bot', login: 'ai[bot]' }, body: `@alice stopped.\n<!-- ai-delivery idle -->\nReply \`/ai-resume\` to continue.\n<!-- ai-resume stage=orchestrate milestone=JIRA:DEV-1 state=open -->` };
+      const api = milestoneRepo({
+        issues: [{ number: 4, labels: [label('status:in-progress')] }],
+        extra: [
+          ['GET', /^\/repos\/octo\/app\/issues\?state=open&milestone=3$/, [{ number: 20, title: 'JIRA:DEV-1 - orchestrate' }]],
+          ['GET', /^\/repos\/octo\/app\/issues\/20\/comments$/, [idle]],
+          ['PATCH', /^\/repos\/octo\/app\/issues\/comments\/70$/, {}]
+        ]
+      });
+      await followUp(ctxFor({ task: 'orchestrate', milestone: 'JIRA:DEV-1' }), api, silent);
+      const patch = api.calls.find((call) => call.method === 'PATCH' && call.path.endsWith('/comments/70'));
+      assert.match(patch.body.body, /state=resolved/);
+      assert.match(patch.body.body, /Resolved: orchestrate ran again/);
+    });
+
+    it('stays quiet while an issue is in progress', async () => {
+      const api = milestoneRepo({ issues: [{ number: 4, labels: [label('status:in-progress')] }, { number: 5, labels: [label('status:ready')] }] });
+      await followUp(ctxFor({ task: 'orchestrate', milestone: 'JIRA:DEV-1' }), api, silent);
+      assert.equal(posts(api, /dispatches$/).length + posts(api, /comments$/).length, 0);
+    });
+  });
+
   it('holds orchestration while every ready issue waits for a blocked one', async () => {
     const api = milestoneRepo({
       issues: [

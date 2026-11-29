@@ -262,6 +262,7 @@ export const issueRefs = (numbers = []) => parseIssueList(numbers.join(',')).map
 // First line of a handoff posted because issues are blocked (not for a failed run, a loop, or a dispatch problem): only
 // these are resolved when their refinement stage leaves the issues unblocked.
 export const BLOCKED_MARKER = '<!-- ai-delivery blocked -->';
+export const IDLE_MARKER = '<!-- ai-delivery idle -->';
 
 const subIssueNoun = (count) => (count === 1 ? 'sub-issue' : 'sub-issues');
 const SUB_ISSUE_REFS = 'sub-issues? #[0-9]+(?:, #[0-9]+)*';
@@ -484,6 +485,8 @@ const NEXT_STAGES = {
   'technical-refinement': [['business-refinement', 'needs-business-refinement'], ['readiness-review', 'needs-review']],
   'readiness-review': [['business-refinement', 'needs-business-refinement'], ['technical-refinement', 'needs-technical-refinement'], ['orchestrate', 'ready']]
 };
+// The refinement states orchestration chains back to when it has nothing to start, in flow order.
+const ORCHESTRATE_GAPS = [['business-refinement', 'needs-business-refinement'], ['technical-refinement', 'needs-technical-refinement'], ['readiness-review', 'needs-review']];
 const HANDED_OFF = {
   'business-refinement': ['business-blocked'],
   'technical-refinement': ['technical-blocked'],
@@ -510,6 +513,21 @@ export function decideSuccess({ task, issues, pr = null, escalated = false, reso
         break;
       }
     }
+  } else if (task === 'orchestrate') {
+    // Orchestration moves what it starts to in-progress, so a run that leaves nothing running or in review, with issues
+    // still open, found nothing startable. Issues waiting in a refinement state chain to that stage; otherwise a person
+    // gets a handoff instead of a silent stop. Blocked issues already have theirs.
+    const active = issues.some((issue) => ['in-progress', 'in-review'].some((state) => issue.states.has(state)));
+    if (active || issues.some((issue) => BLOCKED_STATES.some((state) => issue.states.has(state)))) return decision;
+    for (const [stage, state] of ORCHESTRATE_GAPS) {
+      const candidates = statesOf(issues, state);
+      if (candidates.length > 0) {
+        decision.dispatch = { stage, issues: candidates.map((issue) => issue.number) };
+        return decision;
+      }
+    }
+    const waiting = issues.filter((issue) => issue.states.size > 0 && !issue.states.has('done')).map((issue) => issue.number);
+    if (waiting.length > 0) decision.handoffs.push({ issue: null, stage: 'orchestrate', reason: 'idle', waiting });
   } else if (task === 'implement') {
     const [issue] = issues;
     if (!issue) return decision;
@@ -539,12 +557,15 @@ export function decideFailure({ task, issues, pr = null }) {
   return decision;
 }
 
-export function blockerText(reason, { stage, task, issue, issues, labels, runUrl, limit, count, error, failedStage, result }) {
+export function blockerText(reason, { stage, task, issue, issues, labels, runUrl, limit, count, error, failedStage, result, waiting }) {
   if (reason === 'failed') return `The ${task} run ${result === 'cancelled' ? 'was cancelled or timed out' : 'failed'}: ${runUrl}`;
   if (reason.startsWith('blocked:')) {
     const state = reason.slice('blocked:'.length);
     if (issues?.length > 0) return blockedSubIssuesLine(parseIssueList(issues.join(',')), labels[state], stage, issue);
     return `Issue #${issue} is labeled \`${labels[state]}\`: ${stage} needs answers before it continues. The other issues of the milestone go on.`;
+  }
+  if (reason === 'idle') {
+    return `Orchestrate started nothing (${runUrl}): no issue is \`${labels['in-progress']}\` or \`${labels['in-review']}\`, and ${issueRefs(waiting ?? [])} ${waiting?.length === 1 ? 'is' : 'are'} open but not startable. An issue starts only when it is \`${labels.ready}\`, is not a parent issue, and every dependency is \`${labels.done}\`. Fix the labels or dependencies, then resume orchestrate.`;
   }
   if (reason === 'escalated') return `The implementation of issue #${issue} was escalated to a human (${runUrl}).`;
   if (reason === 'no-pr' && task === 'issue-resolve') return `The issue-resolve run of issue #${issue} ended without a pull request or a blocker comment (${runUrl}).`;

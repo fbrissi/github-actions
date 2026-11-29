@@ -140,7 +140,7 @@ export function buildPrompt(context, request) {
     '- Never post `/ai-resume` or `/ai-complement` comments: bot comments are ignored. To run a stage of the AI delivery flow (for example to refine and implement an issue you complemented), write one line per stage run to the file in `$AI_COMPLEMENT_RESULT_FILE`:',
     `  \`${DISPATCH_PREFIX} <stage> <issue=<n> or pr=<n>> [-- <short note for that run>]\``,
     `  Stages: ${context.dispatchStages.map((stage) => `\`${stage} ${STAGE_TARGETS[stage]}=<n>\``).join(', ')}. Use issue-scoped refinement (for example \`technical-refinement\`) to send a complemented issue back through the flow; the chain continues to implementation on its own.`,
-    `  Allowed targets: issue ${allowedIssues}${context.isPullRequest ? `, pr #${context.number}` : ''}. At most ${MAX_DISPATCHES} lines; the workflow dispatches them after you finish, with the request above as the run's instructions.`,
+    `  Allowed targets: issue ${allowedIssues}${context.isPullRequest ? `, pr #${context.number}` : ''}, and issues you create in this run${context.milestone ? ` in milestone \`${context.milestone}\`` : ''} (for example a split of the request). At most ${MAX_DISPATCHES} lines; the workflow dispatches them after you finish, with the request above as the run's instructions.`,
     '- Finish by writing a short summary for the requester (what you changed or did, with links) to the same file, after any dispatch lines. Keep it under 15 lines.',
     '',
     'Request:',
@@ -294,24 +294,29 @@ export function resolveDispatch(dispatch, context, workflows) {
   if (!allowedStages.includes(stage)) return { error: `stage '${stage}' cannot be started from /ai-complement (allowed: ${allowedStages.join(', ')})` };
   const target = STAGE_TARGETS[stage];
   const fields = { ...dispatch.fields };
-  const allowedIssues = context.isPullRequest ? context.linkedIssues.map((issue) => issue.number) : [context.number];
+  const created = context.createdIssues ?? [];
+  const ownIssues = context.isPullRequest ? context.linkedIssues.map((issue) => issue.number) : [context.number];
+  const allowedIssues = [...ownIssues, ...created.map((issue) => issue.number)];
 
   if (fields.pr && (!context.isPullRequest || Number(fields.pr) !== context.number)) {
     return { error: `pr ${fields.pr} is not this pull request` };
   }
   if (fields.issue && !allowedIssues.includes(Number(fields.issue))) {
-    return { error: `issue #${fields.issue} is not ${context.isPullRequest ? 'an issue this pull request closes' : 'this issue'}` };
+    return { error: `issue #${fields.issue} is not ${context.isPullRequest ? 'an issue this pull request closes' : 'this issue'} nor one this run created` };
   }
   if (target === 'pr') {
     if (!context.isPullRequest) return { error: `${stage} needs a pull request` };
     fields.pr = String(context.number);
   } else {
-    if (!fields.issue && allowedIssues.length === 1) fields.issue = String(allowedIssues[0]);
+    if (!fields.issue && ownIssues.length === 1) fields.issue = String(ownIssues[0]);
     if (!fields.issue) return { error: `${stage} needs issue=<n>, one of ${allowedIssues.map((n) => `#${n}`).join(', ') || 'none'}` };
   }
-  const milestone = context.isPullRequest
-    ? context.linkedIssues.find((issue) => String(issue.number) === fields.issue)?.milestone || context.milestone || ''
-    : context.milestone || '';
+  const createdIssue = created.find((issue) => String(issue.number) === fields.issue);
+  const milestone = createdIssue
+    ? createdIssue.milestone || context.milestone || ''
+    : context.isPullRequest
+      ? context.linkedIssues.find((issue) => String(issue.number) === fields.issue)?.milestone || context.milestone || ''
+      : context.milestone || '';
 
   const errors = checkFields({ stage, milestone, issue: fields.issue ?? '', pr: fields.pr ?? '', branch: '', base: '', jira: '', label: '', workflow: '' });
   if (errors.length > 0) return { error: errors.join('; ') };
@@ -329,6 +334,39 @@ export function resolveDispatch(dispatch, context, workflows) {
     instructions
   });
   return { stage, workflow: workflows[stage], inputs };
+}
+
+// The issues among the requested dispatch targets that this run created: open issues (not pull requests) written by
+// the same App as the reply `start` posted, after that reply, and in the command's milestone (none without one). Anything
+// else stays outside the allow-list, so the agent can only send its own split of the request through the flow.
+export async function createdIssues(api, repo, context, dispatches, log) {
+  const base = context.isPullRequest ? context.linkedIssues.map((issue) => issue.number) : [context.number];
+  const candidates = [...new Set(dispatches.map((dispatch) => Number(dispatch.fields.issue)).filter((value) => number(value) && !base.includes(value)))];
+  if (candidates.length === 0 || !number(context.replyId)) return [];
+  let reply;
+  try {
+    ({ data: reply } = await api.request('GET', `/repos/${repo}/issues/comments/${context.replyId}`));
+  } catch (error) {
+    log.warning(`Could not read the reply comment to check created issues: ${error.message}`);
+    return [];
+  }
+  const author = reply?.user?.login?.toLowerCase() ?? '';
+  const since = Date.parse(reply?.created_at ?? '');
+  if (!author || Number.isNaN(since)) return [];
+  const created = [];
+  for (const candidate of candidates) {
+    try {
+      const { data: issue } = await api.request('GET', `/repos/${repo}/issues/${candidate}`);
+      const milestone = issue?.milestone?.title ?? '';
+      if (issue?.pull_request || issue?.state !== 'open') continue;
+      if ((issue.user?.login?.toLowerCase() ?? '') !== author || !(Date.parse(issue.created_at ?? '') >= since)) continue;
+      if (milestone !== (context.milestone ?? '')) continue;
+      created.push({ number: candidate, milestone });
+    } catch (error) {
+      log.warning(`Could not read issue #${candidate}: ${error.message}`);
+    }
+  }
+  return created;
 }
 
 const RESULT_TEXT = { failure: 'failed', cancelled: 'was cancelled or timed out', skipped: 'did not run' };
@@ -376,8 +414,9 @@ export async function finish(ctx, api, log) {
     const skipped = [...parsed.errors.map((error) => `Ignored ${error}.`)];
     if (parsed.dispatches.length > MAX_DISPATCHES) skipped.push(`Ignored ${parsed.dispatches.length - MAX_DISPATCHES} dispatch line(s) over the limit of ${MAX_DISPATCHES}.`);
     const seen = new Set();
+    const allowed = { ...context, createdIssues: await createdIssues(api, repo, context, requested, log) };
     for (const dispatch of requested) {
-      const resolved = resolveDispatch(dispatch, context, workflows);
+      const resolved = resolveDispatch(dispatch, allowed, workflows);
       if (resolved.error) {
         skipped.push(`Ignored \`${dispatch.line}\`: ${resolved.error}.`);
         continue;

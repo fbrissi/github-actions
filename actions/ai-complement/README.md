@@ -43,8 +43,10 @@ ai-complement-dispatch: <stage> [issue=<n> | pr=<n>] [-- <note>]
 - `stage` is one of `dispatch-stages` (default `technical-refinement`, `readiness-review`, `issue-resolve`, `pr-fix`,
   `merge-decision`, `code-review`, `qa`); the workflow is always its configured caller. `implement`, milestone-wide,
   and repository-wide stages are never dispatched.
-- `issue` must be the issue the command ran on, or an issue the pull request closes; with one such issue it is the
-  default. Pull request stages always get the pull request the command ran on.
+- `issue` must be the issue the command ran on, an issue the pull request closes, or an issue the agent created in
+  this run: open, not a pull request, written by the same App that posted the `working on it` reply and after it, and
+  in the command's milestone (without a milestone, with none either), for example the sub-issues of a split. With one
+  issue of the first two kinds it is the default; created issues are never the default. Pull request stages always get the pull request the command ran on.
 - The milestone comes from the issue and `requested_by` is the commenter. The run's `instructions` are the person's
   request, followed by the agent's note (at most 500 characters) marked as data.
 - Each line is checked like a resume marker; an invalid line is reported, never dispatched.

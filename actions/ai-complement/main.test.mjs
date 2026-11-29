@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { DISPATCH_PREFIX, MARKER, buildPrompt, canWrite, envName, finish, parseComplementCommand, parseComplementEvent, parseDispatchStages, parseResult, pushableBranch, readContext, resolveDispatch, start } from './main.mjs';
+import { DISPATCH_PREFIX, MARKER, buildPrompt, canWrite, createdIssues, envName, finish, parseComplementCommand, parseComplementEvent, parseDispatchStages, parseResult, pushableBranch, readContext, resolveDispatch, start } from './main.mjs';
 
 const REPO = 'octo/app';
 const silent = { info() {}, warning() {} };
@@ -233,6 +233,71 @@ describe('resolveDispatch', () => {
 
   it('only dispatches the configured stage workflow', () => {
     assert.equal(resolveDispatch(parseResult(`${DISPATCH_PREFIX} qa`).dispatches[0], PR_CONTEXT, { ...WORKFLOWS, qa: 'ai-qa.yml' }).workflow, 'ai-qa.yml');
+  });
+});
+
+describe('created issues', () => {
+  const REPLY = { id: 77, user: { login: 'ai-app[bot]' }, created_at: '2026-11-28T10:00:00Z' };
+  const issue = (number, extra = {}) => ({ number, state: 'open', user: { login: 'ai-app[bot]' }, created_at: '2026-11-28T10:05:00Z', milestone: { title: 'v1' }, ...extra });
+  const ISSUE_CONTEXT = { ...PR_CONTEXT, isPullRequest: false, number: 12, linkedIssues: [] };
+  const lines = (...numbers) => parseResult(numbers.map((n) => `${DISPATCH_PREFIX} technical-refinement issue=${n}`).join('\n')).dispatches;
+  const api = (issues) => fakeApi([
+    ['GET', /^\/repos\/octo\/app\/issues\/comments\/77$/, REPLY],
+    ['GET', /^\/repos\/octo\/app\/issues\/(\d+)$/, (match) => issues[match[1]]]
+  ]);
+
+  it('accepts open issues the same App created after the reply, in the milestone', async () => {
+    const found = await createdIssues(api({ 20: issue(20), 21: issue(21) }), REPO, ISSUE_CONTEXT, lines(20, 21, 12), silent);
+    assert.deepEqual(found, [{ number: 20, milestone: 'v1' }, { number: 21, milestone: 'v1' }]);
+  });
+
+  it('rejects other authors, older issues, other milestones, closed issues, and pull requests', async () => {
+    const issues = {
+      30: issue(30, { user: { login: 'filipe' } }),
+      31: issue(31, { created_at: '2026-11-28T09:00:00Z' }),
+      32: issue(32, { milestone: { title: 'v2' } }),
+      33: issue(33, { state: 'closed' }),
+      34: issue(34, { pull_request: {} })
+    };
+    assert.deepEqual(await createdIssues(api(issues), REPO, ISSUE_CONTEXT, lines(30, 31, 32, 33, 34, 35), silent), []);
+  });
+
+  it('reads nothing without a reply or a candidate', async () => {
+    const quiet = api({});
+    assert.deepEqual(await createdIssues(quiet, REPO, { ...ISSUE_CONTEXT, replyId: null }, lines(20), silent), []);
+    assert.deepEqual(await createdIssues(quiet, REPO, ISSUE_CONTEXT, lines(12), silent), []);
+    assert.equal(quiet.calls.length, 0);
+  });
+
+  it('lets resolveDispatch start a created issue with its milestone', () => {
+    const context = { ...ISSUE_CONTEXT, createdIssues: [{ number: 20, milestone: 'v1' }] };
+    const resolved = resolveDispatch(parseResult(`${DISPATCH_PREFIX} readiness-review issue=20`).dispatches[0], context, { ...WORKFLOWS, 'readiness-review': 'ai-readiness-review.yml' });
+    assert.deepEqual([resolved.inputs.issue, resolved.inputs.milestone], ['20', 'v1']);
+  });
+
+  it('keeps the default on the issue itself next to a created issue, and never defaults to a created one', () => {
+    const context = { ...ISSUE_CONTEXT, createdIssues: [{ number: 20, milestone: 'v1' }] };
+    assert.equal(resolveDispatch(parseResult(`${DISPATCH_PREFIX} technical-refinement`).dispatches[0], context, WORKFLOWS).inputs.issue, '12');
+    const pr = { ...PR_CONTEXT, linkedIssues: [], createdIssues: [{ number: 20, milestone: 'v1' }] };
+    assert.match(resolveDispatch(parseResult(`${DISPATCH_PREFIX} technical-refinement`).dispatches[0], pr, WORKFLOWS).error, /needs issue=<n>, one of #20/);
+  });
+
+  it('requires no milestone on a created issue when the command has none', async () => {
+    const issues = { 20: issue(20), 21: issue(21, { milestone: null }) };
+    assert.deepEqual(await createdIssues(api(issues), REPO, { ...ISSUE_CONTEXT, milestone: '' }, lines(20, 21), silent), [{ number: 21, milestone: '' }]);
+  });
+
+  it('dispatches a created issue from finish', async () => {
+    const repo = fakeApi([
+      ['GET', /^\/repos\/octo\/app\/issues\/comments\/77$/, REPLY],
+      ['GET', /^\/repos\/octo\/app\/issues\/20$/, issue(20)],
+      ['PATCH', /^\/repos\/octo\/app\/issues\/comments\/77$/, {}],
+      ['POST', /\/reactions$/, {}],
+      ['POST', /\/dispatches$/, {}]
+    ]);
+    await finish(ctxFor({ command: 'finish', context: JSON.stringify(ISSUE_CONTEXT), result: 'success', output: `${DISPATCH_PREFIX} technical-refinement issue=20` }), repo, silent);
+    const dispatch = repo.calls.find((call) => /dispatches$/.test(call.path));
+    assert.equal(dispatch.body.inputs.issue, '20');
   });
 });
 
