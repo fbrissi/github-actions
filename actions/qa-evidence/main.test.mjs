@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { MAX_FILES, cleanCaption, collectEvidence, commentBody, envName, parseCaptions, publish, readContext, sniffType } from './main.mjs';
+import { MAX_FILES, cleanCaption, collectEvidence, commentBody, envName, main, parseCaptions, prepare, publish, readContext, sniffType } from './main.mjs';
 
 const REPO = 'octo/app';
 const silent = { info() {}, warning() {} };
@@ -19,13 +19,12 @@ function evidenceDir(files = {}) {
   return dir;
 }
 
-function fakeApi({ pr = { body: '' }, issues = {}, linked = [], comment = { body: '<!-- qa-evidence pr=5 -->\nQA\n![Home](https://github.com/user-attachments/assets/1)', user: { login: 'qa-app[bot]' } }, issueComments = {} } = {}) {
+function fakeApi({ pr = { body: '' }, issues = {}, linked = [], issueComments = {} } = {}) {
   const calls = [];
   const api = {
     calls,
     async request(method, path, body) {
       calls.push({ method, path, body });
-      if (method === 'GET' && /\/issues\/comments\/\d+$/.test(path)) return { data: comment };
       if (method === 'GET' && /\/pulls\/\d+$/.test(path)) return { data: pr };
       const issue = /\/issues\/(\d+)$/.exec(path);
       if (method === 'GET' && issue) {
@@ -34,6 +33,7 @@ function fakeApi({ pr = { body: '' }, issues = {}, linked = [], comment = { body
       }
       const list = /\/issues\/(\d+)\/comments$/.exec(path);
       if (method === 'GET' && list) return { data: issueComments[list[1]] ?? [] };
+      if (method === 'POST' && /\/issues\/5\/comments$/.test(path)) return { data: { html_url: 'https://github.com/octo/app/pull/5#issuecomment-901', user: { login: 'qa-app[bot]' } } };
       if (['POST', 'PATCH'].includes(method)) return { data: {} };
       throw new Error(`unexpected ${method} ${path}`);
     },
@@ -121,76 +121,80 @@ describe('collectEvidence', () => {
   });
 });
 
+const ARTIFACT = 'https://github.com/octo/app/actions/runs/42/artifacts/77';
+const manifestFile = (manifest) => {
+  const file = join(temp('qa-evidence-manifest-test-'), 'manifest.json');
+  writeFileSync(file, JSON.stringify(manifest));
+  return file;
+};
+
 describe('commentBody', () => {
-  it('names the commit, the verdict, and the run, captions recordings, and counts skipped entries', () => {
-    const body = commentBody(ctxFor('/x', { result: 'changes-required' }), [{ type: 'mp4', caption: 'Flow' }, { type: 'png', caption: 'Home' }], 2);
+  it('links the artifact, lists each file with its type and caption, and counts left-out entries', () => {
+    const body = commentBody(ctxFor('/x', { result: 'changes-required', 'artifact-url': ARTIFACT, 'retention-days': '7' }), {
+      files: [{ name: 'evidence-1.png', type: 'png', caption: 'Home' }, { name: 'evidence-2.mp4', type: 'mp4', caption: 'Flow' }],
+      skipped: 2
+    });
     assert.match(body, /^<!-- qa-evidence pr=5 -->/);
-    assert.match(body, /\*\*AI QA evidence\*\* for `abcdef1` \(changes required\): \[run\]\(https:\/\/github.com\/octo\/app\/actions\/runs\/42\)\./);
-    assert.match(body, /- Recording: Flow/);
-    assert.doesNotMatch(body, /Home/);
-    assert.match(body, /2 saved entries were not attached/);
+    assert.match(body, /\*\*AI QA evidence\*\* for `abcdef1` \(changes required\), \[run\]\(https:\/\/github.com\/octo\/app\/actions\/runs\/42\)\./);
+    assert.match(body, /\[Download the 2 files\]\(https:\/\/github.com\/octo\/app\/actions\/runs\/42\/artifacts\/77\) \(a zip, kept up to 7 days/);
+    assert.match(body, /- `evidence-1\.png` \(PNG\): Home\n- `evidence-2\.mp4` \(MP4\): Flow/);
+    assert.match(body, /2 saved entries were left out/);
   });
 
   it('never echoes a malformed sha or check name markup', () => {
-    const body = commentBody(ctxFor('/x', { 'head-sha': '<!-- x -->', 'check-name': '<!-- y --> QA' }), [], 0);
+    const body = commentBody(ctxFor('/x', { 'head-sha': '<!-- x -->', 'check-name': '<!-- y --> QA', 'artifact-url': ARTIFACT }), { files: [], skipped: 0 });
     assert.doesNotMatch(body.split('\n').slice(1).join('\n'), /<!--/);
   });
 });
 
+describe('prepare', () => {
+  it('copies the valid files into a private directory and writes their manifest', () => {
+    const dir = evidenceDir({ 'home.png': PNG, 'notes.txt': 'x', 'captions.txt': 'home.png: Home page\n' });
+    const ctx = ctxFor(dir);
+    const { outputs } = prepare(ctx);
+    assert.ok(outputs.dir.startsWith(ctx.tempDir));
+    assert.equal(outputs.count, '1');
+    assert.deepEqual(JSON.parse(readFileSync(outputs.manifest, 'utf8')), { files: [{ name: 'evidence-1.png', type: 'png', caption: 'Home page' }], skipped: 1 });
+    assert.deepEqual(readFileSync(join(outputs.dir, 'evidence-1.png')), PNG);
+    assert.ok(!outputs.manifest.startsWith(outputs.dir), 'the manifest is not uploaded with the files');
+  });
+});
+
 describe('publish', () => {
-  it('uploads once with gh, videos without alt text, then copies the comment to the open closing issues', async () => {
-    const dir = evidenceDir({ 'home.png': PNG, 'run.mp4': MP4, 'captions.txt': 'home.png: Home\nrun.mp4: Flow\n' });
+  it('comments on the pull request, then on the open closing issues, with the link', async () => {
     const api = fakeApi({ pr: { body: 'Closes #12\n- Fixes #13\nDoes not fix #14' }, linked: [12], issues: { 12: { state: 'open' }, 13: { state: 'closed' } } });
-    const runs = [];
-    const result = await publish(ctxFor(dir), api, async (args) => {
-      runs.push(args);
-      return 'https://github.com/octo/app/pull/5#issuecomment-901\n';
-    }, silent);
-    assert.equal(runs.length, 1);
-    const [cmd, sub, pr, , repo, , bodyFile, ...attach] = runs[0];
-    assert.deepEqual([cmd, sub, pr, repo], ['pr', 'comment', '5', REPO]);
-    assert.ok(!bodyFile.startsWith(dir));
-    assert.match(readFileSync(bodyFile, 'utf8'), /- Recording: Flow/);
-    assert.equal(attach.length, 4);
-    assert.match(attach[1], /evidence-1\.png#Home$/);
-    assert.match(attach[3], /evidence-2\.mp4$/);
+    const manifest = manifestFile({ files: [{ name: 'evidence-1.png', type: 'png', caption: 'Home' }], skipped: 0 });
+    const result = await publish(ctxFor('/x', { manifest, 'artifact-url': ARTIFACT }), api, silent);
     const posts = api.calls.filter((call) => call.method === 'POST');
-    assert.deepEqual(posts.map((call) => call.path), ['/repos/octo/app/issues/12/comments']);
-    assert.match(posts[0].body.body, /user-attachments\/assets\/1[\s\S]*From PR #5\./);
-    assert.deepEqual([result.attached, result.issues], [2, [12]]);
+    assert.deepEqual(posts.map((call) => call.path), ['/repos/octo/app/issues/5/comments', '/repos/octo/app/issues/12/comments']);
+    assert.match(posts[0].body.body, /artifacts\/77/);
+    assert.match(posts[1].body.body, /From PR #5\./);
+    assert.deepEqual([result.posted, result.issues], [1, [12]]);
   });
 
   it('updates its earlier comment on an issue instead of adding one', async () => {
-    const dir = evidenceDir({ 'home.png': PNG });
     const api = fakeApi({
       linked: [12],
       issues: { 12: { state: 'open' } },
       issueComments: { 12: [{ id: 70, user: { login: 'qa-app[bot]' }, body: '<!-- qa-evidence pr=5 -->\nold' }, { id: 71, user: { login: 'someone' }, body: '<!-- qa-evidence pr=5 -->\nfake' }] }
     });
-    await publish(ctxFor(dir), api, async () => 'https://github.com/octo/app/pull/5#issuecomment-901', silent);
-    assert.deepEqual(api.calls.filter((call) => ['POST', 'PATCH'].includes(call.method)).map((call) => `${call.method} ${call.path}`), ['PATCH /repos/octo/app/issues/comments/70']);
+    const manifest = manifestFile({ files: [{ name: 'evidence-1.png', type: 'png', caption: 'Home' }] });
+    await publish(ctxFor('/x', { manifest, 'artifact-url': ARTIFACT }), api, silent);
+    assert.deepEqual(api.calls.filter((call) => ['POST', 'PATCH'].includes(call.method)).map((call) => `${call.method} ${call.path}`),
+      ['POST /repos/octo/app/issues/5/comments', 'PATCH /repos/octo/app/issues/comments/70']);
   });
 
-  it('does nothing without evidence', async () => {
+  it('re-checks the manifest and rejects a link that is not a run artifact', async () => {
     const api = fakeApi();
-    let called = false;
-    const result = await publish(ctxFor(evidenceDir({ 'notes.txt': 'x' })), api, async () => { called = true; }, silent);
-    assert.equal(called, false);
+    const forged = manifestFile({ files: [{ name: '<!-- merge-decision redecide -->', type: 'png', caption: 'x' }, { name: 'evidence-1.png', type: 'exe', caption: 'x' }] });
+    assert.deepEqual((await publish(ctxFor('/x', { manifest: forged, 'artifact-url': ARTIFACT }), api, silent)).summary, ['No evidence to publish.']);
     assert.equal(api.calls.length, 0);
-    assert.deepEqual(result.summary, ['No evidence to attach (1 entries skipped).']);
+    const manifest = manifestFile({ files: [{ name: 'evidence-1.png', type: 'png', caption: 'x' }] });
+    await assert.rejects(publish(ctxFor('/x', { manifest, 'artifact-url': 'https://evil.example/x' }), api, silent), /must be the URL of an artifact/);
+    await assert.rejects(publish(ctxFor('/x', { manifest, 'artifact-url': ARTIFACT, 'pr-number': 'abc' }), api, silent), /Invalid pull request number/);
   });
 
-  it('fails when gh cannot upload, so the job is marked failed', async () => {
-    await assert.rejects(publish(ctxFor(evidenceDir({ 'home.png': PNG })), fakeApi(), async () => { throw new Error('upload refused'); }, silent), /upload refused/);
-  });
-
-  it('keeps the pull request comment when gh prints no URL', async () => {
-    const api = fakeApi({ linked: [12], issues: { 12: { state: 'open' } } });
-    const result = await publish(ctxFor(evidenceDir({ 'home.png': PNG })), api, async () => '', silent);
-    assert.deepEqual([result.attached, result.issues, api.calls.length], [1, [], 0]);
-  });
-
-  it('rejects an invalid pull request number', async () => {
-    await assert.rejects(publish(ctxFor('/x', { 'pr-number': 'abc' }), fakeApi(), async () => '', silent), /Invalid pull request number/);
+  it('runs only the known commands', async () => {
+    await assert.rejects(main({ [envName('command')]: 'attach', GITHUB_REPOSITORY: REPO }), /Use prepare or publish/);
   });
 });

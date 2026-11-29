@@ -137,7 +137,7 @@ flowchart TD
   cr --> rev["Pull request review"]
   rev --> disp{"pr-feedback-dispatch.yml<br/>or quality-join.yml"}
   qa --> disp
-  qa -.->|"evidence artifact"| ev["Attach QA evidence job<br/>qa-evidence: gh pr comment --attach,<br/>copied to the closed issues"]
+  qa -.->|"evidence artifact"| ev["Attach QA evidence job<br/>validated artifact, download link<br/>on the PR and its closed issues"]
   disp -->|"changes requested,<br/>comments, or QA failed"| fix["pr-fix.yml<br/>one fix pass"]
   disp -->|"approved or clean grade,<br/>and QA passed"| md["merge-decision.yml"]
   fix -->|"App push"| push
@@ -158,7 +158,7 @@ flowchart TD
   gate sends it to a fix pass that merges the base. A fix pass on a conflicting pull request must merge the base, or it
   fails and hands off.
 - QA screenshots and recordings in `$QA_EVIDENCE_DIR` leave the QA job as an artifact; a separate job on a fresh runner
-  attaches them to the pull request with `gh pr comment --attach` and copies the comment to the issues it closes;
+  validates them, uploads them as their own artifact, and links it on the pull request and the issues it closes;
   nothing is committed.
 - `/ai-resume merge-decision` posts `<!-- merge-decision redecide -->`, so the current head is decided again.
 
