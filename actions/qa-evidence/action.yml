@@ -1,15 +1,15 @@
 name: QA Evidence
 description: >-
-  Attaches the screenshots and recordings an AI QA run saved to the pull request with the official
-  `gh pr comment --attach` upload, and posts the same comment on the issues the pull request closes.
+  Validates the screenshots and recordings an AI QA run saved, uploads them as an artifact of the run, and comments on
+  the pull request and the issues it closes with the download link and a caption per file.
 author: Filipe Bojikian Rissi
 
 inputs:
   github-token:
-    description: GitHub App installation token with `contents`, `pull-requests`, and `issues` write (the attachment upload requires repository write access). Never the token the agent used.
+    description: GitHub App installation token with `pull-requests` and `issues` write (and `contents` read). Never a token the agent had.
     required: true
   dir:
-    description: Evidence directory the QA agent wrote to; only its top-level image and video files are attached, with captions from its `captions.txt`.
+    description: Evidence directory the QA agent wrote to; only its top-level image and video files are kept, with captions from its `captions.txt`.
     required: true
   pr-number:
     description: Pull request the evidence belongs to.
@@ -26,21 +26,29 @@ inputs:
     description: QA check run name, shown in the comment.
     required: false
     default: AI QA
+  artifact-name:
+    description: Name of the artifact of the validated files; unique per run. Empty uses `qa-evidence-validated-<pr>-<run id>-<attempt>`.
+    required: false
+    default: ""
+  retention-days:
+    description: Days the artifact is kept.
+    required: false
+    default: "7"
 
 outputs:
+  count:
+    description: Number of files that passed validation (0 when the directory had none).
+    value: ${{ steps.prepare.outputs.count }}
+  artifact-url:
+    description: Download URL of the artifact; empty when nothing passed validation.
+    value: ${{ steps.upload.outputs.artifact-url }}
   attached:
-    description: Number of files attached (0 when the directory had none).
-    value: ${{ steps.run.outputs.attached }}
+    description: Deprecated alias of `count`, kept for v1 callers.
+    value: ${{ steps.prepare.outputs.count }}
 
 runs:
   using: composite
   steps:
-    # `--attach` uploads with an App installation token from gh 2.103.2 on.
-    - name: Setup GitHub CLI
-      uses: fbrissi/github-actions/actions/setup-gh@v1
-      with:
-        min-version: 2.103.2
-
     - name: Check Node
       id: node
       shell: bash
@@ -57,16 +65,39 @@ runs:
       with:
         node-version: 24
 
-    - name: Attach the QA evidence
-      id: run
+    - name: Validate the QA evidence
+      id: prepare
+      shell: bash
+      env:
+        QA_EVIDENCE_COMMAND: prepare
+        QA_EVIDENCE_DIR: ${{ inputs.dir }}
+      run: node "$GITHUB_ACTION_PATH/main.mjs"
+
+    - name: Upload the validated QA evidence
+      id: upload
+      if: ${{ steps.prepare.outputs.count != '0' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.artifact-name || format('qa-evidence-validated-{0}-{1}-{2}', inputs.pr-number, github.run_id, github.run_attempt) }}
+        path: ${{ steps.prepare.outputs.dir }}
+        if-no-files-found: error
+        # A rerun of a job whose comment failed uploads the same name again.
+        overwrite: true
+        retention-days: ${{ inputs.retention-days }}
+
+    - name: Link the QA evidence
+      if: ${{ steps.prepare.outputs.count != '0' }}
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
-        QA_EVIDENCE_DIR: ${{ inputs.dir }}
+        QA_EVIDENCE_COMMAND: publish
         QA_EVIDENCE_PR_NUMBER: ${{ inputs.pr-number }}
         QA_EVIDENCE_HEAD_SHA: ${{ inputs.head-sha }}
         QA_EVIDENCE_RESULT: ${{ inputs.result }}
         QA_EVIDENCE_CHECK_NAME: ${{ inputs.check-name }}
+        QA_EVIDENCE_MANIFEST: ${{ steps.prepare.outputs.manifest }}
+        QA_EVIDENCE_ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        QA_EVIDENCE_RETENTION_DAYS: ${{ inputs.retention-days }}
       run: node "$GITHUB_ACTION_PATH/main.mjs"
 
 branding:

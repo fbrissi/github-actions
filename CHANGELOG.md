@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.30.0
+
+- **QA evidence as a download link:** GitHub's inline attachment upload (`gh ... --attach`) refuses GitHub App
+  installation tokens (its endpoint answers 404 even with `contents: write`; only the `gh auth login` OAuth token and
+  classic personal access tokens are supported), so `qa-evidence` no longer uploads inline. Its `prepare` step validates
+  the files into a private directory, the action uploads them as the `artifact-name` artifact (`retention-days`, 7),
+  and `publish` comments on the pull request and the open issues it closes with the download link and a caption per
+  file. The raw artifact of the QA job is kept 1 day. The attach token is back to `contents: read`; the agent App needs
+  `Issues` and `Pull requests: Read and write` only. New inputs `artifact-name` (default
+  `qa-evidence-validated-<pr>-<run id>-<attempt>`) and `retention-days`; new outputs `count` and `artifact-url`
+  (`attached` stays as an alias). Rerun a failed `Attach QA evidence` job within a day, while the raw artifact lasts.
+
 ## v1.29.1
 
 - **QA evidence:** the `Attach QA evidence` job's App token now has `contents: write`. GitHub's attachment upload

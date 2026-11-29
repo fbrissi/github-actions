@@ -1,17 +1,17 @@
 #!/usr/bin/env node
-// Attaches the screenshots and recordings an AI QA run saved to the pull request, with the official GitHub CLI upload
-// (`gh pr comment --attach`, 2.103.2 or newer for App installation tokens), then puts the same comment, with the
-// uploaded links, on the open issues the pull request closes. Nothing is committed to the repository.
+// Publishes the screenshots and recordings an AI QA run saved: `prepare` validates them into a private directory that
+// the action uploads as an artifact of the run, and `publish` comments on the pull request, and on the open issues it
+// closes, with the download link and a caption per file. GitHub's inline attachment upload accepts only a person's
+// token (the `gh auth login` OAuth token or a classic personal access token), never a GitHub App installation token,
+// so nothing is uploaded inline and nothing is committed to the repository.
 //
 // The evidence comes from an agent that may be prompt-injected, so it is treated as untrusted: only regular files
-// whose bytes are a known image or video format are copied into a private directory and uploaded from there, and no
-// file name or caption the agent wrote reaches the comment except as plain, reduced text.
-import { execFile } from 'node:child_process';
+// whose bytes are a known image or video format are copied, under generated names, and no file name or caption the
+// agent wrote reaches the comment except as plain, reduced text.
 import { appendFileSync, closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
 import { closingRefs } from '../ai-delivery/main.mjs';
 import { createClient } from '../ai-delivery/github.mjs';
 
@@ -21,7 +21,7 @@ export const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_CAPTION = 120;
 const MAX_CAPTIONS_BYTES = 16 * 1024;
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
-const NAMES = ['dir', 'pr-number', 'head-sha', 'result', 'check-name'];
+const NAMES = ['command', 'dir', 'pr-number', 'head-sha', 'result', 'check-name', 'manifest', 'artifact-url', 'retention-days'];
 export const VIDEO_TYPES = ['mp4', 'mov', 'webm'];
 
 export const envName = (name) => `QA_EVIDENCE_${name.toUpperCase().replaceAll('-', '_')}`;
@@ -89,7 +89,7 @@ export function readEvidenceFile(source) {
 }
 
 // Validates the evidence directory and copies each accepted file into `privateDir` under a generated name. Returns
-// the files to attach and the number of entries it skipped; it never returns the skipped names.
+// the files to publish and the number of entries it skipped; it never returns the skipped names.
 export function collectEvidence(dir, privateDir, read = readEvidenceFile) {
   let dirStat;
   try {
@@ -134,22 +134,39 @@ export function collectEvidence(dir, privateDir, read = readEvidenceFile) {
 const verdictText = (result) => ({ approved: 'approved', 'changes-required': 'changes required' }[result] ?? 'no verdict');
 const prMarker = (pr) => `<!-- ${MARKER} pr=${pr} -->`;
 
-export function commentBody(ctx, files, skipped = 0) {
+export const TYPE_NAMES = { png: 'PNG', jpeg: 'JPEG', gif: 'GIF', webp: 'WebP', mp4: 'MP4', mov: 'MOV', webm: 'WebM' };
+const ARTIFACT_URL = /^https:\/\/[^\s/]+\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+\/artifacts\/\d+$/;
+
+export function commentBody(ctx, manifest) {
   const sha = /^[0-9a-f]{7,40}$/i.test(ctx['head-sha']) ? ctx['head-sha'] : '';
   const name = cleanCaption(ctx['check-name']) || 'AI QA';
-  const videos = files.filter((file) => VIDEO_TYPES.includes(file.type));
+  const days = /^[1-9][0-9]?$/.test(ctx['retention-days']) ? Number(ctx['retention-days']) : 7;
+  const { files = [], skipped = 0 } = manifest;
+  const count = `${files.length} ${files.length === 1 ? 'file' : 'files'}`;
   return [
     prMarker(Number(ctx['pr-number'])),
-    `**${name} evidence** for ${sha ? `\`${sha.slice(0, 7)}\`` : 'this commit'} (${verdictText(ctx.result)})${ctx.runUrl ? `: [run](${ctx.runUrl})` : ''}.`,
-    // gh takes no alt text on a video, so recordings are captioned here.
-    ...(videos.length > 0 ? ['', ...videos.map((file) => `- Recording: ${file.caption}`)] : []),
-    ...(skipped > 0 ? ['', `${skipped} saved ${skipped === 1 ? 'entry was' : 'entries were'} not attached (not a regular image or video file, an unsupported name, too large, or over the limit of ${MAX_FILES}).`] : []),
+    `**${name} evidence** for ${sha ? `\`${sha.slice(0, 7)}\`` : 'this commit'} (${verdictText(ctx.result)})${ctx.runUrl ? `, [run](${ctx.runUrl})` : ''}.`,
+    '',
+    `[Download the ${count}](${ctx['artifact-url']}) (a zip, kept up to ${days} days; it needs read access to the repository).`,
+    '',
+    ...files.map((file) => `- \`${file.name}\` (${TYPE_NAMES[file.type]}): ${file.caption}`),
+    ...(skipped > 0 ? ['', `${skipped} saved ${skipped === 1 ? 'entry was' : 'entries were'} left out (not a regular image or video file, an unsupported name, too large, or over the limit of ${MAX_FILES}).`] : []),
     ''
   ].join('\n');
 }
 
-const run = promisify(execFile);
-export const runGh = async (args, env) => (await run('gh', args, { env, maxBuffer: 10 * 1024 * 1024, timeout: 5 * 60 * 1000 })).stdout;
+// Validates the evidence into a new private directory and writes its manifest there. Returns what the action uploads.
+export function prepare(ctx) {
+  const privateDir = mkdtempSync(join(ctx.tempDir, 'qa-evidence-'));
+  const { files, skipped } = collectEvidence(ctx.dir, privateDir);
+  const manifest = { files: files.map((file) => ({ name: file.path.slice(privateDir.length + 1), type: file.type, caption: file.caption })), skipped };
+  const manifestFile = join(mkdtempSync(join(ctx.tempDir, 'qa-evidence-manifest-')), 'manifest.json');
+  writeFileSync(manifestFile, JSON.stringify(manifest));
+  return {
+    outputs: { dir: privateDir, count: String(files.length), manifest: manifestFile },
+    summary: [`Validated ${files.length} evidence file${files.length === 1 ? '' : 's'}${skipped > 0 ? `; ${skipped} entries left out` : ''}.`]
+  };
+}
 
 const CLOSING_ISSUES = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
@@ -184,46 +201,38 @@ export async function closingIssues(api, repo, prNumber, log) {
   return open;
 }
 
-export async function publish(ctx, api, gh, log) {
+export async function publish(ctx, api, log) {
   const prNumber = Number(ctx['pr-number']);
   if (!Number.isInteger(prNumber) || prNumber <= 0) throw new Error(`Invalid pull request number '${ctx['pr-number']}'.`);
-  const privateDir = mkdtempSync(join(ctx.tempDir, 'qa-evidence-'));
-  const { files, skipped } = collectEvidence(ctx.dir, privateDir);
-  if (files.length === 0) {
-    return { attached: 0, issues: [], summary: [`No evidence to attach${skipped > 0 ? ` (${skipped} entries skipped)` : ''}.`] };
-  }
-  const bodyFile = join(privateDir, 'comment.md');
-  writeFileSync(bodyFile, commentBody(ctx, files, skipped));
-  const args = ['pr', 'comment', String(prNumber), '--repo', ctx.repo, '--body-file', bodyFile];
-  for (const file of files) args.push('--attach', VIDEO_TYPES.includes(file.type) ? file.path : `${file.path}#${file.caption}`);
-  const output = await gh(args);
-  const url = /https:\/\/\S+#issuecomment-(\d+)/.exec(output ?? '');
-  const summary = [`Attached ${files.length} evidence file${files.length === 1 ? '' : 's'} to PR #${prNumber}${url ? `: ${url[0]}` : ''}${skipped > 0 ? `; ${skipped} skipped` : ''}.`];
+  if (!ARTIFACT_URL.test(ctx['artifact-url'])) throw new Error(`'artifact-url' must be the URL of an artifact of a run, got '${ctx['artifact-url']}'.`);
+  const raw = JSON.parse(readFileSync(ctx.manifest, 'utf8'));
+  // The manifest was written by `prepare`, but it is checked again: only generated names, known types, clean captions.
+  const files = (raw.files ?? []).filter((file) => /^evidence-[0-9]+\.[a-z0-9]+$/.test(file.name) && TYPE_NAMES[file.type])
+    .map((file) => ({ name: file.name, type: file.type, caption: cleanCaption(file.caption) }));
+  const manifest = { files, skipped: Number.isInteger(raw.skipped) ? raw.skipped : 0 };
+  if (files.length === 0) return { posted: 0, issues: [], summary: ['No evidence to publish.'] };
+  const body = commentBody(ctx, manifest);
+  const { data: comment } = await api.request('POST', `/repos/${ctx.repo}/issues/${prNumber}/comments`, { body });
+  const summary = [`Linked ${files.length} evidence file${files.length === 1 ? '' : 's'} on PR #${prNumber}${comment?.html_url ? `: ${comment.html_url}` : ''}.`];
 
-  // The issue comments reuse the uploaded links, so each file is uploaded once. One comment per pull request on each
-  // issue, updated by later runs.
+  // One comment per pull request on each issue, updated by later runs.
+  const issueBody = `${body}\nFrom PR #${prNumber}.\n`;
+  const author = comment?.user?.login ?? '';
   const issues = [];
-  if (url) {
-    const { data: comment } = await api.request('GET', `/repos/${ctx.repo}/issues/comments/${url[1]}`);
-    const body = `${comment.body}\n\nFrom PR #${prNumber}.\n`;
-    const author = comment.user?.login ?? '';
-    for (const issue of await closingIssues(api, ctx.repo, prNumber, log)) {
-      try {
-        const existing = (await api.paginate(`/repos/${ctx.repo}/issues/${issue}/comments`))
-          .filter((item) => item.user?.login === author && (item.body ?? '').startsWith(prMarker(prNumber)))
-          .at(-1);
-        if (existing) await api.request('PATCH', `/repos/${ctx.repo}/issues/comments/${existing.id}`, { body });
-        else await api.request('POST', `/repos/${ctx.repo}/issues/${issue}/comments`, { body });
-        issues.push(issue);
-      } catch (error) {
-        log.warning(`Could not post the QA evidence on issue #${issue}: ${error.message}`);
-      }
+  for (const issue of await closingIssues(api, ctx.repo, prNumber, log)) {
+    try {
+      const existing = author ? (await api.paginate(`/repos/${ctx.repo}/issues/${issue}/comments`))
+        .filter((item) => item.user?.login === author && (item.body ?? '').startsWith(prMarker(prNumber)))
+        .at(-1) : null;
+      if (existing) await api.request('PATCH', `/repos/${ctx.repo}/issues/comments/${existing.id}`, { body: issueBody });
+      else await api.request('POST', `/repos/${ctx.repo}/issues/${issue}/comments`, { body: issueBody });
+      issues.push(issue);
+    } catch (error) {
+      log.warning(`Could not post the QA evidence on issue #${issue}: ${error.message}`);
     }
-    if (issues.length > 0) summary.push(`Posted it on ${issues.map((issue) => `#${issue}`).join(', ')}.`);
-  } else {
-    log.warning('gh did not print the comment URL; the evidence was not copied to the issues.');
   }
-  return { attached: files.length, issues, summary };
+  if (issues.length > 0) summary.push(`Posted it on ${issues.map((issue) => `#${issue}`).join(', ')}.`);
+  return { posted: files.length, issues, summary };
 }
 
 export const log = {
@@ -231,13 +240,20 @@ export const log = {
   warning: (message) => console.log(`::warning::${message.replace(/\r?\n/g, ' ')}`)
 };
 
-export async function main(env = process.env, api = null, gh = null) {
+export async function main(env = process.env, api = null) {
   const ctx = readContext(env);
-  const client = api ?? createClient({ token: env.GITHUB_TOKEN ?? '', apiUrl: env.GITHUB_API_URL || undefined, graphqlUrl: env.GITHUB_GRAPHQL_URL || '' });
-  const ghEnv = { ...env, GH_TOKEN: env.GITHUB_TOKEN ?? '', GH_PROMPT_DISABLED: '1' };
-  const result = await publish(ctx, client, gh ?? ((args) => runGh(args, ghEnv)), log);
+  let result;
+  if (ctx.command === 'prepare') {
+    result = prepare(ctx);
+  } else if (ctx.command === 'publish') {
+    const client = api ?? createClient({ token: env.GITHUB_TOKEN ?? '', apiUrl: env.GITHUB_API_URL || undefined, graphqlUrl: env.GITHUB_GRAPHQL_URL || '' });
+    const published = await publish(ctx, client, log);
+    result = { outputs: { posted: String(published.posted) }, summary: published.summary };
+  } else {
+    throw new Error(`Unsupported command '${ctx.command}'. Use prepare or publish.`);
+  }
   for (const line of result.summary) log.info(line);
-  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `attached=${result.attached}\n`);
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, Object.entries(result.outputs).map(([key, value]) => `${key}=${value}\n`).join(''));
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${result.summary.join('\n\n')}\n`);
   return result;
 }
