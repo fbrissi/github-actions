@@ -6,7 +6,7 @@ author: Filipe Bojikian Rissi
 
 inputs:
   github-token:
-    description: GitHub App installation token with `pull-requests` and `issues` write (and `contents` read). Never the token the agent used.
+    description: GitHub App installation token with `contents`, `pull-requests`, and `issues` write (the attachment upload requires repository write access). Never the token the agent used.
     required: true
   dir:
     description: Evidence directory the QA agent wrote to; only its top-level image and video files are attached, with captions from its `captions.txt`.

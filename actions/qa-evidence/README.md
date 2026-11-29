@@ -49,7 +49,7 @@ The comment starts with `<!-- qa-evidence pr=<n> -->` and names the commit, the 
 
 | Input | Default | Description |
 |---|---|---|
-| `github-token` | – (required) | GitHub App installation token with `pull-requests` and `issues` write and `contents` read. Never a token the agent had. |
+| `github-token` | – (required) | GitHub App installation token with `contents`, `pull-requests`, and `issues` write (the upload refuses a token without repository write access: "attaching files requires write access to the repository"). Never a token the agent had. |
 | `dir` | – (required) | Evidence directory. |
 | `pr-number` | – (required) | Pull request the evidence belongs to. |
 | `head-sha` | `""` | Commit QA tested, shown in the comment. |

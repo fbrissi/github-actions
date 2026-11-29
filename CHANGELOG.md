@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.29.1
+
+- **QA evidence:** the `Attach QA evidence` job's App token now has `contents: write`. GitHub's attachment upload
+  (`gh pr comment --attach`) refuses a token without repository write access ("attaching files requires write access to
+  the repository"), so the first real runs posted nothing. The job runs no repository code; the agent App needs
+  `Contents: Read and write`, which it already has when it pushes fixes.
+
 ## v1.29.0
 
 - **Conflicting sibling pull requests:** new `pr-gate` command `sibling-conflicts`. After a pull request merges into a
