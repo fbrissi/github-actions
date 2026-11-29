@@ -27,7 +27,7 @@ inputs:
     required: false
     default: AI QA
   artifact-name:
-    description: Name of the artifact of the validated files; unique per run attempt, since replacing an artifact needs `actions: write`. Empty uses `qa-evidence-validated-<pr>-<run id>-<attempt>`.
+    description: "Name of the artifact of the validated files; unique per run attempt, since replacing an artifact needs `actions: write`. Empty uses `qa-evidence-validated-<pr>-<run id>-<attempt>`."
     required: false
     default: ""
   retention-days:
