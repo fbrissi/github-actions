@@ -40,6 +40,7 @@ delivery, issue, dependency, social content, and release flows is in [docs/flows
 | [`pr-gate`](actions/pr-gate/README.md) | Composite action | Deterministic PR follow-up gates and markers of `pr-fix.yml` and `merge-decision.yml`, for wrappers that load secrets at run time. |
 | [`terraform-cloud-wait`](actions/terraform-cloud-wait/README.md) | Composite action | Waits for the HCP Terraform apply of a commit. |
 | [`terraform-permissions`](actions/terraform-permissions/README.md) | Composite action | Checks a Cloudflare permission manifest and the real token. |
+| [`actions-runner`](images/actions-runner/README.md) | Container image | Public self-hosted runner image for ARC scale sets with the common CI tools preinstalled and pinned. |
 
 How the pieces fit: each caller in your repository calls one reusable workflow, which runs the composite actions. Dashed arrows are `workflow_dispatch` events that start the next run.
 

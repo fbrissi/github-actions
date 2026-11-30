@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.32.0
+
+- **actions-runner image:** new public image `ghcr.io/fbrissi/actions-runner` (`images/actions-runner/`) for
+  actions-runner-controller scale sets: the official `ghcr.io/actions/actions-runner` plus Ruby, Python 3, jq, xz, zip,
+  unzip, build-essential, ShellCheck, Node.js LTS, AWS CLI v2, yq, the GitHub CLI, Kool, and the Docker Compose plugin,
+  each pinned with a SHA-256 per architecture (`linux/amd64`, `linux/arm64`). The official image only ships the runner,
+  so jobs that move off GitHub-hosted runners failed on missing tools. `actions-runner-image.yml` builds it on pull
+  requests and publishes it on `main`; the image installs packages only and never receives files or secrets.
+
 ## v1.31.0
 
 - **Runner groups:** every job that takes its runner from the `runs-on` input or the `CI_RUNNER` variable now also
