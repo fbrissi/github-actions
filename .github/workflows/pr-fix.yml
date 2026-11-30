@@ -129,7 +129,7 @@ on:
         type: string
         default: pr-fix
       runs-on:
-        description: Runner label for every job. Empty uses the `CI_RUNNER` variable, then `ubuntu-latest`.
+        description: Runner label for every job, or a JSON runs-on value such as {"group":"name"}. Empty uses the `CI_RUNNER` variable (same forms), then `ubuntu-latest`.
         required: false
         type: string
         default: ""
@@ -205,7 +205,7 @@ permissions: {}
 jobs:
   gate:
     name: Check PR Fix Gates
-    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       checks: write
       issues: read
@@ -236,7 +236,7 @@ jobs:
     name: Run PR Fix
     needs: gate
     if: ${{ needs.gate.outputs.action == 'fix' || needs.gate.outputs.action == 'escalate' }}
-    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions: {}
     timeout-minutes: ${{ inputs.job-timeout-minutes }}
     environment:
@@ -520,7 +520,7 @@ jobs:
     name: Finish PR Fix
     needs: [gate, fix]
     if: ${{ always() && !cancelled() && needs.gate.outputs.action == 'fix' }}
-    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       checks: write
     steps:
@@ -538,7 +538,7 @@ jobs:
     name: Follow Up PR Fix
     needs: [gate, fix, finish]
     if: ${{ always() && !cancelled() && needs.gate.outputs.action == 'fix' && (needs.fix.result != 'success' || inputs.merge-workflow != '') }}
-    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions: {}
     environment:
       name: ${{ inputs.environment }}

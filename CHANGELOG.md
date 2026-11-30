@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.31.0
+
+- **Runner groups:** every job that takes its runner from the `runs-on` input or the `CI_RUNNER` variable now also
+  accepts a JSON `runs-on` value, such as `{"group":"my-runners"}`, so callers can target a self-hosted runner group
+  instead of a single label. A plain label still works as before, and both stay empty by default (`ubuntu-latest`).
+  Setting the organization variable `CI_RUNNER` to a JSON group moves every job of these workflows off GitHub-hosted
+  runners at once.
+
 ## v1.30.0
 
 - **QA evidence as a download link:** GitHub's inline attachment upload (`gh ... --attach`) refuses GitHub App

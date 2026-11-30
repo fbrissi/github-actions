@@ -158,7 +158,7 @@ on:
         type: string
         default: merge-decision
       runs-on:
-        description: Runner label for every job. Empty uses the `CI_RUNNER` variable, then `ubuntu-latest`.
+        description: Runner label for every job, or a JSON runs-on value such as {"group":"name"}. Empty uses the `CI_RUNNER` variable (same forms), then `ubuntu-latest`.
         required: false
         type: string
         default: ""
@@ -199,7 +199,7 @@ permissions: {}
 jobs:
   gate:
     name: Check Merge Gates
-    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       actions: read
       checks: read
@@ -241,7 +241,7 @@ jobs:
     name: Run Merge Decision
     needs: gate
     if: ${{ needs.gate.outputs.action == 'decide' }}
-    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
     timeout-minutes: ${{ inputs.job-timeout-minutes }}
@@ -439,7 +439,7 @@ jobs:
     name: Request Human Review
     needs: gate
     if: ${{ inputs.request-human-review && needs.gate.outputs.request_review == 'true' }}
-    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions: {}
     timeout-minutes: 5
     environment:
@@ -467,7 +467,7 @@ jobs:
     name: Hand Off Unresolved Threads
     needs: gate
     if: ${{ needs.gate.outputs.handoff == 'true' }}
-    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions: {}
     timeout-minutes: 5
     environment:
@@ -500,7 +500,7 @@ jobs:
     name: Unblock Pull Request
     needs: gate
     if: ${{ needs.gate.outputs.repair == 'fix' || needs.gate.outputs.repair == 'handoff' }}
-    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions: {}
     timeout-minutes: 5
     environment:

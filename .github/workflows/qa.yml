@@ -121,7 +121,7 @@ on:
         type: string
         default: ""
       runs-on:
-        description: Runner label for every job. Empty uses the `CI_RUNNER` variable, then `ubuntu-latest`.
+        description: Runner label for every job, or a JSON runs-on value such as {"group":"name"}. Empty uses the `CI_RUNNER` variable (same forms), then `ubuntu-latest`.
         required: false
         type: string
         default: ""
@@ -197,7 +197,7 @@ permissions: {}
 jobs:
   start-qa:
     name: Start QA
-    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       checks: write
       pull-requests: read
@@ -251,7 +251,7 @@ jobs:
     name: Run QA
     needs: start-qa
     if: ${{ needs.start-qa.outputs.skip != 'true' }}
-    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
     timeout-minutes: ${{ inputs.job-timeout-minutes }}
@@ -479,7 +479,7 @@ jobs:
     name: Attach QA evidence
     needs: [start-qa, qa]
     if: ${{ !cancelled() && needs.qa.outputs.evidence != '' && needs.qa.outputs.evidence != '0' }}
-    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions: {}
     timeout-minutes: 15
     steps:
@@ -512,7 +512,7 @@ jobs:
     name: Finish QA
     needs: [start-qa, qa, qa-evidence]
     if: ${{ always() && !cancelled() && needs.start-qa.result == 'success' }}
-    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     # Outside the join's concurrency group: the group keeps one pending job, and a dropped job must never leave the
     # check run in progress.
     permissions:
@@ -625,7 +625,7 @@ jobs:
     name: Join QA with the code review
     needs: [start-qa, finish-qa]
     if: ${{ always() && !cancelled() && needs.finish-qa.result == 'success' && inputs.fix-workflow != '' && inputs.merge-workflow != '' && needs.finish-qa.outputs.result != 'none' }}
-    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       actions: write
       checks: read
