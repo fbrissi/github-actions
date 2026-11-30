@@ -24,7 +24,7 @@ on:
         type: string
         default: ^terraform/
       runs-on:
-        description: Runner label. Empty uses the `CI_RUNNER` variable, then `ubuntu-latest`.
+        description: Runner label, or a JSON runs-on value such as {"group":"name"}. Empty uses the `CI_RUNNER` variable (same forms), then `ubuntu-latest`.
         required: false
         type: string
         default: ""
@@ -38,7 +38,7 @@ permissions: {}
 jobs:
   terraform-permissions:
     name: Cloudflare token permissions
-    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     # Up to four Cloudflare API calls, each up to three 30-second curl attempts with retry back-off (about 8 minutes).
     timeout-minutes: 10
     permissions:

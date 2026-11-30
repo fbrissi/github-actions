@@ -69,7 +69,7 @@ on:
         type: string
         default: tag
       runs-on:
-        description: Runner label for every job. Empty uses the `CI_RUNNER` variable, then `ubuntu-latest`.
+        description: Runner label for every job, or a JSON runs-on value such as {"group":"name"}. Empty uses the `CI_RUNNER` variable (same forms), then `ubuntu-latest`.
         required: false
         type: string
         default: ""
@@ -94,7 +94,7 @@ permissions: {}
 jobs:
   prepare:
     name: Prepare Release
-    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
     outputs:
@@ -231,7 +231,7 @@ jobs:
     name: Wait for Infrastructure
     needs: prepare
     if: ${{ needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.terraform_changed == 'true' }}
-    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions: {}
     timeout-minutes: ${{ inputs.infrastructure-timeout-minutes }}
     steps:
@@ -260,7 +260,7 @@ jobs:
       ${{ always() && !cancelled()
       && needs.prepare.result == 'success' && needs.prepare.outputs.skip != 'true'
       && (needs.wait-for-infrastructure.result == 'success' || needs.wait-for-infrastructure.result == 'skipped') }}
-    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       actions: write
       contents: write

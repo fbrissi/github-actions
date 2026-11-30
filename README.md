@@ -222,7 +222,7 @@ already cancels an older review of the same pull request.
 | `base-skills-path` | `.rulesync/skills` | Skills directory read from the base commit with `base`. |
 | `check-name` | `Code Review` | Check run name. |
 | `environment` | `code-review` | Environment of the review job; its secrets are visible to the job. |
-| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label of every job. |
+| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label of every job, or a JSON `runs-on` value (`{"group":"..."}`). |
 | `timeout-minutes` | `25` | Harness run timeout. |
 | `job-timeout-minutes` | `30` | Review job timeout. |
 | `node-version` | `""` | Node.js version for actions/setup-node; empty skips it. |
@@ -468,7 +468,7 @@ jobs:
 | `ignore-authors` | `""` | Logins whose reviews never dispatch a fix, for example the fixer App bot, whose thread replies also emit review events. |
 | `ignore-reply-authors` | `""` | Logins whose reply-only reviews (no body, every inline comment a reply) never dispatch a fix. Use it instead of `ignore-authors` when one App both reviews and fixes, so its new reviews still dispatch fixes. |
 | `merge-check-name` | `Code Review` | Successful check run that dispatches `merge-workflow` for each pull request in `check_run.pull_requests` (same repository only). Empty disables it. |
-| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label. |
+| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 
 GitHub never starts `check_run` workflows for check runs whose suite was created by GitHub Actions, and events caused
 by `GITHUB_TOKEN` never start workflows (except `workflow_dispatch` and `repository_dispatch`). The `Code Review`
@@ -1029,7 +1029,7 @@ jobs:
 | `trusted-bots` | `""` | Other bot logins whose handoffs may be resumed, for example the PR Fix App. The agent App's own bot is always trusted. |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the agent App. |
 | `environment` | `""` | Environment of the job. |
-| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label. |
+| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 
 Secret: `AGENT_APP_PRIVATE_KEY`. The caller needs no `GITHUB_TOKEN` permissions: the App token (`actions`,
 `issues`, and `pull-requests` write) dispatches the stage, edits the handoff, and posts the reactions and replies, so
@@ -1130,7 +1130,7 @@ jobs:
 | `base-skills-path` | `.rulesync/skills` | Skills directory for `skill-source: base`. |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the App. |
 | `environment` | `""` | Environment of every job (where the App key and AI credentials live, for example `pr-fix`). |
-| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label. |
+| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 | `timeout-minutes` | `25` | Harness time limit. |
 | `job-timeout-minutes` | `30` | Agent job time limit. |
 | `node-version` | `""` | Node.js installed before `install-command`. |
@@ -1740,7 +1740,7 @@ Task parameters are the [`ai-task` action inputs](actions/ai-task/README.md#inpu
 | `sentry-org`, `sentry-base-url` | `SENTRY_ORG`, `SENTRY_BASE_URL` | Sentry organization and base URL (self-hosted), exported to the agent. |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the GitHub App the agent acts as. |
 | `environment` | `""` | Environment of the task and follow-up jobs; empty runs without one. |
-| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label. |
+| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 | `timeout-minutes` | `50` | Harness run timeout; keep it under the one-hour App token lifetime. |
 | `job-timeout-minutes` | `60` | Task job timeout. |
 | `node-version` | `""` | Node.js version for actions/setup-node; empty skips it. |
@@ -1825,7 +1825,7 @@ falls back to `GITHUB_TOKEN`, whose pushes trigger no workflows.
 | `target` | `develop` | Branch fast-forwarded to `source`. |
 | `mention` | `""` | Logins also mentioned on divergence (bots are never mentioned). |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the App that updates the target. |
-| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label. |
+| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 | `app-token-permission-workflows` | `""` | Set to `write` when the App has `Workflows: Read and write`, so commits that change `.github/workflows/**` are fast-forwarded. Empty does not request it. |
 
 Secret: `AGENT_APP_PRIVATE_KEY` (optional). Output: `result` (`updated`, `created`, `up-to-date`, `diverged`, or
@@ -1858,7 +1858,7 @@ CI) and adds no heading passes with an empty `version`; one that adds a heading 
 | `package-json-path` | `package.json` | `package.json` path. |
 | `allow-empty-base-heading` | `false` | Accept filling the notes of the single empty heading already on the base branch (first release). |
 | `exempt-paths` | `""` | Whitespace-separated path globs (shell `case` patterns; `*` also matches `/`) that need no release note, for example `*.md docs/* .ai/* .github/*`. Empty exempts nothing. |
-| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label. |
+| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 
 Output: `version`, the release added by the pull request (empty for an exempt pull request).
 
@@ -1926,7 +1926,7 @@ deploy is dispatched explicitly.
 | `infrastructure-timeout-minutes` | `360` | Timeout of the wait job (includes manual approval). |
 | `deploy-workflow` | `""` | Workflow dispatched on the tag, for example `deploy.yml`. |
 | `deploy-tag-input` | `tag` | Input of `deploy-workflow` that receives the tag; empty sends none. |
-| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label of every job. |
+| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label of every job, or a JSON `runs-on` value (`{"group":"..."}`). |
 
 Secret: `TFC_API_TOKEN` (required with `tfc-workspace`). Outputs: `version`, `skipped`.
 
@@ -1958,7 +1958,7 @@ and make it required: do not merge while it is red, because the release apply wo
 | `terraform-directory` | `terraform` | Directory scanned for `*.tf` files. |
 | `mode` | `auto` | `auto` runs the live check on pull requests changing `change-pattern`, default-branch pushes, and other events; `static` or `live` force one. |
 | `change-pattern` | `^terraform/` | Extended regex matched against the files a pull request changes. |
-| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label. |
+| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 
 | Secret | Description |
 |---|---|
@@ -2278,7 +2278,7 @@ then the variable below, then the default (`claude` for the harness). Agents run
 
 | Variable | Used by | Purpose |
 |---|---|---|
-| `CI_RUNNER` | all | Runner label; defaults to `ubuntu-latest`. |
+| `CI_RUNNER` | all | Runner label, or a JSON `runs-on` value such as `{"group":"my-runners"}` for a runner group; defaults to `ubuntu-latest`. |
 | `AI_HARNESS` | AI workflows | `claude` (default) or `opencode`. |
 | `OPENCODE_MODEL` | AI workflows | OpenCode model in `provider/model` form; required with `opencode`. |
 | `OPENCODE_VARIANT` | AI workflows | OpenCode model variant (provider-specific reasoning effort). |
