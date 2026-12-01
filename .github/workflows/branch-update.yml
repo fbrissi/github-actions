@@ -1,0 +1,226 @@
+name: Branch Update
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        description: Branch brought up to date, for example a release branch or a task branch behind its base.
+        required: true
+        type: string
+      source:
+        description: Branch brought into the target.
+        required: false
+        type: string
+        default: main
+      dry-run:
+        description: Inspect and decide, but never update the target.
+        required: false
+        type: boolean
+        default: false
+      instructions:
+        description: Per-run instructions appended to the agent prompt as "Additional instructions for this run".
+        required: false
+        type: string
+        default: ""
+      mention:
+        description: Whitespace-separated logins mentioned with the actor when the target is not updated (bots are never mentioned).
+        required: false
+        type: string
+        default: ""
+      harness:
+        description: AI harness, `opencode` or `claude`. Empty uses the `AI_HARNESS` variable, then `claude`.
+        required: false
+        type: string
+        default: ""
+      opencode-model:
+        description: OpenCode model in `provider/model` form. Empty uses the `OPENCODE_MODEL` variable; required by the `opencode` harness.
+        required: false
+        type: string
+        default: ""
+      opencode-variant:
+        description: OpenCode model variant. Empty uses the `OPENCODE_VARIANT` variable.
+        required: false
+        type: string
+        default: ""
+      claude-model:
+        description: Claude Code model alias or full model ID. Empty uses the `CLAUDE_MODEL` variable.
+        required: false
+        type: string
+        default: ""
+      claude-effort:
+        description: Claude Code effort level. Empty uses the `CLAUDE_EFFORT` variable.
+        required: false
+        type: string
+        default: ""
+      agent-client-id:
+        description: Client ID of a GitHub App that updates the target, so the update triggers the target's workflows (a `GITHUB_TOKEN` update does not). Empty uses the `AGENT_APP_CLIENT_ID` variable, then `GITHUB_TOKEN` when no `AGENT_APP_PRIVATE_KEY` is given.
+        required: false
+        type: string
+        default: ""
+      app-token-permission-workflows:
+        description: Set to `write` when the App has the `Workflows` permission, so updates that bring in `.github/workflows/**` changes are accepted. Empty does not request it; such updates are refused (`blocked`).
+        required: false
+        type: string
+        default: ""
+      environment:
+        description: GitHub environment of both jobs; its secrets and variables (the harness keys, the App key) are available to them. Empty runs without one.
+        required: false
+        type: string
+        default: ""
+      runs-on:
+        description: Runner label for every job, or a JSON runs-on value such as {"group":"name"}. Empty uses the `CI_RUNNER` variable (same forms), then `ubuntu-latest`.
+        required: false
+        type: string
+        default: ""
+      timeout-minutes:
+        description: Maximum harness run time in minutes.
+        required: false
+        type: number
+        default: 15
+      job-timeout-minutes:
+        description: Timeout of the inspect job; keep it above `timeout-minutes`.
+        required: false
+        type: number
+        default: 25
+    secrets:
+      AGENT_APP_PRIVATE_KEY:
+        description: Private key of the GitHub App that updates the target. Optional.
+        required: false
+      OPEN_AI_TOKEN:
+        description: OpenAI API key for the `opencode` harness.
+        required: false
+      ANTHROPIC_API_KEY:
+        description: Anthropic API key for the `claude` harness.
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN:
+        description: Claude Code OAuth token for the `claude` harness, used when `ANTHROPIC_API_KEY` is empty.
+        required: false
+    outputs:
+      status:
+        description: "`up-to-date`, `fast-forward`, `merge`, or `conflict`, as inspected."
+        value: ${{ jobs.inspect.outputs.status }}
+      decision:
+        description: "Agent verdict: `safe`, `unsafe`, or `undecided` (empty when no agent ran)."
+        value: ${{ jobs.inspect.outputs.decision }}
+      result:
+        description: "`up-to-date`, `fast-forwarded`, `merged`, `dry-run`, `conflict`, `unsafe`, `undecided`, `stale`, or `blocked`."
+        value: ${{ jobs.apply.outputs.result }}
+
+concurrency:
+  group: fbrissi-branch-update-${{ github.repository }}-${{ inputs.target }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  # Read-only: the agent runs here and can never update a branch.
+  inspect:
+    name: Inspect And Decide
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      pull-requests: read
+    timeout-minutes: ${{ inputs.job-timeout-minutes }}
+    environment:
+      name: ${{ inputs.environment }}
+    outputs:
+      status: ${{ steps.inspect.outputs.status }}
+      source-sha: ${{ steps.inspect.outputs.source-sha }}
+      target-sha: ${{ steps.inspect.outputs.target-sha }}
+      conflicts: ${{ steps.inspect.outputs.conflicts }}
+      decision: ${{ steps.decide.outputs.decision }}
+      reason: ${{ steps.decide.outputs.reason }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Inspect the update
+        id: inspect
+        uses: fbrissi/github-actions/actions/branch-update@v1
+        with:
+          command: inspect
+          source: ${{ inputs.source }}
+          target: ${{ inputs.target }}
+
+      - name: Run the safety review
+        id: review
+        if: ${{ steps.inspect.outputs.status == 'fast-forward' || steps.inspect.outputs.status == 'merge' }}
+        uses: fbrissi/github-actions/actions/ai-harness@v1
+        with:
+          harness: ${{ inputs.harness || vars.AI_HARNESS || 'claude' }}
+          prompt: ${{ steps.inspect.outputs.prompt }}
+          instructions: ${{ inputs.instructions }}
+          opencode-command: ""
+          opencode-model: ${{ inputs.opencode-model || vars.OPENCODE_MODEL }}
+          opencode-variant: ${{ inputs.opencode-variant || vars.OPENCODE_VARIANT }}
+          claude-model: ${{ inputs.claude-model || vars.CLAUDE_MODEL }}
+          claude-effort: ${{ inputs.claude-effort || vars.CLAUDE_EFFORT }}
+          timeout-minutes: ${{ inputs.timeout-minutes }}
+          openai-api-key: ${{ secrets.OPEN_AI_TOKEN }}
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github-token: ${{ github.token }}
+
+      - name: Read the verdict
+        id: decide
+        if: ${{ steps.review.outcome == 'success' }}
+        uses: fbrissi/github-actions/actions/branch-update@v1
+        with:
+          command: decide
+          output-file: ${{ steps.review.outputs.output-file }}
+
+  apply:
+    name: Apply
+    needs: inspect
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      contents: write
+      pull-requests: write
+    timeout-minutes: 5
+    environment:
+      name: ${{ inputs.environment }}
+    outputs:
+      result: ${{ steps.apply.outputs.result }}
+    steps:
+      - name: Check settings
+        id: settings
+        env:
+          APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          HAS_APP_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          if [ -n "$APP_CLIENT_ID" ] && [ "$HAS_APP_KEY" = 'true' ]; then
+            echo 'app=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::notice::No GitHub App configured; the target is updated with GITHUB_TOKEN, which does not trigger its workflows.'
+            echo 'app=false' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate GitHub App token
+        id: app-token
+        if: ${{ steps.settings.outputs.app == 'true' }}
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: ${{ inputs.app-token-permission-workflows }}
+
+      - name: Apply the update
+        id: apply
+        uses: fbrissi/github-actions/actions/branch-update@v1
+        with:
+          command: apply
+          github-token: ${{ steps.app-token.outputs.token || github.token }}
+          source: ${{ inputs.source }}
+          target: ${{ inputs.target }}
+          status: ${{ needs.inspect.outputs.status }}
+          source-sha: ${{ needs.inspect.outputs.source-sha }}
+          target-sha: ${{ needs.inspect.outputs.target-sha }}
+          conflicts: ${{ needs.inspect.outputs.conflicts }}
+          decision: ${{ needs.inspect.outputs.decision }}
+          reason: ${{ needs.inspect.outputs.reason }}
+          dry-run: ${{ inputs.dry-run }}
+          mention: ${{ inputs.mention }}

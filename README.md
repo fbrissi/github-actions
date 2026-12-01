@@ -24,6 +24,7 @@ delivery, issue, dependency, social content, and release flows is in [docs/flows
 | [`ai-resume.yml`](#resume) | Reusable workflow | Resumes a stopped delivery stage when someone with write permission replies `/ai-resume [stage] [instructions]`. |
 | [`ai-complement.yml`](#complement) | Reusable workflow | Runs an AI agent on an issue or pull request when someone with write permission comments `/ai-complement <request>`: edits, commits pushed to the PR head branch, and validated stage dispatches. |
 | [`branch-sync.yml`](#branch-sync) | Reusable workflow | Fast-forwards a branch (`develop`) to another (`main`) on every push; opens one issue when it cannot. |
+| [`branch-update.yml`](#branch-update) | Reusable workflow | Run by hand: brings one branch (a release or a task branch) up to date with another (`main` by default) after an AI safety review; fast-forward or merge commit, never a force or a conflict resolution. |
 | [`release-note.yml`](#release-note) | Reusable workflow | Requires each pull request to add one changelog release. |
 | [`release.yml`](#release) | Reusable workflow | Tags and publishes the changelog release, then optionally deploys it. |
 | [`terraform-permissions.yml`](#terraform-permissions) | Reusable workflow | Fails before merge when the Cloudflare Terraform token lacks a permission. |
@@ -38,6 +39,7 @@ delivery, issue, dependency, social content, and release flows is in [docs/flows
 | [`qa-evidence`](actions/qa-evidence/README.md) | Composite action | Publishes the screenshots and recordings an AI QA run saved as a validated artifact of the run, and links it in a comment on the pull request and on the issues it closes. |
 | [`runtime-env`](actions/runtime-env/README.md) | Composite action | Exports a masked dotenv blob of development-only runtime variables (`RUNTIME_ENV`) to the setup command and the agent of a job. |
 | [`setup-gh`](actions/setup-gh/README.md) | Composite action | Makes `gh` available on any Linux runner: keeps the installed one, else installs a pinned, checksum-verified release without root. |
+| [`branch-update`](actions/branch-update/README.md) | Composite action | Deterministic steps of `branch-update.yml`: inspect the update with git, read the agent verdict, and apply it without force, for wrappers that load secrets at run time. |
 | [`pr-gate`](actions/pr-gate/README.md) | Composite action | Deterministic PR follow-up gates and markers of `pr-fix.yml` and `merge-decision.yml`, for wrappers that load secrets at run time. |
 | [`terraform-cloud-wait`](actions/terraform-cloud-wait/README.md) | Composite action | Waits for the HCP Terraform apply of a commit. |
 | [`terraform-permissions`](actions/terraform-permissions/README.md) | Composite action | Checks a Cloudflare permission manifest and the real token. |
@@ -1866,6 +1868,107 @@ Secret: `AGENT_APP_PRIVATE_KEY` (optional). Output: `result` (`updated`, `create
 the `Workflows` permission, or a branch rule the App cannot bypass; it is reported in the same issue.
 Runs are serialized per target branch.
 
+## Branch Update
+
+`.github/workflows/branch-update.yml` brings one branch up to date with another when a person asks for it, for example
+a `release/*` branch that missed a hotfix merged into `main`, or a task branch whose base moved. It never runs on its
+own: the caller is a `workflow_dispatch` with the target branch, and the source defaults to `main`. To update several
+branches, run it once per branch.
+
+1. **Inspect** (read-only job): git measures the update. `up-to-date` and `conflict` stop here: nothing is applied
+   and no agent runs; a conflict lists the conflicting files and needs a person to merge.
+2. **Decide** (same read-only job): for a `fast-forward` or a clean `merge`, an AI agent reads the incoming commits and
+   the files both sides changed (dependency manifests, lock files, migrations, CI) and answers
+   `branch-update-result: safe` or `unsafe`. The agent has no token that can write.
+3. **Apply** (separate job): only a `safe` verdict updates the target, and only if neither branch moved since the
+   inspection (`stale` otherwise). A fast-forward updates the ref with `force: false`; otherwise GitHub creates the
+   merge commit `chore: merge <source> into <target>`. The result, with the agent report, is in the run summary and in a
+   comment on every open pull request whose head is the target; when the target is not updated, the comment mentions
+   the person who ran it and `mention`, and the run fails.
+
+```mermaid
+flowchart TD
+  run["Run Branch Update<br/>target, source = main"] --> inspect{"git inspection"}
+  inspect -- "target contains source" --> up["up-to-date"]
+  inspect -- "conflicts" --> conflict["conflict<br/>a person merges"]
+  inspect -- "fast-forward or clean merge" --> agent["AI safety review<br/>read-only"]
+  agent -- "unsafe or no verdict" --> stop["unsafe / undecided<br/>nothing changes"]
+  agent -- "safe" --> moved{"Branches moved<br/>since inspection?"}
+  moved -- "yes" --> stale["stale<br/>run again"]
+  moved -- "no" --> apply["Fast-forward or merge commit<br/>never forced"]
+  apply -- "refused by GitHub" --> blocked["blocked"]
+```
+
+```yaml
+# .github/workflows/branch-update.yml
+name: Branch Update
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Branch to bring up to date, for example release/jira-dev-1.
+        required: true
+        type: string
+      source:
+        description: Branch brought into the target.
+        required: false
+        type: string
+        default: main
+      dry_run:
+        description: Inspect and decide, but do not update the target.
+        required: false
+        type: boolean
+        default: false
+      instructions:
+        description: Extra instructions for the safety review of this run.
+        required: false
+        type: string
+
+permissions: {}
+
+jobs:
+  update:
+    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v1
+    permissions:
+      contents: write
+      pull-requests: write
+    with:
+      target: ${{ inputs.target }}
+      source: ${{ inputs.source }}
+      dry-run: ${{ inputs.dry_run }}
+      instructions: ${{ inputs.instructions }}
+    secrets:
+      AGENT_APP_PRIVATE_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+      OPEN_AI_TOKEN: ${{ secrets.OPEN_AI_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+```
+
+With a GitHub App (`AGENT_APP_CLIENT_ID` and `AGENT_APP_PRIVATE_KEY`, with `Contents` and `Pull requests` read and
+write and allowed to push to the target), the update triggers the target's workflows, such as the Quality Checks of a
+task pull request; without one it falls back to `GITHUB_TOKEN`, whose pushes trigger no workflows.
+
+| Input | Default | Description |
+|---|---|---|
+| `target` | required | Branch brought up to date. |
+| `source` | `main` | Branch brought into the target. |
+| `dry-run` | `false` | Inspect and decide without updating the target (`dry-run` result). |
+| `instructions` | `""` | Appended to the agent prompt; they cannot let the agent write. |
+| `mention` | `""` | Logins also mentioned when the target is not updated (bots are never mentioned). |
+| `harness`, `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort` | the `AI_HARNESS`, `OPENCODE_*`, and `CLAUDE_*` variables | Agent settings, as in [Merge Decision](#merge-decision). |
+| `environment` | `""` | GitHub environment of both jobs, when the harness or App keys live in one (for example `code-review`). |
+| `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the App that updates the target. |
+| `app-token-permission-workflows` | `""` | Set to `write` when the App has `Workflows: Read and write`, so updates that bring in `.github/workflows/**` changes are accepted. |
+| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
+| `timeout-minutes`, `job-timeout-minutes` | `15`, `25` | Agent run time and inspect job timeout. |
+
+Secrets: `AGENT_APP_PRIVATE_KEY` (optional) and the harness keys (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`
+for `claude`, `OPEN_AI_TOKEN` for `opencode`). Outputs: `status`, `decision`, and `result` (`up-to-date`,
+`fast-forwarded`, `merged`, `dry-run`, `conflict`, `unsafe`, `undecided`, `stale`, or `blocked`). Runs are serialized
+per target branch. Wrappers that load secrets at run time can use the [`branch-update`](actions/branch-update/README.md)
+action directly.
+
 ## Release Note
 
 `.github/workflows/release-note.yml` runs on `pull_request` and fails unless the pull request adds exactly one
@@ -2341,6 +2444,7 @@ and grant per job:
 | `ai-resume.yml` | none (`{}`); it acts through the App token |
 | `ai-complement.yml` | none (`{}`); it acts through the App token |
 | `branch-sync.yml` | `contents: write`, `issues: write` |
+| `branch-update.yml` | `contents: write`, `pull-requests: write` |
 | `release-note.yml` | `contents: read` |
 | `release.yml` | `actions: write`, `contents: write` |
 | `terraform-permissions.yml` | `contents: read` |

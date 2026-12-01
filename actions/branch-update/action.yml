@@ -1,0 +1,125 @@
+name: Branch Update
+description: >-
+  Brings one branch up to date with another on demand: inspects the update with git, reads an AI safe/unsafe verdict,
+  and fast-forwards or merges through the GitHub API without ever forcing a ref.
+author: Filipe Bojikian Rissi
+
+inputs:
+  command:
+    description: "`inspect` (needs a checkout with both branches reachable from `origin`), `decide` (reads the harness output), or `apply` (updates the target)."
+    required: true
+  github-token:
+    description: "Token for the GitHub API, used by `apply` only: `contents` write to update the target and `pull-requests` write to comment on open pull requests whose head is the target. A GitHub App token makes the update trigger the target's workflows."
+    required: false
+    default: ${{ github.token }}
+  source:
+    description: Branch brought into the target.
+    required: false
+    default: main
+  target:
+    description: Branch updated with the source.
+    required: false
+    default: ""
+  status:
+    description: "`apply`: the `status` output of `inspect`."
+    required: false
+    default: ""
+  source-sha:
+    description: "`apply`: the `source-sha` output of `inspect`; the update is refused when the source moved since."
+    required: false
+    default: ""
+  target-sha:
+    description: "`apply`: the `target-sha` output of `inspect`; the update is refused when the target moved since."
+    required: false
+    default: ""
+  conflicts:
+    description: "`apply`: the `conflicts` output of `inspect`."
+    required: false
+    default: ""
+  decision:
+    description: "`apply`: the `decision` output of `decide` (`safe`, `unsafe`, or `undecided`). Only `safe` updates the target."
+    required: false
+    default: ""
+  reason:
+    description: "`apply`: the agent report (the `reason` output of `decide`), quoted in the result."
+    required: false
+    default: ""
+  output-file:
+    description: "`decide`: file with the harness output (the `output-file` output of `ai-harness`)."
+    required: false
+    default: ""
+  dry-run:
+    description: "`apply`: `true` reports what would happen without updating the target."
+    required: false
+    default: "false"
+  mention:
+    description: "`apply`: whitespace-separated logins mentioned with the actor when the target is not updated (bots are never mentioned)."
+    required: false
+    default: ""
+
+outputs:
+  status:
+    description: "`inspect`: `up-to-date`, `fast-forward`, `merge`, or `conflict`."
+    value: ${{ steps.run.outputs.status }}
+  source-sha:
+    description: "`inspect`: head of the source."
+    value: ${{ steps.run.outputs.source-sha }}
+  target-sha:
+    description: "`inspect`: head of the target."
+    value: ${{ steps.run.outputs.target-sha }}
+  conflicts:
+    description: "`inspect`: space-separated conflicting paths when the status is `conflict`."
+    value: ${{ steps.run.outputs.conflicts }}
+  prompt:
+    description: "`inspect`: agent prompt for a `fast-forward` or `merge` status."
+    value: ${{ steps.run.outputs.prompt }}
+  facts-file:
+    description: "`inspect`: file with the commits and files on each side, read by the agent."
+    value: ${{ steps.run.outputs.facts-file }}
+  decision:
+    description: "`decide`: `safe`, `unsafe`, or `undecided`."
+    value: ${{ steps.run.outputs.decision }}
+  reason:
+    description: "`decide`: the agent report without its verdict line (at most 6000 characters)."
+    value: ${{ steps.run.outputs.reason }}
+  result:
+    description: "`apply`: `up-to-date`, `fast-forwarded`, `merged`, `dry-run`, `conflict`, `unsafe`, `undecided`, `stale`, or `blocked`. Every result but the first four fails the step."
+    value: ${{ steps.run.outputs.result }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check Node
+      id: node
+      shell: bash
+      run: |
+        if command -v node >/dev/null 2>&1; then
+          echo 'setup=false' >> "$GITHUB_OUTPUT"
+        else
+          echo 'setup=true' >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Setup Node
+      if: ${{ steps.node.outputs.setup == 'true' }}
+      uses: actions/setup-node@v7
+      with:
+        node-version: 24
+
+    - name: Run ${{ inputs.command }}
+      id: run
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        BRANCH_UPDATE_COMMAND: ${{ inputs.command }}
+        BRANCH_UPDATE_SOURCE: ${{ inputs.source }}
+        BRANCH_UPDATE_TARGET: ${{ inputs.target }}
+        BRANCH_UPDATE_STATUS: ${{ inputs.status }}
+        BRANCH_UPDATE_SOURCE_SHA: ${{ inputs.source-sha }}
+        BRANCH_UPDATE_TARGET_SHA: ${{ inputs.target-sha }}
+        BRANCH_UPDATE_CONFLICTS: ${{ inputs.conflicts }}
+        BRANCH_UPDATE_DECISION: ${{ inputs.decision }}
+        BRANCH_UPDATE_REASON: ${{ inputs.reason }}
+        BRANCH_UPDATE_OUTPUT_FILE: ${{ inputs.output-file }}
+        BRANCH_UPDATE_DRY_RUN: ${{ inputs.dry-run }}
+        BRANCH_UPDATE_MENTION: ${{ inputs.mention }}
+      run: node "$GITHUB_ACTION_PATH/main.mjs"
