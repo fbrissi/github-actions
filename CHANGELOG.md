@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.36.1
+
+- **branch-update:** `actions/branch-update/action.yml` declared the `reason` output twice (the `decide` report and
+  the `plan`/`command` no-plan reason), so GitHub refused to load the action ("'reason' is already defined") and every
+  Branch Update, suggestion, and `/branch-update` run failed before doing anything since v1.35.0. There is now one
+  `reason` output documented for both commands. A new test, `tests/yaml-keys.test.mjs`, fails when an action or
+  workflow repeats a key in the same mapping, which the Node tests did not catch before.
+
 ## v1.36.0
 
 - **branch-update:** an update refused by a repository rule or branch protection (a 403 or 422 that names a rule, a

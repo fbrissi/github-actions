@@ -114,7 +114,7 @@ outputs:
     description: "`decide`: `safe`, `unsafe`, or `undecided`."
     value: ${{ steps.run.outputs.decision }}
   reason:
-    description: "`decide`: the agent report without its verdict line (at most 6000 characters)."
+    description: "`decide`: the agent report without its verdict line (at most 6000 characters). `plan`, `command`: why no plan was made (pull request not open, head in a fork, unsupported branch name); empty otherwise."
     value: ${{ steps.run.outputs.reason }}
   result:
     description: "`apply`: `up-to-date`, `fast-forwarded`, `merged`, `dry-run`, `pull-request`, `conflict`, `unsafe`, `undecided`, `stale`, or `blocked`. Every result but the first five fails the step. `pull-request`: a repository rule or branch protection refused the update, so a pull request from the source into the target was opened (or the open one reused) for review."
@@ -125,9 +125,6 @@ outputs:
   planned:
     description: "`plan`, `command`: `true` when at least one step is planned."
     value: ${{ steps.run.outputs.planned }}
-  reason:
-    description: "`plan`, `command`: why no plan was made (pull request not open, head in a fork, unsupported branch name); empty otherwise."
-    value: ${{ steps.run.outputs.reason }}
   pull-request:
     description: "`plan`, `command`: the pull request number."
     value: ${{ steps.run.outputs.pull-request }}
