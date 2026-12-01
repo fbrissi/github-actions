@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
-## v1.33.0
+## v1.34.0
 
 - **branch-update:** new reusable workflow `branch-update.yml` and composite action `actions/branch-update`, run by
   hand to bring one branch up to date with another (`main` by default), for example a `release/*` branch that missed a
@@ -15,6 +15,17 @@ merging a pull request that adds one tags the release and moves the major tag.
   updates the target, in a separate job, with a non-forced ref update or a GitHub merge commit, and only when neither
   branch moved since the inspection. Conflicts are never resolved and nothing is force-pushed. The result and the agent
   report go to the run summary and to the open pull requests whose head is the target.
+
+## v1.33.0
+
+- **Runtime environment:** `ai-task.yml`, `qa.yml`, and `pr-fix.yml` take an optional `RUNTIME_ENV` secret, a dotenv
+  blob (`NAME=value` lines) of development-only runtime variables such as a provider sandbox credential. The new
+  [`runtime-env`](actions/runtime-env/README.md) action masks every value and exports the lines through `GITHUB_ENV`
+  right before `setup-command` (or the fix agent), so the local stack and the agent see them; `install-command` and the
+  `dependency-update` task never do. Invalid names and reserved runner and harness names (`GITHUB_*`, `RUNNER_*`,
+  `ACTIONS_*`, `PATH`, `HOME`, the AI credentials, and others) fail the step without exporting anything, and values are
+  never printed. Callers should pass it only from development and task-QA workflows, never from mass test pipelines.
+  Empty or absent changes nothing.
 
 ## v1.32.1
 
