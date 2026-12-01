@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.33.0
+
+- **branch-update:** new reusable workflow `branch-update.yml` and composite action `actions/branch-update`, run by
+  hand to bring one branch up to date with another (`main` by default), for example a `release/*` branch that missed a
+  hotfix or a task branch whose base moved. git inspects the update (`up-to-date`, `fast-forward`, clean `merge`, or
+  `conflict`); for a fast-forward or clean merge a read-only AI review answers `safe` or `unsafe`; only a `safe` verdict
+  updates the target, in a separate job, with a non-forced ref update or a GitHub merge commit, and only when neither
+  branch moved since the inspection. Conflicts are never resolved and nothing is force-pushed. The result and the agent
+  report go to the run summary and to the open pull requests whose head is the target.
+
 ## v1.32.1
 
 - **ai-harness:** Claude Code is installed into a job-local npm prefix (`$RUNNER_TEMP/claude-code`) added to `PATH`,
