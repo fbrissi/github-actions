@@ -37,6 +37,10 @@ handoff to review. Merge that pull request with a merge commit, so the target ke
 `GITHUB_TOKEN` instead of an App token, the repository must allow GitHub Actions to create pull requests, and the pull
 request does not trigger workflows.
 
+To let safe updates land directly, run `apply` with a token of a dedicated GitHub App that is the only bypass actor
+of the rule (for example of the `release/*` ruleset, never of the default branch's) and that no other agent uses.
+`branch-update.yml` and `branch-update-command.yml` take it as `apply-client-id` and `APPLY_APP_PRIVATE_KEY`.
+
 ## Usage
 
 ```yaml

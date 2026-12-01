@@ -62,6 +62,11 @@ on:
         required: false
         type: string
         default: ""
+      apply-client-id:
+        description: Client ID of a dedicated GitHub App used only by the `apply` job, for example one that is the sole bypass actor of the `release/*` rulesets, so safe updates land directly instead of opening a pull request. Empty uses the `APPLY_APP_CLIENT_ID` variable; when neither it nor `APPLY_APP_PRIVATE_KEY` is set, `apply` uses the agent App (`agent-client-id`). Setting only one of the two fails.
+        required: false
+        type: string
+        default: ""
       app-token-permission-workflows:
         description: Set to `write` when the App has the `Workflows` permission, so updates that bring in `.github/workflows/**` changes are accepted. Empty does not request it; such updates are refused (`blocked`).
         required: false
@@ -90,6 +95,9 @@ on:
     secrets:
       AGENT_APP_PRIVATE_KEY:
         description: Private key of the GitHub App that updates the target. Optional.
+        required: false
+      APPLY_APP_PRIVATE_KEY:
+        description: Private key of the dedicated `apply` App (`apply-client-id`). Optional; takes precedence over `AGENT_APP_PRIVATE_KEY` in `apply`.
         required: false
       OPEN_AI_TOKEN:
         description: OpenAI API key for the `opencode` harness.
@@ -196,24 +204,31 @@ jobs:
       - name: Check settings
         id: settings
         env:
+          APPLY_CLIENT_ID: ${{ inputs.apply-client-id || vars.APPLY_APP_CLIENT_ID }}
+          HAS_APPLY_KEY: ${{ secrets.APPLY_APP_PRIVATE_KEY != '' }}
           APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
           HAS_APP_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY != '' }}
         run: |
           set -euo pipefail
-          if [ -n "$APP_CLIENT_ID" ] && [ "$HAS_APP_KEY" = 'true' ]; then
-            echo 'app=true' >> "$GITHUB_OUTPUT"
+          if [ -n "$APPLY_CLIENT_ID" ] && [ "$HAS_APPLY_KEY" = 'true' ]; then
+            echo 'app=apply' >> "$GITHUB_OUTPUT"
+          elif [ -n "$APPLY_CLIENT_ID" ] || [ "$HAS_APPLY_KEY" = 'true' ]; then
+            echo '::error::Set both apply-client-id (or the APPLY_APP_CLIENT_ID variable) and the APPLY_APP_PRIVATE_KEY secret, or neither.'
+            exit 1
+          elif [ -n "$APP_CLIENT_ID" ] && [ "$HAS_APP_KEY" = 'true' ]; then
+            echo 'app=agent' >> "$GITHUB_OUTPUT"
           else
             echo '::notice::No GitHub App configured; the target is updated with GITHUB_TOKEN, which does not trigger its workflows.'
-            echo 'app=false' >> "$GITHUB_OUTPUT"
+            echo 'app=none' >> "$GITHUB_OUTPUT"
           fi
 
       - name: Generate GitHub App token
         id: app-token
-        if: ${{ steps.settings.outputs.app == 'true' }}
+        if: ${{ steps.settings.outputs.app != 'none' }}
         uses: actions/create-github-app-token@v3
         with:
-          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
-          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          client-id: ${{ steps.settings.outputs.app == 'apply' && (inputs.apply-client-id || vars.APPLY_APP_CLIENT_ID) || (inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID) }}
+          private-key: ${{ steps.settings.outputs.app == 'apply' && secrets.APPLY_APP_PRIVATE_KEY || secrets.AGENT_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
           permission-workflows: ${{ inputs.app-token-permission-workflows }}

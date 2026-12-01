@@ -1873,6 +1873,7 @@ falls back to `GITHUB_TOKEN`, whose pushes trigger no workflows.
 | `target` | `develop` | Branch fast-forwarded to `source`. |
 | `mention` | `""` | Logins also mentioned on divergence (bots are never mentioned). |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the App that updates the target. |
+| `apply-client-id` | `APPLY_APP_CLIENT_ID` | Client ID of a dedicated App used only by `apply` (with `APPLY_APP_PRIVATE_KEY`), for example the bypass actor of the `release/*` rulesets; empty uses the agent App. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 | `app-token-permission-workflows` | `""` | Set to `write` when the App has `Workflows: Read and write`, so commits that change `.github/workflows/**` are fast-forwarded. Empty does not request it. |
 
@@ -1978,6 +1979,14 @@ need to be a bypass actor of the target's rulesets: a rule that requires pull re
 fallback. With `GITHUB_TOKEN`, that fallback needs the repository setting that allows GitHub Actions to create pull
 requests (otherwise `blocked`), and the pull request it opens triggers no workflows.
 
+To let safe updates land directly on a branch whose ruleset requires pull requests, give `apply` its own GitHub App
+(`apply-client-id` or the `APPLY_APP_CLIENT_ID` variable, and the `APPLY_APP_PRIVATE_KEY` secret) and make that App
+the only bypass actor (`Always allow`) of the `release/*` rulesets, never of the default branch's. Only the `apply`
+job uses it, after a `safe` verdict, so the Apps of the other agents (implement, fix, review) stay blocked by the rules.
+It needs `Contents` and `Pull requests` read and write (plus `Workflows` with `app-token-permission-workflows: write`)
+and no webhook. Without the bypass the update still ends in the pull request fallback. Set both or neither: one
+without the other fails `apply`; with neither, `apply` uses the agent App as before.
+
 | Input | Default | Description |
 |---|---|---|
 | `target` | required | Branch brought up to date. |
@@ -1993,8 +2002,8 @@ requests (otherwise `blocked`), and the pull request it opens triggers no workfl
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 | `timeout-minutes`, `job-timeout-minutes` | `15`, `25` | Agent run time and inspect job timeout. |
 
-Secrets: `AGENT_APP_PRIVATE_KEY` (optional) and the harness keys (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`
-for `claude`, `OPEN_AI_TOKEN` for `opencode`). Outputs: `status`, `decision`, `result` (`up-to-date`,
+Secrets: `AGENT_APP_PRIVATE_KEY` and `APPLY_APP_PRIVATE_KEY` (optional) and the harness keys (`ANTHROPIC_API_KEY` or
+`CLAUDE_CODE_OAUTH_TOKEN` for `claude`, `OPEN_AI_TOKEN` for `opencode`). Outputs: `status`, `decision`, `result` (`up-to-date`,
 `fast-forwarded`, `merged`, `dry-run`, `pull-request`, `conflict`, `unsafe`, `undecided`, `stale`, or `blocked`; the
 first five succeed), and `pull-request-url` (the pull request of a `pull-request` result). Runs are serialized
 per target branch. Wrappers that load secrets at run time can use the [`branch-update`](actions/branch-update/README.md)
@@ -2119,13 +2128,14 @@ Inputs of `branch-update-command.yml`:
 | `mention` | `""` | Logins also mentioned when a step does not update its branch, besides the commenter and the responsible people. |
 | `harness`, `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort` | the `AI_HARNESS`, `OPENCODE_*`, and `CLAUDE_*` variables | Agent settings of each safety review, passed to `branch-update.yml`. |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the App that replies and updates the branches. |
+| `apply-client-id` | `APPLY_APP_CLIENT_ID` | Client ID of a dedicated App that only updates the branches (with `APPLY_APP_PRIVATE_KEY`), passed to each Branch Update step; the replies stay with the agent App. |
 | `app-token-permission-workflows` | `""` | `write` when the App has `Workflows: Read and write`, so updates that bring in `.github/workflows/**` changes are accepted. |
 | `environment` | `""` | GitHub environment of every job, when the harness or App keys live in one. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 | `timeout-minutes`, `job-timeout-minutes` | `15`, `25` | Agent run time and inspect job timeout of each step. |
 
-Secrets: `AGENT_APP_PRIVATE_KEY` (optional) and the harness keys (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`
-for `claude`, `OPEN_AI_TOKEN` for `opencode`). Outputs: `run` (`true` when the command was accepted and something was
+Secrets: `AGENT_APP_PRIVATE_KEY` and `APPLY_APP_PRIVATE_KEY` (optional) and the harness keys (`ANTHROPIC_API_KEY` or
+`CLAUDE_CODE_OAUTH_TOKEN` for `claude`, `OPEN_AI_TOKEN` for `opencode`). Outputs: `run` (`true` when the command was accepted and something was
 behind), `base-result`, and `head-result` (the Branch Update `result` of each step, empty when it did not run;
 `base-result` `pull-request` stops step 2), and `base-pull-request-url` (the pull request step 1 opened or reused). The
 caller job needs `contents: write` and `pull-requests: write`, because the nested Branch Update jobs need them.
