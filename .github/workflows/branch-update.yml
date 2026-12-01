@@ -62,6 +62,11 @@ on:
         required: false
         type: string
         default: ""
+      environment:
+        description: GitHub environment of both jobs; its secrets and variables (the harness keys, the App key) are available to them. Empty runs without one.
+        required: false
+        type: string
+        default: ""
       runs-on:
         description: Runner label for every job, or a JSON runs-on value such as {"group":"name"}. Empty uses the `CI_RUNNER` variable (same forms), then `ubuntu-latest`.
         required: false
@@ -116,6 +121,8 @@ jobs:
       contents: read
       pull-requests: read
     timeout-minutes: ${{ inputs.job-timeout-minutes }}
+    environment:
+      name: ${{ inputs.environment }}
     outputs:
       status: ${{ steps.inspect.outputs.status }}
       source-sha: ${{ steps.inspect.outputs.source-sha }}
@@ -171,6 +178,8 @@ jobs:
       contents: write
       pull-requests: write
     timeout-minutes: 5
+    environment:
+      name: ${{ inputs.environment }}
     outputs:
       result: ${{ steps.apply.outputs.result }}
     steps:

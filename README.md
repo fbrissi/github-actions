@@ -1925,6 +1925,7 @@ task pull request; without one it falls back to `GITHUB_TOKEN`, whose pushes tri
 | `instructions` | `""` | Appended to the agent prompt; they cannot let the agent write. |
 | `mention` | `""` | Logins also mentioned when the target is not updated (bots are never mentioned). |
 | `harness`, `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort` | the `AI_HARNESS`, `OPENCODE_*`, and `CLAUDE_*` variables | Agent settings, as in [Merge Decision](#merge-decision). |
+| `environment` | `""` | GitHub environment of both jobs, when the harness or App keys live in one (for example `code-review`). |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the App that updates the target. |
 | `app-token-permission-workflows` | `""` | Set to `write` when the App has `Workflows: Read and write`, so updates that bring in `.github/workflows/**` changes are accepted. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
