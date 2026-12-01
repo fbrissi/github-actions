@@ -1,15 +1,16 @@
 name: Branch Update
 description: >-
   Brings one branch up to date with another on demand: inspects the update with git, reads an AI safe/unsafe verdict,
-  and fast-forwards or merges through the GitHub API without ever forcing a ref.
+  and fast-forwards or merges through the GitHub API without ever forcing a ref. Also plans the update of a pull
+  request (base behind main, head behind base), suggests it on failed runs, and reads `/branch-update` comments.
 author: Filipe Bojikian Rissi
 
 inputs:
   command:
-    description: "`inspect` (needs a checkout with both branches reachable from `origin`), `decide` (reads the harness output), or `apply` (updates the target)."
+    description: "`inspect` (needs a checkout with both branches reachable from `origin`), `decide` (reads the harness output), `apply` (updates the target), `plan` (update plan of a pull request), `suggest` (comments the plan on the pull requests of a failed `workflow_run`), or `command` (reads a `/branch-update` `issue_comment`)."
     required: true
   github-token:
-    description: "Token for the GitHub API, used by `apply` only: `contents` write to update the target and `pull-requests` write to comment on open pull requests whose head is the target. A GitHub App token makes the update trigger the target's workflows."
+    description: "Token for the GitHub API. `apply`: `contents` write to update the target and `pull-requests` write to comment on open pull requests whose head is the target (a GitHub App token makes the update trigger the target's workflows). `plan`: `contents` and `pull-requests` read. `suggest` and `command`: `contents` read and `pull-requests` write (comments, reactions)."
     required: false
     default: ${{ github.token }}
   source:
@@ -53,16 +54,28 @@ inputs:
     required: false
     default: "false"
   mention:
-    description: "`apply`: whitespace-separated logins mentioned with the actor when the target is not updated (bots are never mentioned)."
+    description: "`apply`: whitespace-separated logins mentioned with the actor when the target is not updated. `plan`, `suggest`, `command`: logins added to the responsible people of the pull request. Bots are never mentioned."
     required: false
     default: ""
+  pull-request:
+    description: "`plan`: number of the pull request to plan."
+    required: false
+    default: ""
+  base-source:
+    description: "`plan`, `suggest`, `command`: branch brought into the pull request's base in step 1."
+    required: false
+    default: main
+  base-prefixes:
+    description: "`plan`, `suggest`, `command`: whitespace-separated prefixes of the base branches step 1 may update. The default branch is never updated."
+    required: false
+    default: release/
 
 outputs:
   status:
     description: "`inspect`: `up-to-date`, `fast-forward`, `merge`, or `conflict`."
     value: ${{ steps.run.outputs.status }}
   source-sha:
-    description: "`inspect`: head of the source."
+    description: "`inspect`: head of the source. `plan`, `command`: head of `base-source` (empty when step 1 was not checked)."
     value: ${{ steps.run.outputs.source-sha }}
   target-sha:
     description: "`inspect`: head of the target."
@@ -85,6 +98,57 @@ outputs:
   result:
     description: "`apply`: `up-to-date`, `fast-forwarded`, `merged`, `dry-run`, `conflict`, `unsafe`, `undecided`, `stale`, or `blocked`. Every result but the first four fails the step."
     value: ${{ steps.run.outputs.result }}
+  planned:
+    description: "`plan`, `command`: `true` when at least one step is planned."
+    value: ${{ steps.run.outputs.planned }}
+  reason:
+    description: "`plan`, `command`: why no plan was made (pull request not open, head in a fork, unsupported branch name); empty otherwise."
+    value: ${{ steps.run.outputs.reason }}
+  pull-request:
+    description: "`plan`, `command`: the pull request number."
+    value: ${{ steps.run.outputs.pull-request }}
+  base-update:
+    description: "`plan`, `command`: `true` when step 1 (`base-source` into the pull request's base) is planned."
+    value: ${{ steps.run.outputs.base-update }}
+  base-source:
+    description: "`plan`, `command`: source of step 1."
+    value: ${{ steps.run.outputs.base-source }}
+  base-target:
+    description: "`plan`, `command`: target of step 1 (the pull request's base)."
+    value: ${{ steps.run.outputs.base-target }}
+  base-behind:
+    description: "`plan`, `command`: commits of `base-source` the base lacks."
+    value: ${{ steps.run.outputs.base-behind }}
+  head-update:
+    description: "`plan`, `command`: `true` when step 2 (the base into the pull request's head) is planned."
+    value: ${{ steps.run.outputs.head-update }}
+  head-source:
+    description: "`plan`, `command`: source of step 2 (the pull request's base)."
+    value: ${{ steps.run.outputs.head-source }}
+  head-target:
+    description: "`plan`, `command`: target of step 2 (the pull request's head)."
+    value: ${{ steps.run.outputs.head-target }}
+  head-behind:
+    description: "`plan`, `command`: commits of the base the head lacks."
+    value: ${{ steps.run.outputs.head-behind }}
+  base-sha:
+    description: "`plan`, `command`: head of the pull request's base branch."
+    value: ${{ steps.run.outputs.base-sha }}
+  head-sha:
+    description: "`plan`, `command`: head of the pull request's head branch."
+    value: ${{ steps.run.outputs.head-sha }}
+  mentions:
+    description: "`plan`: the responsible people (`Requested by @login` in the body, requested reviewers, `mention`, else the author), without bots. `command`: the commenter and those people."
+    value: ${{ steps.run.outputs.mentions }}
+  run:
+    description: "`command`: `true` when the command is valid, allowed, and something is behind."
+    value: ${{ steps.run.outputs.run }}
+  instructions:
+    description: "`command`: the comment lines after `/branch-update`, for the safety review."
+    value: ${{ steps.run.outputs.instructions }}
+  suggested:
+    description: "`suggest`: space-separated numbers of the pull requests that got a suggestion."
+    value: ${{ steps.run.outputs.suggested }}
 
 runs:
   using: composite
@@ -122,4 +186,7 @@ runs:
         BRANCH_UPDATE_OUTPUT_FILE: ${{ inputs.output-file }}
         BRANCH_UPDATE_DRY_RUN: ${{ inputs.dry-run }}
         BRANCH_UPDATE_MENTION: ${{ inputs.mention }}
+        BRANCH_UPDATE_PULL_REQUEST: ${{ inputs.pull-request }}
+        BRANCH_UPDATE_BASE_SOURCE: ${{ inputs.base-source }}
+        BRANCH_UPDATE_BASE_PREFIXES: ${{ inputs.base-prefixes }}
       run: node "$GITHUB_ACTION_PATH/main.mjs"

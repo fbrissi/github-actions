@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.35.0
+
+- **branch-update:** new reusable workflows `branch-update-suggest.yml` and `branch-update-command.yml`, and new
+  `plan`, `suggest`, and `command` commands in `actions/branch-update`, so a pull request that fails because its
+  branches are behind gets a suggestion instead of silence, and a person decides the update. On a failed
+  `pull_request` run of the quality workflow (`workflow_run`), the suggestion comment (once per head, base, and source
+  state) mentions the responsible people (`Requested by @login`, requested reviewers, never bots; else the author),
+  says how many commits the `release/` base is behind `main` and the head behind its base, and explains
+  `/branch-update`. A `/branch-update` comment (first line exact, optional instructions on the next lines) by someone
+  with write, maintain, or admin permission runs Branch Update for `main` into the base, then for the base into the
+  head; a step that does not update its branch stops the next. The default branch, closed pull requests, and forks are
+  never updated, and nothing is forced.
+
 ## v1.34.0
 
 - **branch-update:** new reusable workflow `branch-update.yml` and composite action `actions/branch-update`, run by

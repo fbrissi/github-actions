@@ -1,23 +1,30 @@
 #!/usr/bin/env node
 // Brings one branch up to date with another, on demand: `inspect` measures what would change with git (up to date,
 // fast-forward, merge, or conflict) and builds the agent prompt; `decide` reads the agent's safe/unsafe verdict; and
-// `apply` fast-forwards or merges through the GitHub API, never forcing a ref. Git and GitHub calls are injected so the
-// commands are testable.
+// `apply` fast-forwards or merges through the GitHub API, never forcing a ref. `plan` measures, for a pull request,
+// whether its base is behind the source and its head behind its base; `suggest` comments that plan on the pull requests
+// of a failed run; and `command` reads a `/branch-update` comment and outputs the steps to run. Git and GitHub calls are
+// injected so the commands are testable.
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { canWrite } from '../ai-complement/main.mjs';
 import { createClient } from '../ai-delivery/github.mjs';
 
 const NAMES = [
   'command', 'source', 'target', 'status', 'decision', 'source-sha', 'target-sha', 'merge-base', 'conflicts',
-  'dry-run', 'output-file', 'reason', 'mention'
+  'dry-run', 'output-file', 'reason', 'mention', 'pull-request', 'base-source', 'base-prefixes'
 ];
 const BRANCH = /^(?!\/)(?!.*\/\/)(?!.*\.\.)(?!.*\/$)[A-Za-z0-9._/-]+$/;
 const SHA = /^[0-9a-f]{40}$/;
 const LIST_LIMIT = 100;
 const REASON_LIMIT = 6000;
+const INSTRUCTIONS_LIMIT = 2000;
+export const COMMAND = '/branch-update';
+export const SUGGEST_MARKER = 'branch-update-suggest';
+export const COMMAND_MARKER = '<!-- branch-update-command -->';
 export const RESULT_LINE = /^\s*branch-update-result:\s*(safe|unsafe)\s*$/gim;
 
 export const envName = (name) => `BRANCH_UPDATE_${name.toUpperCase().replaceAll('-', '_')}`;
@@ -27,6 +34,7 @@ export function readContext(env = process.env) {
   ctx.repo = env.GITHUB_REPOSITORY ?? '';
   ctx.actor = env.GITHUB_ACTOR ?? '';
   ctx.temp = env.RUNNER_TEMP || '/tmp';
+  ctx.eventPath = env.GITHUB_EVENT_PATH ?? '';
   ctx.runUrl = env.GITHUB_RUN_ID ? `${env.GITHUB_SERVER_URL || 'https://github.com'}/${ctx.repo}/actions/runs/${env.GITHUB_RUN_ID}` : '';
   return ctx;
 }
@@ -243,7 +251,220 @@ export async function apply(ctx, api) {
   };
 }
 
-const COMMANDS = { inspect: (ctx) => inspect(ctx), decide: (ctx) => decide(ctx), apply };
+const words = (text) => (text ?? '').split(/\s+/).filter(Boolean);
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+function readEvent(ctx) {
+  if (ctx.event) return ctx.event;
+  if (!ctx.eventPath || !existsSync(ctx.eventPath)) return null;
+  return JSON.parse(readFileSync(ctx.eventPath, 'utf8'));
+}
+
+// Commits `to` has that `from` lacks.
+async function commitsMissing(api, repo, from, to) {
+  if (from === to) return 0;
+  const { data } = await api.request('GET', `/repos/${repo}/compare/${from}...${to}?per_page=1`);
+  return Number(data?.ahead_by ?? 0);
+}
+
+// The people to mention about a pull request: `Requested by @login` in its body, its requested reviewers, and `extra`,
+// never bots; the author when nobody else is found and the author is a person.
+export function responsible(pr, extra = '') {
+  const requested = [...(pr?.body ?? '').matchAll(/Requested by @([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?)/gi)].map((match) => match[1]);
+  const reviewers = (pr?.requested_reviewers ?? []).filter((user) => user?.type !== 'Bot').map((user) => user?.login);
+  const logins = [...new Set([...requested, ...reviewers, ...words(extra).map((login) => login.replace(/^@/, ''))].filter(human))];
+  if (logins.length === 0 && pr?.user?.type !== 'Bot' && human(pr?.user?.login)) logins.push(pr.user.login);
+  return logins;
+}
+
+const PLAN_OUTPUTS = {
+  planned: 'false', reason: '', 'pull-request': '', 'base-update': 'false', 'base-source': '', 'base-target': '', 'base-behind': '0',
+  'head-update': 'false', 'head-source': '', 'head-target': '', 'head-behind': '0', 'source-sha': '', 'base-sha': '', 'head-sha': '', mentions: ''
+};
+
+// Step 1 (`base`) brings the source (`main`) into the pull request's base when the base matches `base-prefixes` and
+// lacks commits of the source; step 2 (`head`) brings the base into the head when the head lacks commits of the base or
+// step 1 runs. The default branch is never a target, and closed or fork pull requests get no plan.
+export async function plan(ctx, api, number = ctx['pull-request']) {
+  if (!/^[1-9][0-9]*$/.test(String(number ?? ''))) throw new Error(`Invalid pull request number '${number}'.`);
+  const outputs = { ...PLAN_OUTPUTS, 'pull-request': String(number) };
+  const skip = (reason) => ({ outputs: { ...outputs, reason }, summary: [`Pull request #${number}: nothing planned, ${reason}.`] });
+  const { data: pr } = await api.request('GET', `/repos/${ctx.repo}/pulls/${number}`);
+  if (pr.state !== 'open') return skip('the pull request is not open');
+  const baseRepo = pr.base?.repo?.full_name ?? ctx.repo;
+  if ((pr.head?.repo?.full_name ?? '').toLowerCase() !== baseRepo.toLowerCase()) return skip('its head branch is in a fork');
+
+  const base = pr.base.ref;
+  const head = pr.head.ref;
+  const source = ctx['base-source'] || 'main';
+  const defaultBranch = pr.base.repo?.default_branch || 'main';
+  const never = new Set([defaultBranch, 'main']);
+  const invalid = [source, base, head].find((branch) => !BRANCH.test(branch));
+  if (invalid) return skip(`the branch name '${invalid}' is not supported`);
+  if (never.has(head)) return skip(`its head branch \`${head}\` is the default branch`);
+
+  const headSha = pr.head.sha;
+  const baseSha = await currentSha(api, ctx.repo, base);
+  const prefixes = words(ctx['base-prefixes'] || 'release/');
+  const checksBase = !never.has(base) && base !== source && prefixes.some((prefix) => base.startsWith(prefix));
+  let sourceSha = '';
+  let baseBehind = 0;
+  if (checksBase) {
+    sourceSha = await currentSha(api, ctx.repo, source);
+    baseBehind = await commitsMissing(api, ctx.repo, baseSha, sourceSha);
+  }
+  const headBehind = await commitsMissing(api, ctx.repo, headSha, baseSha);
+  const baseUpdate = baseBehind > 0;
+  const headUpdate = headBehind > 0 || baseUpdate;
+  Object.assign(outputs, {
+    planned: String(headUpdate),
+    'base-update': String(baseUpdate),
+    'base-source': baseUpdate ? source : '',
+    'base-target': baseUpdate ? base : '',
+    'base-behind': String(baseBehind),
+    'head-update': String(headUpdate),
+    'head-source': headUpdate ? base : '',
+    'head-target': headUpdate ? head : '',
+    'head-behind': String(headBehind),
+    'source-sha': sourceSha,
+    'base-sha': baseSha,
+    'head-sha': headSha,
+    mentions: responsible(pr, ctx.mention).join(' ')
+  });
+  const branches = { source, base, head, checksBase };
+  if (!headUpdate) {
+    return { outputs, branches, summary: [`Pull request #${number}: nothing planned, \`${head}\` contains \`${base}\`${checksBase ? ` and \`${base}\` contains \`${source}\`` : ''}.`] };
+  }
+  return { outputs, branches, summary: [`Pull request #${number}: ${describePlan(outputs).join(' ')}`] };
+}
+
+function describePlan(outputs) {
+  const lines = [];
+  if (outputs['base-update'] === 'true') {
+    lines.push(`\`${outputs['base-target']}\` is ${plural(Number(outputs['base-behind']), 'commit')} behind \`${outputs['base-source']}\`.`);
+  }
+  if (outputs['head-update'] === 'true') {
+    const behind = Number(outputs['head-behind']);
+    lines.push(behind > 0
+      ? `This branch \`${outputs['head-target']}\` is ${plural(behind, 'commit')} behind \`${outputs['head-source']}\`.`
+      : `This branch \`${outputs['head-target']}\` needs \`${outputs['head-source']}\` again once that is updated.`);
+  }
+  return lines;
+}
+
+function describeSteps(outputs) {
+  const steps = [];
+  if (outputs['base-update'] === 'true') steps.push(`\`${outputs['base-source']}\` → \`${outputs['base-target']}\``);
+  if (outputs['head-update'] === 'true') steps.push(`\`${outputs['head-source']}\` → \`${outputs['head-target']}\``);
+  return steps.map((step, index) => `${index + 1}. ${step}`).join('\n');
+}
+
+export const suggestMarker = (outputs) => `<!-- ${SUGGEST_MARKER} head=${outputs['head-sha']} base=${outputs['base-sha']} source=${outputs['source-sha'] || 'none'} -->`;
+
+export function suggestionBody(outputs, run = {}) {
+  const mention = words(outputs.mentions).map((login) => `@${login}`).join(' ');
+  const failed = run.url ? `[${run.name || 'The checks'}](${run.url})` : (run.name || 'The checks');
+  return [
+    suggestMarker(outputs),
+    `${mention ? `${mention} ` : ''}${failed} failed on this pull request, and its branches are behind:`,
+    describePlan(outputs).map((line) => `- ${line}`).join('\n'),
+    'The failing checks may come from that, for example a fix merged into the source that never reached this branch.',
+    `To update, someone with write permission comments \`${COMMAND}\` (optionally with instructions for the safety review on the next lines). The steps run in order, and a step that does not update its branch stops the next one:`,
+    describeSteps(outputs),
+    'Each step is a Branch Update: an AI safety review first, then a fast-forward or a merge commit, never forced. Conflicts are left for a person.'
+  ].join('\n\n');
+}
+
+// On a failed `pull_request` run (a `workflow_run` event), comments the update plan on each of its pull requests that
+// is behind, once per head, base, and source state.
+export async function suggest(ctx, api) {
+  const event = readEvent(ctx);
+  const run = event?.workflow_run;
+  const skip = (reason) => ({ outputs: { suggested: '' }, summary: [`Skipped: ${reason}.`] });
+  if (!run) return skip('not a workflow_run event');
+  if (run.conclusion !== 'failure') return skip(`the run concluded ${run.conclusion || 'without a conclusion'}`);
+  if (run.event !== 'pull_request') return skip(`the run was triggered by ${run.event || 'an unknown event'}`);
+  const numbers = [...new Set((run.pull_requests ?? []).map((pull) => pull.number).filter(Boolean))];
+  if (numbers.length === 0) return skip('the run has no pull request of this repository');
+
+  const suggested = [];
+  const summary = [];
+  const warnings = [];
+  for (const number of numbers) {
+    try {
+      const result = await plan(ctx, api, number);
+      summary.push(...result.summary);
+      if (result.outputs.planned !== 'true') continue;
+      const marker = suggestMarker(result.outputs);
+      const comments = await api.paginate(`/repos/${ctx.repo}/issues/${number}/comments`);
+      if (comments.some((comment) => comment.user?.type === 'Bot' && (comment.body ?? '').includes(marker))) {
+        summary.push(`Pull request #${number}: already suggested for this state.`);
+        continue;
+      }
+      await api.request('POST', `/repos/${ctx.repo}/issues/${number}/comments`, { body: suggestionBody(result.outputs, { name: run.name, url: run.html_url }) });
+      suggested.push(number);
+    } catch (error) {
+      warnings.push(`Could not suggest a branch update on pull request #${number}: ${error.message}`);
+    }
+  }
+  return { outputs: { suggested: suggested.join(' ') }, summary, warnings };
+}
+
+// `/branch-update` alone on the first line; the next lines are instructions for the safety review.
+export function parseBranchUpdateCommand(body = '') {
+  const [first = '', ...rest] = (body ?? '').split(/\r?\n/);
+  if (first.replace(/[ \t]+$/, '') !== COMMAND) return null;
+  return { instructions: rest.join('\n').trim().slice(0, INSTRUCTIONS_LIMIT) };
+}
+
+// On an `issue_comment` event: checks a `/branch-update` command on a pull request and outputs the planned steps. It
+// never updates a branch itself; the calling workflow runs Branch Update for each step.
+export async function command(ctx, api) {
+  const event = readEvent(ctx);
+  const outputs = { ...PLAN_OUTPUTS, run: 'false', instructions: '' };
+  const skip = (reason, extra = {}) => ({ outputs: { ...outputs, ...extra }, summary: [`Skipped: ${reason}.`] });
+  const comment = event?.comment;
+  if (event?.action !== 'created' || !comment) return skip('not a new comment');
+  if (!event.issue?.pull_request) return skip('not a pull request');
+  const parsed = parseBranchUpdateCommand(comment.body);
+  if (!parsed) return skip(`not a ${COMMAND} command`);
+  const sender = comment.user?.login ?? '';
+  if (comment.user?.type === 'Bot' || !human(sender)) return skip(`written by ${sender || 'unknown'}, not a person`);
+
+  const number = event.issue.number;
+  const reply = (text) => api.request('POST', `/repos/${ctx.repo}/issues/${number}/comments`, { body: `${COMMAND_MARKER}\n@${sender} ${text}\n` });
+  try {
+    await api.request('POST', `/repos/${ctx.repo}/issues/comments/${comment.id}/reactions`, { content: 'eyes' });
+  } catch {
+    // The reaction is a courtesy; the command still runs.
+  }
+  const { data: permission } = await api.request('GET', `/repos/${ctx.repo}/collaborators/${encodeURIComponent(sender)}/permission`);
+  const { role, allowed } = canWrite(permission);
+  if (!allowed) {
+    await reply(`\`${COMMAND}\` needs write, maintain, or admin permission; you have ${role}.`);
+    return skip(`${sender} has ${role} permission`);
+  }
+
+  const result = await plan(ctx, api, number);
+  if (result.outputs.reason) {
+    await reply(`nothing to update: ${result.outputs.reason}.`);
+    return skip(result.outputs.reason, result.outputs);
+  }
+  if (result.outputs.planned !== 'true') {
+    const { source, base, head, checksBase } = result.branches;
+    await reply(`nothing to update: \`${head}\` already contains \`${base}\`${checksBase ? `, and \`${base}\` already contains \`${source}\`` : ''}.`);
+    return { outputs: { ...outputs, ...result.outputs }, summary: result.summary };
+  }
+
+  const mentions = [...new Set([sender, ...words(result.outputs.mentions)])].join(' ');
+  await reply(`running Branch Update with an AI safety review for each step:\n\n${describeSteps(result.outputs)}\n\nA step that does not update its branch stops the next one.${ctx.runUrl ? ` Run: ${ctx.runUrl}` : ''}`);
+  return {
+    outputs: { ...outputs, ...result.outputs, run: 'true', instructions: parsed.instructions, mentions },
+    summary: [...result.summary, `Requested by @${sender}.`]
+  };
+}
+
+const COMMANDS = { inspect: (ctx) => inspect(ctx), decide: (ctx) => decide(ctx), apply, plan: (ctx, api) => plan(ctx, api), suggest, command };
 
 function setOutputs(file, outputs) {
   const text = Object.entries(outputs).map(([key, value]) => {

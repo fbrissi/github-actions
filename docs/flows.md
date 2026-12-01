@@ -13,6 +13,7 @@ reference for every input, secret, and permission; this page is the map.
 - [Issue intake and resolve](#issue-intake-and-resolve)
 - [Dependency updates](#dependency-updates)
 - [Complement](#complement)
+- [Branch update](#branch-update)
 - [Social content](#social-content)
 - [Release](#release)
 - [State on GitHub](#state-on-github)
@@ -231,6 +232,32 @@ sequenceDiagram
 ```
 
 The push starts the pull request loop like any other push. Details: [Complement](../README.md#complement).
+
+## Branch update
+
+Branches are never updated on their own. When a pull request's checks fail and its base is behind `main` (a `release/`
+base) or its head behind its base, the suggestion asks a person to run `/branch-update`.
+
+```mermaid
+sequenceDiagram
+  participant Q as Quality workflow
+  participant Su as branch-update-suggest.yml
+  participant GH as Pull request
+  actor P as Person with write access
+  participant Co as branch-update-command.yml
+  participant BU as branch-update.yml
+  Q->>Su: workflow_run completed (failure, pull_request)
+  Su->>GH: Suggestion comment once per state, mentions the responsible people
+  P->>GH: /branch-update [instructions]
+  GH->>Co: issue_comment created
+  Co->>GH: Check permission, react eyes, reply with the steps
+  Co->>BU: Step 1: main into the release base (when behind)
+  BU->>BU: Inspect, AI safety review, apply without force
+  Co->>BU: Step 2: base into the head (only if step 1 updated or was not needed)
+  BU->>GH: Result comment; the push re-runs the checks
+```
+
+Details: [Suggestion and branch update command](../README.md#suggestion-and-branch-update-command).
 
 ## Social content
 

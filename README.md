@@ -25,6 +25,8 @@ delivery, issue, dependency, social content, and release flows is in [docs/flows
 | [`ai-complement.yml`](#complement) | Reusable workflow | Runs an AI agent on an issue or pull request when someone with write permission comments `/ai-complement <request>`: edits, commits pushed to the PR head branch, and validated stage dispatches. |
 | [`branch-sync.yml`](#branch-sync) | Reusable workflow | Fast-forwards a branch (`develop`) to another (`main`) on every push; opens one issue when it cannot. |
 | [`branch-update.yml`](#branch-update) | Reusable workflow | Run by hand: brings one branch (a release or a task branch) up to date with another (`main` by default) after an AI safety review; fast-forward or merge commit, never a force or a conflict resolution. |
+| [`branch-update-suggest.yml`](#suggestion-and-branch-update-command) | Reusable workflow | On a failed pull request run (`workflow_run`), comments once per state when the base is behind `main` or the head behind its base, mentioning the responsible people and how to run `/branch-update`. |
+| [`branch-update-command.yml`](#suggestion-and-branch-update-command) | Reusable workflow | `/branch-update` on a pull request by someone with write permission: Branch Update of the base from `main` (release bases), then of the head from the base; a step that does not update stops the next. |
 | [`release-note.yml`](#release-note) | Reusable workflow | Requires each pull request to add one changelog release. |
 | [`release.yml`](#release) | Reusable workflow | Tags and publishes the changelog release, then optionally deploys it. |
 | [`terraform-permissions.yml`](#terraform-permissions) | Reusable workflow | Fails before merge when the Cloudflare Terraform token lacks a permission. |
@@ -39,7 +41,7 @@ delivery, issue, dependency, social content, and release flows is in [docs/flows
 | [`qa-evidence`](actions/qa-evidence/README.md) | Composite action | Publishes the screenshots and recordings an AI QA run saved as a validated artifact of the run, and links it in a comment on the pull request and on the issues it closes. |
 | [`runtime-env`](actions/runtime-env/README.md) | Composite action | Exports a masked dotenv blob of development-only runtime variables (`RUNTIME_ENV`) to the setup command and the agent of a job. |
 | [`setup-gh`](actions/setup-gh/README.md) | Composite action | Makes `gh` available on any Linux runner: keeps the installed one, else installs a pinned, checksum-verified release without root. |
-| [`branch-update`](actions/branch-update/README.md) | Composite action | Deterministic steps of `branch-update.yml`: inspect the update with git, read the agent verdict, and apply it without force, for wrappers that load secrets at run time. |
+| [`branch-update`](actions/branch-update/README.md) | Composite action | Deterministic steps of the Branch Update workflows: inspect the update with git, read the agent verdict, apply it without force, plan a pull request's update, suggest it, and read `/branch-update`, for wrappers that load secrets at run time. |
 | [`pr-gate`](actions/pr-gate/README.md) | Composite action | Deterministic PR follow-up gates and markers of `pr-fix.yml` and `merge-decision.yml`, for wrappers that load secrets at run time. |
 | [`terraform-cloud-wait`](actions/terraform-cloud-wait/README.md) | Composite action | Waits for the HCP Terraform apply of a commit. |
 | [`terraform-permissions`](actions/terraform-permissions/README.md) | Composite action | Checks a Cloudflare permission manifest and the real token. |
@@ -57,6 +59,11 @@ flowchart LR
   C5["code-review.yml caller"] --> W6["code-review.yml"]
   C6["branch-sync.yml caller"] --> W7["branch-sync.yml"]
   C7["social content callers"] --> W8["social-content-*.yml"]
+  C9["branch-update-command.yml caller<br/>workflow_run and issue_comment"] --> W10["branch-update-suggest.yml<br/>branch-update-command.yml"]
+  W10 --> A7["branch-update action"]
+  W10 -- "one call per step" --> W11["branch-update.yml"]
+  W11 --> A7
+  W11 --> A4
   W8 --> A5["social-content action"]
   W8 --> A4
   W1 --> A1["ai-task action"]
@@ -89,6 +96,7 @@ reply with the reason. [docs/flows.md](docs/flows.md) shows where each command e
 | `/ai-resume` | An issue or pull request with an open handoff (`<!-- ai-resume ... state=open -->`) of the agent App or a `trusted-bots` bot; on a sub-issue, also its parent's open handoff that lists it. | Write, maintain, or admin; not a bot. | Resumes the stage of the newest open handoff (the stage the handoff names, with its milestone, issue, branch, or pull request), marks the handoff `state=resumed`, resets the milestone's dispatch counters, and replies with the run link. With no open handoff it dispatches nothing and replies asking for a stage. | [`ai-resume.yml`](#resume) (`ai-delivery` `resume`) |
 | `/ai-resume <stage> [<instructions>]`, more instructions on the next lines | Issue or pull request. Without a handoff of that stage the target is the item itself, so the stage needs what it runs on: `pr-fix`, `merge-decision`, `code-review`, and `qa` a pull request; `technical-refinement` and `readiness-review` an issue or a milestone; `business-refinement` and `orchestrate` a milestone; `issue-resolve` an issue; `implement` only from its handoff (it needs the issue and the branch); `issue-intake` and `dependency-update` anywhere. | Write, maintain, or admin; not a bot. | Runs that stage again (from its newest handoff here when there is one) with `<instructions>` appended to that run's prompt. `pr-fix` also removes `ai:needs-human`; `merge-decision` posts `<!-- merge-decision redecide -->`, so the current head is decided again. Stages: `business-refinement`, `technical-refinement`, `readiness-review`, `orchestrate`, `implement`, `pr-fix`, `merge-decision`, `issue-intake`, `issue-resolve`, `dependency-update`, `code-review`, `qa`. Agent and skill names are accepted as aliases (`business-analyst`, `tech-lead`, `readiness-reviewer`, `delivery-orchestration`, `delivery-orchestrator`, `dev`, `quality-cycle`, `task-implementer`, `issue-resolver`, `dependency-updater`, `dependency-updates`); an unknown hyphenated word gets a reply with the valid stages. | [`ai-resume.yml`](#resume) (`ai-delivery` `resume`) |
 | `/ai-complement <request>` (or `/ai-complemente`), more of the request on the next lines | Issue or pull request; not a pull request from a fork. Commits are pushed only to an open pull request's head branch that is not the default branch (and matches `branch-prefixes` when set), never to `.github/workflows/`. | Write, maintain, or admin; not a bot. | Runs an AI agent on the request in the item's context: comments, issue and pull request edits, and commits pushed fast-forward to the pull request head branch. It may dispatch up to three issue- or pull-request-scoped stages (`dispatch-stages`: `technical-refinement`, `readiness-review`, `issue-resolve`, `pr-fix`, `merge-decision`, `code-review`, `qa`), only for the issue it runs on, the issues its pull request closes, issues the agent created in that run (open, written by the same App after its reply, in the command's milestone), or that pull request; never `implement`, a milestone, or a repository-wide task. | [`ai-complement.yml`](#complement) (`ai-complement` action) |
+| `/branch-update`, optional instructions for the safety review on the next lines | Open pull request whose head is in the same repository and is not the default branch. Suggested by [`branch-update-suggest.yml`](#suggestion-and-branch-update-command) when a failed run finds the branches behind. | Write, maintain, or admin; not a bot. | Plans and runs up to two [Branch Update](#branch-update) steps, each with an AI safety review and never forced: step 1 brings `main` into the base when the base is a `release/` branch behind it (never the default branch); step 2 brings the base into the head when the head is behind or step 1 runs. A step that does not update its branch (conflict, unsafe, undecided, stale, blocked) stops the next. Replies with the steps and the run link, or with why nothing runs (no permission, nothing behind, closed or fork pull request). The first line must be exactly `/branch-update`. | [`branch-update-command.yml`](#suggestion-and-branch-update-command) (`branch-update` `command`) |
 | `/adjust <id>: <request>` (`command` input, default `/adjust`, equal to the profile's `review.commands.adjust`) | Open social content review issue (not a pull request) with the review `label` (default `marketing-content`), the batch header, and the manifest marker; refused once the batch is approved or an item is `scheduled`, `published`, or `unknown`. | Write, maintain, or admin; not a bot. | The platform agent regenerates only the items the `/adjust` comments since the last revision name, bumps the revision, uploads to Drive, and edits the issue. | [`social-content-adjust.yml`](#adjust) |
 | `/aprove` (`command` input, default `/aprove`, equal to the profile's `review.commands.approve`) | The same review issue, at the latest revision: the comment must be newer than the last revision comment. | Write, maintain, or admin; not a bot. | Approves the batch: Facebook and YouTube are scheduled natively at once; Instagram and LinkedIn are recorded as approved and published by the scheduled runs. | [`social-content-publish.yml`](#publish) |
 
@@ -109,6 +117,11 @@ and on the migration rollback
 
 ```text
 /ai-complement change the color of the Send button from gray to green
+```
+
+```text
+/branch-update
+keep the lock file of the release; say unsafe if a migration comes in
 ```
 
 ```text
@@ -1969,6 +1982,126 @@ for `claude`, `OPEN_AI_TOKEN` for `opencode`). Outputs: `status`, `decision`, an
 per target branch. Wrappers that load secrets at run time can use the [`branch-update`](actions/branch-update/README.md)
 action directly.
 
+### Suggestion and branch update command
+
+A task pull request (`feature/*` into `release/*`) can fail its checks only because its branches are behind: a hotfix
+merged into `main` never reached the release branch, or the release moved after the task branch was cut. Nothing
+updates branches on its own; two reusable workflows suggest the update and let a person run it:
+
+- **`branch-update-suggest.yml`** runs on `workflow_run` (`completed`) of the repository's quality workflow. When the
+  run concluded `failure` and was triggered by `pull_request`, it plans each pull request of the run and, when
+  something is behind, comments once per state (head, base, and source SHAs in the marker
+  `<!-- branch-update-suggest ... -->`). The comment mentions the responsible people (logins in `Requested by @login`
+  lines of the pull request body, its requested reviewers, and `mention`, never bots; else the author when a person),
+  says how many commits each branch is behind, that the failing checks may come from that, and that commenting
+  `/branch-update` runs the update.
+- **`branch-update-command.yml`** runs on `issue_comment` (`created`). The `command` job accepts only a pull request
+  comment whose first line is exactly `/branch-update`, by a person with `write`, `maintain`, or `admin`, reacts
+  `eyes`, plans again, and replies with the steps and the run link (or with why nothing runs). Then each planned step is
+  one call to [`branch-update.yml`](#branch-update), with the comment's next lines as its `instructions` and the
+  commenter plus the responsible people as `mention`:
+  1. **`base`**: `base-source` (`main`) into the pull request's base, only when the base matches `base-prefixes`
+     (`release/`) and lacks commits of the source. The default branch and `main` are never updated.
+  2. **`head`**: the base into the pull request's head, when the head lacks commits of the base or step 1 ran. It runs
+     only when step 1 was not needed or succeeded; a step 1 that ends `conflict`, `unsafe`, `undecided`, `stale`, or
+     `blocked` fails and stops it.
+
+Closed pull requests and pull requests from forks are never planned. Each Branch Update comments its result on the
+open pull requests whose head is its target (step 2 on the task pull request); the run summary has both.
+
+```mermaid
+flowchart TD
+  fail["Quality workflow fails<br/>on a pull request"] --> plan1{"Behind?<br/>base vs main, head vs base"}
+  plan1 -- "no, or closed or fork" --> quiet["No comment"]
+  plan1 -- "yes, new state" --> suggest["Suggestion comment<br/>mentions the responsible people"]
+  suggest --> cmd["Person comments /branch-update<br/>optional instructions"]
+  cmd --> perm{"write, maintain,<br/>or admin?"}
+  perm -- "no" --> deny["Reply: permission needed"]
+  perm -- "yes" --> plan2{"Plan again"}
+  plan2 -- "nothing behind" --> none["Reply: nothing to update"]
+  plan2 -- "base behind main" --> step1["Step 1: Branch Update<br/>main → release base<br/>AI safety review"]
+  plan2 -- "only head behind" --> step2["Step 2: Branch Update<br/>base → head<br/>AI safety review"]
+  step1 -- "updated or up to date" --> step2
+  step1 -- "conflict, unsafe, undecided,<br/>stale, or blocked" --> stop["Stop: step 2 skipped<br/>a person decides"]
+  step2 -- "updated" --> rerun["The push re-runs<br/>the pull request checks"]
+  step2 -- "not updated" --> stop2["Result comment<br/>mentions the people"]
+```
+
+One caller handles both events; its jobs are gated by `github.event_name`, and the workflow name in `workflow_run`
+must be the exact `name:` of the quality workflow:
+
+```yaml
+# .github/workflows/branch-update-command.yml
+name: Branch Update Command
+
+on:
+  workflow_run:
+    workflows: [Quality Checks]
+    types: [completed]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  suggest:
+    if: ${{ github.event_name == 'workflow_run' }}
+    uses: fbrissi/github-actions/.github/workflows/branch-update-suggest.yml@v1
+    permissions:
+      contents: read
+      pull-requests: write
+    secrets:
+      AGENT_APP_PRIVATE_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+
+  command:
+    if: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/branch-update') }}
+    uses: fbrissi/github-actions/.github/workflows/branch-update-command.yml@v1
+    permissions:
+      contents: write
+      pull-requests: write
+    secrets:
+      AGENT_APP_PRIVATE_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+      OPEN_AI_TOKEN: ${{ secrets.OPEN_AI_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+```
+
+`workflow_run` and `issue_comment` always run the caller from the default branch, so a pull request cannot change it.
+With a GitHub App (`AGENT_APP_CLIENT_ID` and `AGENT_APP_PRIVATE_KEY`), the comments come from the App and the updates
+trigger the updated branches' workflows; without one, `GITHUB_TOKEN` comments and updates, and its pushes trigger no
+workflows.
+
+Inputs of `branch-update-suggest.yml`:
+
+| Input | Default | Description |
+|---|---|---|
+| `base-source` | `main` | Branch brought into the pull request's base in step 1. |
+| `base-prefixes` | `release/` | Whitespace-separated prefixes of the bases step 1 may update; the default branch never is. |
+| `mention` | `""` | Logins always mentioned besides the responsible people (bots are never mentioned). |
+| `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the App that comments; `GITHUB_TOKEN` without the App key. |
+| `environment` | `""` | GitHub environment of the job, when the App key lives in one. |
+| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
+
+Secrets: `AGENT_APP_PRIVATE_KEY` (optional). Output: `suggested`, the numbers of the pull requests commented.
+
+Inputs of `branch-update-command.yml`:
+
+| Input | Default | Description |
+|---|---|---|
+| `base-source`, `base-prefixes` | `main`, `release/` | As in `branch-update-suggest.yml`. |
+| `mention` | `""` | Logins also mentioned when a step does not update its branch, besides the commenter and the responsible people. |
+| `harness`, `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort` | the `AI_HARNESS`, `OPENCODE_*`, and `CLAUDE_*` variables | Agent settings of each safety review, passed to `branch-update.yml`. |
+| `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the App that replies and updates the branches. |
+| `app-token-permission-workflows` | `""` | `write` when the App has `Workflows: Read and write`, so updates that bring in `.github/workflows/**` changes are accepted. |
+| `environment` | `""` | GitHub environment of every job, when the harness or App keys live in one. |
+| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
+| `timeout-minutes`, `job-timeout-minutes` | `15`, `25` | Agent run time and inspect job timeout of each step. |
+
+Secrets: `AGENT_APP_PRIVATE_KEY` (optional) and the harness keys (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`
+for `claude`, `OPEN_AI_TOKEN` for `opencode`). Outputs: `run` (`true` when the command was accepted and something was
+behind), `base-result`, and `head-result` (the Branch Update `result` of each step, empty when it did not run). The
+caller job needs `contents: write` and `pull-requests: write`, because the nested Branch Update jobs need them.
+
 ## Release Note
 
 `.github/workflows/release-note.yml` runs on `pull_request` and fails unless the pull request adds exactly one
@@ -2445,6 +2578,8 @@ and grant per job:
 | `ai-complement.yml` | none (`{}`); it acts through the App token |
 | `branch-sync.yml` | `contents: write`, `issues: write` |
 | `branch-update.yml` | `contents: write`, `pull-requests: write` |
+| `branch-update-suggest.yml` | `contents: read`, `pull-requests: write` |
+| `branch-update-command.yml` | `contents: write`, `pull-requests: write` |
 | `release-note.yml` | `contents: read` |
 | `release.yml` | `actions: write`, `contents: write` |
 | `terraform-permissions.yml` | `contents: read` |
