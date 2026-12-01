@@ -3,8 +3,10 @@
 // fast-forward, merge, or conflict) and builds the agent prompt; `decide` reads the agent's safe/unsafe verdict; and
 // `apply` fast-forwards or merges through the GitHub API, never forcing a ref. `plan` measures, for a pull request,
 // whether its base is behind the source and its head behind its base; `suggest` comments that plan on the pull requests
-// of a failed run; and `command` reads a `/branch-update` comment and outputs the steps to run. Git and GitHub calls are
-// injected so the commands are testable.
+// of a failed run; `command` reads a `/branch-update` comment and outputs the steps to run; and `handoff` decides, after
+// step 1 of a command, whether step 2 runs. A target in `protected-targets` or the default branch is always refused, and
+// an update refused by a repository rule becomes a pull request. Git and GitHub calls are injected so the commands are
+// testable.
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -15,7 +17,8 @@ import { createClient } from '../ai-delivery/github.mjs';
 
 const NAMES = [
   'command', 'source', 'target', 'status', 'decision', 'source-sha', 'target-sha', 'merge-base', 'conflicts',
-  'dry-run', 'output-file', 'reason', 'mention', 'pull-request', 'base-source', 'base-prefixes'
+  'dry-run', 'output-file', 'reason', 'mention', 'pull-request', 'base-source', 'base-prefixes', 'protected-targets',
+  'base-target', 'base-job', 'base-result', 'base-pull-request-url'
 ];
 const BRANCH = /^(?!\/)(?!.*\/\/)(?!.*\.\.)(?!.*\/$)[A-Za-z0-9._/-]+$/;
 const SHA = /^[0-9a-f]{40}$/;
@@ -25,12 +28,16 @@ const INSTRUCTIONS_LIMIT = 2000;
 export const COMMAND = '/branch-update';
 export const SUGGEST_MARKER = 'branch-update-suggest';
 export const COMMAND_MARKER = '<!-- branch-update-command -->';
+export const PULL_REQUEST_MARKER = 'branch-update-pull-request';
+export const DEFAULT_PROTECTED_TARGETS = 'main develop';
 export const RESULT_LINE = /^\s*branch-update-result:\s*(safe|unsafe)\s*$/gim;
 
 export const envName = (name) => `BRANCH_UPDATE_${name.toUpperCase().replaceAll('-', '_')}`;
 
 export function readContext(env = process.env) {
   const ctx = Object.fromEntries(NAMES.map((name) => [name, (env[envName(name)] ?? '').trim()]));
+  // An absent `protected-targets` keeps the default list; an empty one protects only the default branch.
+  if (env[envName('protected-targets')] === undefined) delete ctx['protected-targets'];
   ctx.repo = env.GITHUB_REPOSITORY ?? '';
   ctx.actor = env.GITHUB_ACTOR ?? '';
   ctx.temp = env.RUNNER_TEMP || '/tmp';
@@ -48,6 +55,25 @@ export function branches(ctx) {
   }
   if (source === target) throw new Error(`The source and target are the same branch '${source}'.`);
   return { source, target };
+}
+
+const words = (text) => (text ?? '').split(/\s+/).filter(Boolean);
+
+// Branches Branch Update never updates: the `protected-targets` list (`main develop` when the input is absent; an empty
+// input protects only the default branch) and the repository's default branch.
+export function protectedTargets(ctx, defaultBranch) {
+  return new Set([...words(ctx['protected-targets'] ?? DEFAULT_PROTECTED_TARGETS), defaultBranch].filter(Boolean));
+}
+
+export function protectedReason(ctx, branch, defaultBranch) {
+  if (defaultBranch && branch === defaultBranch) return `\`${branch}\` is the repository's default branch`;
+  if (protectedTargets(ctx, '').has(branch)) return `\`${branch}\` is in protected-targets (${[...protectedTargets(ctx, '')].join(' ')})`;
+  return '';
+}
+
+function refuseProtected(ctx, target, defaultBranch) {
+  const reason = protectedReason(ctx, target, defaultBranch);
+  if (reason) throw new Error(`Branch Update never updates a protected target: ${reason}. Nothing was inspected or changed.`);
 }
 
 export function runGit(args) {
@@ -92,8 +118,17 @@ export function buildPrompt({ repo, source, target, status, factsFile }) {
   ].join('\n\n');
 }
 
+// The default branch of `origin`, from its HEAD symref.
+function defaultBranchOf(git) {
+  const head = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(must(git, ['ls-remote', '--symref', 'origin', 'HEAD']));
+  if (!head) throw new Error('Could not read the default branch of origin, so the target cannot be checked.');
+  return head[1];
+}
+
 export function inspect(ctx, git = runGit) {
   const { source, target } = branches(ctx);
+  refuseProtected(ctx, target, '');
+  refuseProtected(ctx, target, defaultBranchOf(git));
   must(git, ['fetch', '--no-tags', '--quiet', 'origin', `+refs/heads/${source}:refs/remotes/origin/${source}`, `+refs/heads/${target}:refs/remotes/origin/${target}`]);
   const sourceSha = must(git, ['rev-parse', '--verify', `refs/remotes/origin/${source}^{commit}`]).trim();
   const targetSha = must(git, ['rev-parse', '--verify', `refs/remotes/origin/${target}^{commit}`]).trim();
@@ -176,8 +211,40 @@ const OUTCOMES = {
   unsafe: { failed: true, text: 'not updated: the agent judged the update unsafe' },
   undecided: { failed: true, text: 'not updated: the agent gave no verdict' },
   stale: { failed: true, text: 'not updated: a branch moved after the inspection; run it again' },
-  blocked: { failed: true, text: 'not updated: GitHub refused the update' }
+  blocked: { failed: true, text: 'not updated: GitHub refused the update' },
+  'pull-request': { failed: false, notify: true, text: 'not updated directly: a repository rule requires a pull request, so the update waits in one for review' }
 };
+
+// A 403 or 422 that names a repository rule, a protected branch, or a pull request: the update must go through review.
+export const isRuleRefusal = (refusal) => [403, 422].includes(refusal?.status) && /rule|protected|pull request/i.test(refusal?.message ?? '');
+
+const mentionsOf = (ctx) => [...new Set([ctx.actor, ...words(ctx.mention)].filter(human))].map((login) => `@${login}`).join(' ');
+
+export function pullRequestBody(ctx, { source, target, sourceSha, targetSha, refusal }) {
+  const mention = mentionsOf(ctx);
+  return [
+    `<!-- ${PULL_REQUEST_MARKER} source=${source} target=${target} -->`,
+    `${mention ? `${mention} ` : ''}Branch Update could not update \`${target}\` directly: GitHub answered ${refusal.status}: ${refusal.message}`,
+    `This pull request brings \`${source}\` into \`${target}\` for review instead. The AI safety review judged the update safe. Merge it with a merge commit (not squash or rebase), so \`${target}\` keeps the commits of \`${source}\` and is not reported behind again.`,
+    `Inspected: \`${source}\` at ${sourceSha}, \`${target}\` at ${targetSha}.`,
+    ctx.reason ? `<details><summary>Agent report</summary>\n\n${ctx.reason}\n\n</details>` : '',
+    ctx.runUrl ? `Run: ${ctx.runUrl}` : ''
+  ].filter(Boolean).join('\n\n');
+}
+
+// Opens a pull request `source` → `target` (the source branch itself is the head: no new branch, nothing forced), or
+// reuses the open one with that head and base.
+async function openPullRequest(ctx, api, update) {
+  const { source, target } = update;
+  const [owner] = ctx.repo.split('/');
+  const found = await write(api, () => api.request('GET', `/repos/${ctx.repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${source}`)}&base=${encodeURIComponent(target)}&per_page=1`));
+  const existing = found.ok ? (found.value.data ?? [])[0] : null;
+  if (existing) return { ok: true, reused: true, pull: existing };
+  const created = await write(api, () => api.request('POST', `/repos/${ctx.repo}/pulls`, {
+    title: `chore: merge ${source} into ${target}`, head: source, base: target, body: pullRequestBody(ctx, update)
+  }));
+  return created.ok ? { ok: true, reused: false, pull: created.value.data } : created;
+}
 
 export async function apply(ctx, api) {
   const { source, target } = branches(ctx);
@@ -186,9 +253,14 @@ export async function apply(ctx, api) {
   const status = ctx.status;
   if (!['up-to-date', 'fast-forward', 'merge', 'conflict'].includes(status)) throw new Error(`Unknown inspection status '${status}'.`);
   if (!SHA.test(sourceSha) || !SHA.test(targetSha)) throw new Error('The inspected source and target SHAs are required.');
+  refuseProtected(ctx, target, '');
+  const { data: repository } = await api.request('GET', `/repos/${ctx.repo}`);
+  refuseProtected(ctx, target, repository?.default_branch || 'main');
   const dryRun = ctx['dry-run'] === 'true';
   let result;
   let detail = '';
+  let pullRequestUrl = '';
+  let refusal = null;
 
   if (status === 'up-to-date') {
     result = 'up-to-date';
@@ -205,6 +277,7 @@ export async function apply(ctx, api) {
     const done = await write(api, () => api.request('PATCH', `/repos/${ctx.repo}/git/refs/heads/${target}`, { sha: sourceSha, force: false }));
     result = done.ok ? 'fast-forwarded' : 'blocked';
     detail = done.ok ? '' : `GitHub answered ${done.status}: ${done.message}`;
+    if (!done.ok) refusal = done;
   } else {
     const message = `chore: merge ${source} into ${target}`;
     const done = await write(api, () => api.request('POST', `/repos/${ctx.repo}/merges`, { base: target, head: sourceSha, commit_message: message }));
@@ -214,16 +287,29 @@ export async function apply(ctx, api) {
     } else {
       result = done.status === 409 ? 'conflict' : 'blocked';
       detail = `GitHub answered ${done.status}: ${done.message}`;
+      if (done.status !== 409) refusal = done;
+    }
+  }
+
+  // A repository rule or branch protection that requires a pull request: hand the update to review instead of failing.
+  if (result === 'blocked' && isRuleRefusal(refusal)) {
+    const opened = await openPullRequest(ctx, api, { source, target, sourceSha, targetSha, refusal });
+    if (opened.ok) {
+      result = 'pull-request';
+      pullRequestUrl = opened.pull?.html_url ?? '';
+      detail = `GitHub answered ${refusal.status}: ${refusal.message}. ${opened.reused ? 'Reused the open pull request' : 'Opened pull request'} #${opened.pull?.number}${pullRequestUrl ? ` (${pullRequestUrl})` : ''}.`;
+    } else {
+      detail = `${detail}; GitHub also refused to open a pull request (${opened.status}: ${opened.message}).`;
     }
   }
 
   const outcome = OUTCOMES[result];
-  const mention = [...new Set([ctx.actor, ...ctx.mention.split(/\s+/)].filter(human))].map((login) => `@${login}`).join(' ');
+  const mention = mentionsOf(ctx);
   const reason = ctx.reason;
   const header = `\`${source}\` (${sourceSha.slice(0, 7)}) → \`${target}\` (${targetSha.slice(0, 7)}): ${outcome.text}.`;
   const body = [
     `<!-- branch-update source=${source} target=${target} -->`,
-    `${outcome.failed && mention ? `${mention} ` : ''}${header}${detail ? ` ${detail}` : ''}`,
+    `${(outcome.failed || outcome.notify) && mention ? `${mention} ` : ''}${header}${detail ? ` ${detail}` : ''}`,
     reason ? `<details><summary>Agent report</summary>\n\n${reason}\n\n</details>` : '',
     ctx.runUrl ? `Run: ${ctx.runUrl}` : ''
   ].filter(Boolean).join('\n\n');
@@ -244,14 +330,13 @@ export async function apply(ctx, api) {
   }
 
   return {
-    outputs: { result },
+    outputs: { result, 'pull-request-url': pullRequestUrl },
     warnings,
     summary: [header, detail, reason ? `### Agent report\n\n${reason}` : ''].filter(Boolean),
     failed: outcome.failed ? `${target}: ${outcome.text}.${detail ? ` ${detail}` : ''}` : ''
   };
 }
 
-const words = (text) => (text ?? '').split(/\s+/).filter(Boolean);
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
 function readEvent(ctx) {
@@ -279,12 +364,14 @@ export function responsible(pr, extra = '') {
 
 const PLAN_OUTPUTS = {
   planned: 'false', reason: '', 'pull-request': '', 'base-update': 'false', 'base-source': '', 'base-target': '', 'base-behind': '0',
-  'head-update': 'false', 'head-source': '', 'head-target': '', 'head-behind': '0', 'source-sha': '', 'base-sha': '', 'head-sha': '', mentions: ''
+  'head-update': 'false', 'head-source': '', 'head-target': '', 'head-behind': '0', 'source-sha': '', 'base-sha': '', 'head-sha': '', mentions: '',
+  'base-skipped': ''
 };
 
 // Step 1 (`base`) brings the source (`main`) into the pull request's base when the base matches `base-prefixes` and
 // lacks commits of the source; step 2 (`head`) brings the base into the head when the head lacks commits of the base or
-// step 1 runs. The default branch is never a target, and closed or fork pull requests get no plan.
+// step 1 runs. A protected target (`protected-targets` or the default branch) is never planned: a protected base skips
+// step 1 with the reason in `base-skipped`, and a protected head gets no plan. Closed or fork pull requests get no plan.
 export async function plan(ctx, api, number = ctx['pull-request']) {
   if (!/^[1-9][0-9]*$/.test(String(number ?? ''))) throw new Error(`Invalid pull request number '${number}'.`);
   const outputs = { ...PLAN_OUTPUTS, 'pull-request': String(number) };
@@ -298,15 +385,18 @@ export async function plan(ctx, api, number = ctx['pull-request']) {
   const head = pr.head.ref;
   const source = ctx['base-source'] || 'main';
   const defaultBranch = pr.base.repo?.default_branch || 'main';
-  const never = new Set([defaultBranch, 'main']);
   const invalid = [source, base, head].find((branch) => !BRANCH.test(branch));
   if (invalid) return skip(`the branch name '${invalid}' is not supported`);
-  if (never.has(head)) return skip(`its head branch \`${head}\` is the default branch`);
+  const headProtected = protectedReason(ctx, head, defaultBranch);
+  if (headProtected) return skip(`its head branch is protected: ${headProtected}`);
 
   const headSha = pr.head.sha;
   const baseSha = await currentSha(api, ctx.repo, base);
   const prefixes = words(ctx['base-prefixes'] || 'release/');
-  const checksBase = !never.has(base) && base !== source && prefixes.some((prefix) => base.startsWith(prefix));
+  const baseMatches = base !== source && prefixes.some((prefix) => base.startsWith(prefix));
+  const baseProtected = protectedReason(ctx, base, defaultBranch);
+  const checksBase = baseMatches && !baseProtected;
+  const baseSkipped = baseMatches && baseProtected ? `step 1 (\`${source}\` → \`${base}\`) is skipped because the base is protected: ${baseProtected}` : '';
   let sourceSha = '';
   let baseBehind = 0;
   if (checksBase) {
@@ -329,14 +419,18 @@ export async function plan(ctx, api, number = ctx['pull-request']) {
     'source-sha': sourceSha,
     'base-sha': baseSha,
     'head-sha': headSha,
-    mentions: responsible(pr, ctx.mention).join(' ')
+    mentions: responsible(pr, ctx.mention).join(' '),
+    'base-skipped': baseSkipped
   });
   const branches = { source, base, head, checksBase };
+  const note = baseSkipped ? [`Note: ${baseSkipped}.`] : [];
   if (!headUpdate) {
-    return { outputs, branches, summary: [`Pull request #${number}: nothing planned, \`${head}\` contains \`${base}\`${checksBase ? ` and \`${base}\` contains \`${source}\`` : ''}.`] };
+    return { outputs, branches, summary: [`Pull request #${number}: nothing planned, \`${head}\` contains \`${base}\`${checksBase ? ` and \`${base}\` contains \`${source}\`` : ''}.`, ...note] };
   }
-  return { outputs, branches, summary: [`Pull request #${number}: ${describePlan(outputs).join(' ')}`] };
+  return { outputs, branches, summary: [`Pull request #${number}: ${describePlan(outputs).join(' ')}`, ...note] };
 }
+
+const baseNote = (outputs) => (outputs['base-skipped'] ? `\n\nNote: ${outputs['base-skipped']}.` : '');
 
 function describePlan(outputs) {
   const lines = [];
@@ -371,8 +465,9 @@ export function suggestionBody(outputs, run = {}) {
     'The failing checks may come from that, for example a fix merged into the source that never reached this branch.',
     `To update, someone with write permission comments \`${COMMAND}\` (optionally with instructions for the safety review on the next lines). The steps run in order, and a step that does not update its branch stops the next one:`,
     describeSteps(outputs),
-    'Each step is a Branch Update: an AI safety review first, then a fast-forward or a merge commit, never forced. Conflicts are left for a person.'
-  ].join('\n\n');
+    'Each step is a Branch Update: an AI safety review first, then a fast-forward or a merge commit, never forced. Conflicts are left for a person. When a repository rule requires a pull request for a branch, the step opens one instead and the next step waits: comment `/branch-update` again after that pull request is merged.',
+    outputs['base-skipped'] ? `Note: ${outputs['base-skipped']}.` : ''
+  ].filter(Boolean).join('\n\n');
 }
 
 // On a failed `pull_request` run (a `workflow_run` event), comments the update plan on each of its pull requests that
@@ -452,19 +547,48 @@ export async function command(ctx, api) {
   }
   if (result.outputs.planned !== 'true') {
     const { source, base, head, checksBase } = result.branches;
-    await reply(`nothing to update: \`${head}\` already contains \`${base}\`${checksBase ? `, and \`${base}\` already contains \`${source}\`` : ''}.`);
+    await reply(`nothing to update: \`${head}\` already contains \`${base}\`${checksBase ? `, and \`${base}\` already contains \`${source}\`` : ''}.${baseNote(result.outputs)}`);
     return { outputs: { ...outputs, ...result.outputs }, summary: result.summary };
   }
 
   const mentions = [...new Set([sender, ...words(result.outputs.mentions)])].join(' ');
-  await reply(`running Branch Update with an AI safety review for each step:\n\n${describeSteps(result.outputs)}\n\nA step that does not update its branch stops the next one.${ctx.runUrl ? ` Run: ${ctx.runUrl}` : ''}`);
+  await reply(`running Branch Update with an AI safety review for each step:\n\n${describeSteps(result.outputs)}\n\nA step that does not update its branch stops the next one; a step that opens a pull request because a repository rule requires one also stops it.${ctx.runUrl ? ` Run: ${ctx.runUrl}` : ''}${baseNote(result.outputs)}`);
   return {
     outputs: { ...outputs, ...result.outputs, run: 'true', instructions: parsed.instructions, mentions },
     summary: [...result.summary, `Requested by @${sender}.`]
   };
 }
 
-const COMMANDS = { inspect: (ctx) => inspect(ctx), decide: (ctx) => decide(ctx), apply, plan: (ctx, api) => plan(ctx, api), suggest, command };
+// After step 1 of a `/branch-update` command: step 2 runs only when step 1 succeeded or was skipped and did not hand
+// its update to a pull request. When it did, the command's pull request is told which pull request to merge first.
+export async function handoff(ctx, api) {
+  const number = ctx['pull-request'];
+  if (!/^[1-9][0-9]*$/.test(number)) throw new Error(`Invalid pull request number '${number}'.`);
+  const job = ctx['base-job'];
+  const result = ctx['base-result'];
+  if (result !== 'pull-request') {
+    const runHead = ['success', 'skipped'].includes(job);
+    return { outputs: { 'run-head': String(runHead) }, summary: [runHead ? 'Step 2 runs.' : `Step 2 does not run: step 1 ended ${result || job || 'without a result'}.`] };
+  }
+  const url = ctx['base-pull-request-url'];
+  const opened = /\/pull\/(\d+)$/.exec(url)?.[1];
+  const link = opened ? `#${opened}` : (url || 'a pull request');
+  const mention = [...new Set(words(ctx.mention).map((login) => login.replace(/^@/, '')).filter(human))].map((login) => `@${login}`).join(' ');
+  const body = [
+    COMMAND_MARKER,
+    `${mention ? `${mention} ` : ''}step 1 (\`${ctx['base-source']}\` → \`${ctx['base-target']}\`) did not update \`${ctx['base-target']}\` directly: a repository rule requires a pull request, so it opened ${link}. Step 2 (into this branch) did not run.`,
+    `After ${link} is merged, comment \`${COMMAND}\` again to bring \`${ctx['base-target']}\` into this branch.${ctx.runUrl ? ` Run: ${ctx.runUrl}` : ''}`
+  ].join('\n');
+  const warnings = [];
+  try {
+    await api.request('POST', `/repos/${ctx.repo}/issues/${number}/comments`, { body: `${body}\n` });
+  } catch (error) {
+    warnings.push(`Could not comment the handoff on pull request #${number}: ${error.message}`);
+  }
+  return { outputs: { 'run-head': 'false' }, warnings, summary: [`Step 2 does not run: step 1 opened ${link}.`] };
+}
+
+const COMMANDS = { inspect: (ctx) => inspect(ctx), decide: (ctx) => decide(ctx), apply, plan: (ctx, api) => plan(ctx, api), suggest, command, handoff };
 
 function setOutputs(file, outputs) {
   const text = Object.entries(outputs).map(([key, value]) => {
