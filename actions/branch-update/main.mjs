@@ -215,8 +215,9 @@ const OUTCOMES = {
   'pull-request': { failed: false, notify: true, text: 'not updated directly: a repository rule requires a pull request, so the update waits in one for review' }
 };
 
-// A 403 or 422 that names a repository rule, a protected branch, or a pull request: the update must go through review.
-export const isRuleRefusal = (refusal) => [403, 422].includes(refusal?.status) && /rule|protected|pull request/i.test(refusal?.message ?? '');
+// A 403, 409, or 422 that names a repository rule, a protected branch, or a pull request: the update must go through
+// review. The merges API answers 409 for both a merge conflict and "Repository rule violations found".
+export const isRuleRefusal = (refusal) => [403, 409, 422].includes(refusal?.status) && /rule|protected|pull request/i.test(refusal?.message ?? '');
 
 const mentionsOf = (ctx) => [...new Set([ctx.actor, ...words(ctx.mention)].filter(human))].map((login) => `@${login}`).join(' ');
 
@@ -285,9 +286,10 @@ export async function apply(ctx, api) {
       result = 'merged';
       detail = done.value.data?.sha ? `Merge commit ${done.value.data.sha.slice(0, 7)}.` : '';
     } else {
-      result = done.status === 409 ? 'conflict' : 'blocked';
+      const ruleRefusal = isRuleRefusal(done);
+      result = done.status === 409 && !ruleRefusal ? 'conflict' : 'blocked';
       detail = `GitHub answered ${done.status}: ${done.message}`;
-      if (done.status !== 409) refusal = done;
+      if (result === 'blocked') refusal = done;
     }
   }
 

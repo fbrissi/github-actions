@@ -286,8 +286,19 @@ describe('apply', () => {
         assert.ok(!api.calls.some((call) => call.path.startsWith('/repos/o/r/pulls?') && call.path.includes('base=')));
         assert.ok(!writes(api).some((call) => call.path === '/repos/o/r/pulls'));
       }
-      assert.equal(isRuleRefusal({ status: 409, message: 'Repository rule violations found' }), false);
+      assert.equal(isRuleRefusal({ status: 409, message: 'Merge conflict' }), false);
+      assert.equal(isRuleRefusal({ status: 409, message: 'Repository rule violations found' }), true);
       assert.equal(isRuleRefusal({ status: 422, message: 'Changes must be made through a pull request.' }), true);
+    });
+
+    it('opens a pull request when the merges API answers 409 for a repository rule, and keeps a real 409 a conflict', async () => {
+      const ruled = fakeApi({ heads, pulls: targetPulls, fail: { 'POST /repos/o/r/merges': [409, 'Repository rule violations found\n\nChanges must be made through a pull request.\n\n'] } });
+      const result = await apply(ctx({ status: 'merge' }), ruled);
+      assert.equal(result.outputs.result, 'pull-request');
+      assert.equal(result.failed, '');
+      assert.ok(writes(ruled).some((call) => call.path === '/repos/o/r/pulls'));
+      const conflict = await apply(ctx({ status: 'merge' }), fakeApi({ heads, fail: { 'POST /repos/o/r/merges': [409, 'Merge conflict'] } }));
+      assert.equal(conflict.outputs.result, 'conflict');
     });
   });
 
