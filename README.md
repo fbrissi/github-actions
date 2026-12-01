@@ -344,6 +344,12 @@ one timeout. With `separate`:
    without a `qa-result:` last line is `neutral`: QA comments on the pull request, and nothing moves until QA is rerun.
    Pull requests whose head matches `skip-head-prefixes` (for example `release/`, whose task pull requests had their
    own QA) get a passing check without a run.
+   The prompt enforces a runtime evidence gate: a change that can alter runtime behavior is approved only when the
+   scenarios covering it ran (or, without `setup-command`, its focused tests ran and passed). When the environment
+   blocks them (the stack is not reachable, no browser can be driven, a service or the test toolchain is missing), QA
+   reports a `high` environment finding and answers `changes-required`, never an approval on static checks. Only
+   documentation, agent guidance or CI workflow changes and pull requests that only bring already QA'd commits (a
+   Branch Update pull request with the `<!-- branch-update-pull-request` marker) pass on targeted static checks.
 3. The pr-gate [`quality-join`](actions/pr-gate/README.md) command joins them. It runs after each of the two checks
    completes (the QA workflow's `join-qa` job, and a job of the code review caller after `code-review.yml`) and on every
    review ([`quality-join.yml`](#review-and-qa-in-separate-jobs)). It decides only once the `Code Review` and `AI QA`
