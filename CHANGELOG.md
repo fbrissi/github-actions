@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.37.0
+
+- **branch-update:** new optional input `apply-client-id` (default: the `APPLY_APP_CLIENT_ID` variable) and secret
+  `APPLY_APP_PRIVATE_KEY` on `branch-update.yml` and `branch-update-command.yml`. When both are set, only the `apply`
+  job uses this dedicated GitHub App instead of the agent App, so a repository can make it the sole bypass actor of its
+  `release/*` rulesets and safe updates fast-forward or merge directly instead of opening a pull request, while the
+  Apps of the other agents stay blocked by the rules. The `/branch-update` replies keep using the agent App. Setting
+  only one of the two fails `apply`; with neither, nothing changes. Without the bypass the pull request fallback still
+  applies.
+
 ## v1.36.2
 
 - **branch-update:** when the target needs a merge commit and a repository rule requires a pull request, the GitHub
