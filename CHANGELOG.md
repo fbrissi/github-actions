@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.36.2
+
+- **branch-update:** when the target needs a merge commit and a repository rule requires a pull request, the GitHub
+  merges API answers `409 Repository rule violations found`, the same status it uses for a merge conflict, so `apply`
+  reported `conflict` and opened no pull request (seen bringing `main` into a ruleset-protected `release/*` branch).
+  A 409 whose message names a rule, a protected branch, or a pull request now takes the pull request fallback like a
+  403 or 422 does; a real merge conflict stays `conflict`.
+
 ## v1.36.1
 
 - **branch-update:** `actions/branch-update/action.yml` declared the `reason` output twice (the `decide` report and
