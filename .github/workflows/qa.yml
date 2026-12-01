@@ -183,6 +183,9 @@ on:
       CLAUDE_CODE_OAUTH_TOKEN:
         description: Claude Code OAuth token for the `claude` harness, used when `ANTHROPIC_API_KEY` is empty.
         required: false
+      RUNTIME_ENV:
+        description: Optional dotenv blob (`NAME=value` lines) of development-only runtime variables, for example a provider sandbox credential, exported with masked values to the `setup-command` and the QA agent (not `install-command`). Pass it only from development and task-QA callers, never from mass or automated test pipelines. Reserved runner and harness names (`GITHUB_*`, `RUNNER_*`, `ACTIONS_*`, `PATH`, `HOME`, the AI credentials, and so on) are rejected.
+        required: false
     outputs:
       result:
         description: "`approved`, `changes-required`, or `none` when QA gave no verdict."
@@ -387,6 +390,11 @@ jobs:
 
       - name: Setup GitHub CLI
         uses: fbrissi/github-actions/actions/setup-gh@v1
+
+      - name: Load runtime environment
+        uses: fbrissi/github-actions/actions/runtime-env@v1
+        with:
+          env: ${{ secrets.RUNTIME_ENV }}
 
       - name: Set up test environment
         if: ${{ inputs.setup-command != '' }}

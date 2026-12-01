@@ -36,6 +36,7 @@ delivery, issue, dependency, social content, and release flows is in [docs/flows
 | [`ai-complement`](actions/ai-complement/README.md) | Composite action | Deterministic `/ai-complement` steps: command and permission check, agent prompt, dispatch validation, and the reply. |
 | [`social-content`](actions/social-content/README.md) | Composite action | Deterministic social content steps: comment gate, prompt, review issue fallback, publisher runs, state, and reports. |
 | [`qa-evidence`](actions/qa-evidence/README.md) | Composite action | Publishes the screenshots and recordings an AI QA run saved as a validated artifact of the run, and links it in a comment on the pull request and on the issues it closes. |
+| [`runtime-env`](actions/runtime-env/README.md) | Composite action | Exports a masked dotenv blob of development-only runtime variables (`RUNTIME_ENV`) to the setup command and the agent of a job. |
 | [`setup-gh`](actions/setup-gh/README.md) | Composite action | Makes `gh` available on any Linux runner: keeps the installed one, else installs a pinned, checksum-verified release without root. |
 | [`pr-gate`](actions/pr-gate/README.md) | Composite action | Deterministic PR follow-up gates and markers of `pr-fix.yml` and `merge-decision.yml`, for wrappers that load secrets at run time. |
 | [`terraform-cloud-wait`](actions/terraform-cloud-wait/README.md) | Composite action | Waits for the HCP Terraform apply of a commit. |
@@ -417,7 +418,8 @@ it); `skip-head-prefixes` (`""`); `skills` (`qa-e2e bdd-scenarios`) and `ai-skil
 `ignore-authors`, `review-check-name` (`Code Review`), `qa-workflow` (`qa.yml`, the caller's file name), and
 `review-workflow` (`code-review.yml`); `prompt` (it must keep the `qa-result:` last line) and `instructions`;
 `environment`, `timeout-minutes` (`40`), and `job-timeout-minutes` (`55`); and `harness`, the model inputs,
-`agent-client-id`, `runs-on`, and the dependency inputs as in [Code Review](#inputs). The agent App needs `Contents`
+`agent-client-id`, `runs-on`, and the dependency inputs as in [Code Review](#inputs). Secrets are those of
+[Code Review](#secrets) plus the optional [`RUNTIME_ENV`](#runtime-environment). The agent App needs `Contents`
 and `Checks: Read`, and `Issues` and `Pull requests: Read and write`: the agent gets a read-only token, and the write
 token that links its evidence is created in a separate job on a fresh runner that runs no repository code. Output: `result` (`approved`, `changes-required`, `skipped`, or `none`).
 **QA evidence.** The QA agent saves the screenshots and recordings an issue, its acceptance criteria, or the pull
@@ -590,8 +592,8 @@ The fixer GitHub App needs `Contents: Read and write`, `Pull requests: Read and 
 `harness`, `opencode-plugins` (default `""`), `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort`,
 `runs-on`, `timeout-minutes` (`25`), `job-timeout-minutes` (`30`), `node-version`, `node-cache`, `install-command`,
 `dependency-cache-path`, `dependency-cache-prefix` (`pr-fix-deps-v1`), `dependency-cache-files`, and
-`save-dependency-cache` work as in [Code Review](#inputs). Secrets are the same as [Code Review](#secrets). Output:
-`result` (`fix`, `escalate`, or `skip`).
+`save-dependency-cache` work as in [Code Review](#inputs). Secrets are the same as [Code Review](#secrets), plus the
+optional [`RUNTIME_ENV`](#runtime-environment). Output: `result` (`fix`, `escalate`, or `skip`).
 
 ### Merge Decision
 
@@ -772,7 +774,8 @@ Do these once per repository, in this order:
    want their permissions apart (see [PR Feedback Loop](#pr-feedback-loop)).
 3. **Secrets** (repository, organization, or the `environment`): `AGENT_APP_PRIVATE_KEY`, the harness credential
    (`OPEN_AI_TOKEN` for OpenCode with an `openai/` model; `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` for Claude
-   Code), and `JIRA_EMAIL` plus `JIRA_API_TOKEN` for Jira sources.
+   Code), and `JIRA_EMAIL` plus `JIRA_API_TOKEN` for Jira sources. Development-only runtime credentials go through
+   [`RUNTIME_ENV`](#runtime-environment).
 4. **Variables:** `AGENT_APP_CLIENT_ID`, the harness (`AI_HARNESS`: `claude` by default, with optional `CLAUDE_MODEL` and `CLAUDE_EFFORT`, or `opencode` with `OPENCODE_MODEL` and
    optional `OPENCODE_VARIANT`), and optional
    `CI_RUNNER` and `JIRA_BASE_URL`. Every AI workflow reads the same ones; see [Variables](#variables).
@@ -1161,6 +1164,35 @@ without a reachable environment, QA runs in tests-only mode: it relies on the au
 checks, reports `browser QA skipped: no CI environment`, and never escalates for that reason. Either way the agent runs
 the reviewer and QA for every change, documentation included. With `quality-mode: separate` the task runs neither, and
 [QA runs in its own workflow](#review-and-qa-in-separate-jobs) with the `setup-command` there instead.
+
+### Runtime environment
+
+`ai-task.yml`, `qa.yml`, and `pr-fix.yml` take an optional `RUNTIME_ENV` secret: a dotenv blob, one `NAME=value` per
+line, of development-only runtime variables such as a provider sandbox credential that the local stack or the agent
+needs. The [`runtime-env`](actions/runtime-env/README.md) action masks every value, then exports the lines through
+`GITHUB_ENV` right before `setup-command` (`ai-task.yml`, `qa.yml`) or the fix agent (`pr-fix.yml`), so the test
+environment and the agent see them; `install-command` runs before and never does, and the `dependency-update` task never
+gets them. Empty or absent changes nothing.
+
+```yaml
+    secrets:
+      AGENT_APP_PRIVATE_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      RUNTIME_ENV: |
+        PROVIDER_SANDBOX_CREDENTIALS=${{ secrets.PROVIDER_SANDBOX_CREDENTIALS }}
+```
+
+Blank lines and `#` comments are skipped, and one pair of matching outer quotes around a value is dropped. Names must
+match `^[A-Z_][A-Z0-9_]*$`, and names the runner or the harness owns are refused: `PATH`, `HOME`, `CI`, `SHELL`, `ENV`,
+`BASH_ENV`, `NODE_OPTIONS`, `OPEN_AI_TOKEN`, and anything starting with `GITHUB_`, `RUNNER_`, `ACTIONS_`, `INPUT_`,
+`STATE_`, `LD_`, `AI_`, `OPENCODE_`, `CLAUDE_`, `ANTHROPIC_`, `OPENAI_`, `GH_`, `JIRA_`, or `SENTRY_`. Any invalid line
+fails the step and exports nothing; errors name the line number, never a value.
+
+Pass it only from development callers (implement, issue resolve, PR fix) and the QA of one task, never from full test
+suites or other mass, automated runs: provider sandboxes are for development use and may block an account that floods
+them. Those pipelines should use a mock instead. Build it explicitly in the caller as above rather than storing a
+secret named `RUNTIME_ENV`, because `secrets: inherit` forwards a secret of that name to every one of these workflows.
+Every value is a secret of the run: the agent can read it, so only pass sandbox or development credentials.
 
 ### GitHub App
 

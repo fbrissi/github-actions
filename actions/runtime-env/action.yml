@@ -1,0 +1,24 @@
+name: Load runtime environment
+description: >-
+  Exports a dotenv blob of development-only runtime variables (NAME=value lines) to the following steps of the job,
+  masking every value first. Empty does nothing.
+author: Filipe Bojikian Rissi
+
+inputs:
+  env:
+    description: Dotenv blob, one `NAME=value` per line. Blank lines and `#` comments are skipped. Empty does nothing.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Load runtime environment
+      shell: bash
+      env:
+        RUNTIME_ENV: ${{ inputs.env }}
+      run: bash "$GITHUB_ACTION_PATH/load-env.sh"
+
+branding:
+  icon: lock
+  color: purple
