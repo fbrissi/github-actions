@@ -94,6 +94,49 @@ describe('install-assets.sh', () => {
   });
 });
 
+// The inline run script of an action.yml step, found by its `- name:` line.
+const stepScript = (name) => {
+  const lines = readFileSync(join(here, 'action.yml'), 'utf8').split('\n');
+  const start = lines.findIndex((line) => line.trim() === `- name: ${name}`);
+  assert.ok(start >= 0, `step '${name}' not found`);
+  const runLine = lines.findIndex((line, index) => index > start && line.trim() === 'run: |');
+  const indent = lines[runLine + 1].match(/^ */)[0];
+  const body = [];
+  for (const line of lines.slice(runLine + 1)) {
+    if (line.trim() && !line.startsWith(indent)) break;
+    body.push(line.slice(indent.length));
+  }
+  return body.join('\n');
+};
+
+describe('Install Claude Code step', () => {
+  it('installs into a job-local prefix and adds it to GITHUB_PATH when the global npm prefix is not writable', () => {
+    // The npm stub fails like a non-root runner on a global install without --prefix, and with --prefix writes a
+    // claude stub to <prefix>/bin.
+    write(join(bin, 'npm'), [
+      '#!/usr/bin/env bash',
+      'echo "npm $*" >> "$RUNNER_TEMP/npm.log"',
+      'prefix=""',
+      'while [ $# -gt 0 ]; do [ "$1" = --prefix ] && prefix="$2"; shift; done',
+      'if [ -z "$prefix" ]; then echo "npm error EACCES: permission denied, mkdir \'/usr/local/lib/node_modules\'" >&2; exit 243; fi',
+      'mkdir -p "$prefix/bin"',
+      'printf \'#!/usr/bin/env bash\\necho "local claude"\\n\' > "$prefix/bin/claude"',
+      'chmod +x "$prefix/bin/claude"',
+      ''
+    ].join('\n'), 0o755);
+    const githubPath = join(root, 'github-path');
+    const result = spawnSync('bash', ['-c', stepScript('Install Claude Code')], {
+      cwd: checkout,
+      encoding: 'utf8',
+      env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, RUNNER_TEMP: root, GITHUB_PATH: githubPath, CLAUDE_CODE_VERSION: '9.9.9' }
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(result.stdout, 'local claude\n');
+    assert.match(readFileSync(join(root, 'npm.log'), 'utf8'), new RegExp(`^npm install --global --prefix ${root}/claude-code .*@anthropic-ai/claude-code@9\\.9\\.9$`, 'm'));
+    assert.equal(readFileSync(githubPath, 'utf8'), `${root}/claude-code/bin\n`);
+  });
+});
+
 describe('run.sh', () => {
   const output = () => join(root, 'out.txt');
   const base = (harness, extra = {}) => ({ AI_HARNESS: harness, AI_PROMPT: 'do it', AI_OUTPUT_FILE: output(), ...extra });

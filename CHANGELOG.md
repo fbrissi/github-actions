@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.32.1
+
+- **ai-harness:** Claude Code is installed into a job-local npm prefix (`$RUNNER_TEMP/claude-code`) added to `PATH`,
+  instead of the global npm prefix. Self-hosted runners such as the `actions-runner` image install Node.js as root and
+  run jobs as a non-root user, so `npm install --global` failed with `EACCES` before the agent started. GitHub-hosted
+  runners keep working the same way.
+
 ## v1.32.0
 
 - **actions-runner image:** new public image `ghcr.io/fbrissi/actions-runner` (`images/actions-runner/`) for
