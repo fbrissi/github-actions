@@ -13,6 +13,11 @@ on:
         required: false
         type: string
         default: release/
+      protected-targets:
+        description: "Whitespace-separated branches that are never updated: a protected base skips step 1, a protected head is not updated. The repository's default branch is always refused too; empty protects only the default branch."
+        required: false
+        type: string
+        default: main develop
       mention:
         description: Whitespace-separated logins also mentioned when a step does not update its branch, besides the commenter and the pull request's responsible people (bots are never mentioned).
         required: false
@@ -91,8 +96,11 @@ on:
         description: "`true` when the command was accepted and something was behind."
         value: ${{ jobs.command.outputs.run }}
       base-result:
-        description: Branch Update result of step 1 (the pull request's base); empty when it did not run.
+        description: Branch Update result of step 1 (the pull request's base); empty when it did not run. `pull-request` means a repository rule required a pull request, which stops step 2.
         value: ${{ jobs.base.outputs.result }}
+      base-pull-request-url:
+        description: URL of the pull request step 1 opened or reused (`base-result` `pull-request`); empty otherwise.
+        value: ${{ jobs.base.outputs.pull-request-url }}
       head-result:
         description: Branch Update result of step 2 (the pull request's head); empty when it did not run.
         value: ${{ jobs.head.outputs.result }}
@@ -116,6 +124,7 @@ jobs:
       name: ${{ inputs.environment }}
     outputs:
       run: ${{ steps.command.outputs.run }}
+      pull-request: ${{ steps.command.outputs.pull-request }}
       base-update: ${{ steps.command.outputs.base-update }}
       base-source: ${{ steps.command.outputs.base-source }}
       base-target: ${{ steps.command.outputs.base-target }}
@@ -156,6 +165,7 @@ jobs:
           github-token: ${{ steps.app-token.outputs.token || github.token }}
           base-source: ${{ inputs.base-source }}
           base-prefixes: ${{ inputs.base-prefixes }}
+          protected-targets: ${{ inputs.protected-targets }}
           mention: ${{ inputs.mention }}
 
   # Step 1: the source (main) into the pull request's base, for example a release branch that missed a hotfix.
@@ -172,6 +182,7 @@ jobs:
       source: ${{ needs.command.outputs.base-source }}
       instructions: ${{ needs.command.outputs.instructions }}
       mention: ${{ needs.command.outputs.mentions }}
+      protected-targets: ${{ inputs.protected-targets }}
       harness: ${{ inputs.harness }}
       opencode-model: ${{ inputs.opencode-model }}
       opencode-variant: ${{ inputs.opencode-variant }}
@@ -189,14 +200,68 @@ jobs:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 
-  # Step 2: the base into the pull request's head. A step 1 that did not update the base (conflict, unsafe, undecided,
-  # stale, blocked) fails and stops this one.
-  head:
-    name: Update Head
+  # Decides whether step 2 runs: only when step 1 succeeded or was skipped and did not open a pull request. A step 1 that
+  # did not update the base (conflict, unsafe, undecided, stale, blocked) fails and stops step 2; a step 1 that opened a
+  # pull request because a repository rule requires one also stops it, and this job tells the pull request which one to
+  # merge before commenting `/branch-update` again.
+  handoff:
+    name: Hand Off
     needs: [command, base]
     if: >-
       ${{ !cancelled() && needs.command.result == 'success' && needs.command.outputs.run == 'true'
-      && needs.command.outputs.head-update == 'true' && contains(fromJSON('["success", "skipped"]'), needs.base.result) }}
+      && needs.command.outputs.head-update == 'true' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      pull-requests: write
+    timeout-minutes: 5
+    environment:
+      name: ${{ inputs.environment }}
+    outputs:
+      run-head: ${{ steps.handoff.outputs.run-head }}
+    steps:
+      - name: Check settings
+        id: settings
+        env:
+          APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          HAS_APP_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          if [ -n "$APP_CLIENT_ID" ] && [ "$HAS_APP_KEY" = 'true' ]; then
+            echo 'app=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'app=false' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate GitHub App token
+        id: app-token
+        if: ${{ steps.settings.outputs.app == 'true' && needs.base.outputs.result == 'pull-request' }}
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+
+      - name: Decide step 2
+        id: handoff
+        uses: fbrissi/github-actions/actions/branch-update@v1
+        with:
+          command: handoff
+          github-token: ${{ steps.app-token.outputs.token || github.token }}
+          pull-request: ${{ needs.command.outputs.pull-request }}
+          base-source: ${{ needs.command.outputs.base-source }}
+          base-target: ${{ needs.command.outputs.base-target }}
+          base-job: ${{ needs.base.result }}
+          base-result: ${{ needs.base.outputs.result }}
+          base-pull-request-url: ${{ needs.base.outputs.pull-request-url }}
+          mention: ${{ needs.command.outputs.mentions }}
+
+  # Step 2: the base into the pull request's head, when the handoff allows it.
+  head:
+    name: Update Head
+    needs: [command, handoff]
+    if: ${{ !cancelled() && needs.handoff.result == 'success' && needs.handoff.outputs.run-head == 'true' }}
     uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v1
     permissions:
       contents: write
@@ -206,6 +271,7 @@ jobs:
       source: ${{ needs.command.outputs.head-source }}
       instructions: ${{ needs.command.outputs.instructions }}
       mention: ${{ needs.command.outputs.mentions }}
+      protected-targets: ${{ inputs.protected-targets }}
       harness: ${{ inputs.harness }}
       opencode-model: ${{ inputs.opencode-model }}
       opencode-variant: ${{ inputs.opencode-variant }}

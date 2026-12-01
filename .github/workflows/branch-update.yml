@@ -12,6 +12,11 @@ on:
         required: false
         type: string
         default: main
+      protected-targets:
+        description: "Whitespace-separated branches that are never updated: a target in this list fails the inspection before any agent runs or any write. The repository's default branch is always refused too; empty protects only the default branch."
+        required: false
+        type: string
+        default: main develop
       dry-run:
         description: Inspect and decide, but never update the target.
         required: false
@@ -103,8 +108,11 @@ on:
         description: "Agent verdict: `safe`, `unsafe`, or `undecided` (empty when no agent ran)."
         value: ${{ jobs.inspect.outputs.decision }}
       result:
-        description: "`up-to-date`, `fast-forwarded`, `merged`, `dry-run`, `conflict`, `unsafe`, `undecided`, `stale`, or `blocked`."
+        description: "`up-to-date`, `fast-forwarded`, `merged`, `dry-run`, `pull-request`, `conflict`, `unsafe`, `undecided`, `stale`, or `blocked`."
         value: ${{ jobs.apply.outputs.result }}
+      pull-request-url:
+        description: URL of the pull request from the source into the target, opened or reused when a repository rule refused the update (`pull-request`); empty otherwise.
+        value: ${{ jobs.apply.outputs.pull-request-url }}
 
 concurrency:
   group: fbrissi-branch-update-${{ github.repository }}-${{ inputs.target }}
@@ -142,6 +150,7 @@ jobs:
           command: inspect
           source: ${{ inputs.source }}
           target: ${{ inputs.target }}
+          protected-targets: ${{ inputs.protected-targets }}
 
       - name: Run the safety review
         id: review
@@ -182,6 +191,7 @@ jobs:
       name: ${{ inputs.environment }}
     outputs:
       result: ${{ steps.apply.outputs.result }}
+      pull-request-url: ${{ steps.apply.outputs.pull-request-url }}
     steps:
       - name: Check settings
         id: settings
@@ -224,3 +234,4 @@ jobs:
           reason: ${{ needs.inspect.outputs.reason }}
           dry-run: ${{ inputs.dry-run }}
           mention: ${{ inputs.mention }}
+          protected-targets: ${{ inputs.protected-targets }}

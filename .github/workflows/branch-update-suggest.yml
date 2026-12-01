@@ -13,6 +13,11 @@ on:
         required: false
         type: string
         default: release/
+      protected-targets:
+        description: "Whitespace-separated branches that are never updated: a protected base skips step 1, a protected head gets no suggestion. The repository's default branch is always refused too; empty protects only the default branch."
+        required: false
+        type: string
+        default: main develop
       mention:
         description: Whitespace-separated logins always mentioned in the suggestion, besides the pull request's responsible people (bots are never mentioned).
         required: false
@@ -92,4 +97,5 @@ jobs:
           github-token: ${{ steps.app-token.outputs.token || github.token }}
           base-source: ${{ inputs.base-source }}
           base-prefixes: ${{ inputs.base-prefixes }}
+          protected-targets: ${{ inputs.protected-targets }}
           mention: ${{ inputs.mention }}

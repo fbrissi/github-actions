@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { apply, branches, command, decide, envName, inspect, main, parseBranchUpdateCommand, plan, responsible, runGit, suggest } from './main.mjs';
+import { apply, branches, command, decide, envName, handoff, inspect, isRuleRefusal, main, parseBranchUpdateCommand, plan, protectedReason, responsible, runGit, suggest } from './main.mjs';
 
 let root;
 let work;
@@ -99,6 +99,22 @@ describe('inspect', () => {
     assert.match(summary.join('\n'), /no agent runs/);
   });
 
+  it('refuses protected and default-branch targets before fetching anything', () => {
+    for (const [target, extra, pattern] of [
+      ['develop', {}, /`develop` is in protected-targets \(main develop\)/],
+      ['main', { source: 'release/x' }, /`main` is in protected-targets/],
+      ['release/x', { 'protected-targets': 'release/x' }, /`release\/x` is in protected-targets \(release\/x\)/]
+    ]) {
+      const calls = [];
+      assert.throws(() => inspect({ repo: 'o/r', temp: root, source: 'main', target, ...extra }, (args) => { calls.push(args); return { code: 0, stdout: '' }; }), pattern);
+      assert.deepEqual(calls, []);
+    }
+    const calls = [];
+    const git = (args) => { calls.push(args); return { code: 0, stdout: 'ref: refs/heads/trunk\tHEAD\n' }; };
+    assert.throws(() => inspect({ repo: 'o/r', temp: root, source: 'main', target: 'trunk', 'protected-targets': '' }, git), /`trunk` is the repository's default branch/);
+    assert.deepEqual(calls, [['ls-remote', '--symref', 'origin', 'HEAD']]);
+  });
+
   it('fails when a branch does not exist', () => {
     assert.throws(() => inspectIn({ source: 'main', target: 'release/missing' }), /git fetch/);
   });
@@ -132,7 +148,9 @@ describe('decide', () => {
 describe('apply', () => {
   const SOURCE = 'a'.repeat(40);
   const TARGET = 'b'.repeat(40);
-  const fakeApi = ({ heads = {}, pulls = [], fail = {} } = {}) => {
+  const RULE = 'Repository rule violations found\n\nChanges must be made through a pull request.';
+  // `fail` maps `<METHOD> <path>` to a status, or to `[status, message]`.
+  const fakeApi = ({ heads = {}, pulls = [], fail = {}, defaultBranch = 'main' } = {}) => {
     const calls = [];
     return {
       calls,
@@ -140,14 +158,17 @@ describe('apply', () => {
         calls.push({ method, path, body });
         const key = `${method} ${path.split('?')[0]}`;
         if (fail[key]) {
+          const [status, message = `refused ${fail[key]}`] = [fail[key]].flat();
           const error = new Error('refused');
-          error.status = fail[key];
-          error.data = { message: `refused ${fail[key]}` };
+          error.status = status;
+          error.data = { message };
           throw error;
         }
+        if (key === 'GET /repos/o/r') return { data: { default_branch: defaultBranch } };
         const ref = /^GET \/repos\/o\/r\/git\/ref\/heads\/(.+)$/.exec(key);
         if (ref) return { data: { object: { sha: heads[ref[1]] } } };
-        if (key === 'GET /repos/o/r/pulls') return { data: pulls };
+        if (key === 'GET /repos/o/r/pulls') return { data: typeof pulls === 'function' ? pulls(new URL(path, 'https://api').searchParams) : pulls };
+        if (key === 'POST /repos/o/r/pulls') return { status: 201, data: { number: 210, html_url: 'https://github.com/o/r/pull/210' } };
         if (key === 'POST /repos/o/r/merges') return { status: 201, data: { sha: 'c'.repeat(40) } };
         return { data: {} };
       }
@@ -210,6 +231,78 @@ describe('apply', () => {
     assert.match(blocked.failed, /refused 422/);
     const conflict = await apply(ctx({ status: 'merge' }), fakeApi({ heads, fail: { 'POST /repos/o/r/merges': 409 } }));
     assert.equal(conflict.outputs.result, 'conflict');
+  });
+
+  describe('when a repository rule requires a pull request', () => {
+    const targetPulls = (params) => (params.get('base') ? [] : [{ number: 148 }]);
+
+    it('opens a pull request from the source branch itself with the report, the SHAs, and the mentions', async () => {
+      for (const [status, failing] of [['fast-forward', 'PATCH /repos/o/r/git/refs/heads/release/x'], ['merge', 'POST /repos/o/r/merges']]) {
+        const api = fakeApi({ heads, pulls: targetPulls, fail: { [failing]: [422, RULE] } });
+        const result = await apply(ctx({ status, mention: 'other dependabot[bot]' }), api);
+        assert.equal(result.outputs.result, 'pull-request');
+        assert.equal(result.outputs['pull-request-url'], 'https://github.com/o/r/pull/210');
+        assert.equal(result.failed, '');
+        assert.match(result.summary[1], /Opened pull request #210/);
+        const lookup = api.calls.find((call) => call.method === 'GET' && call.path.startsWith('/repos/o/r/pulls?') && call.path.includes('base='));
+        assert.match(lookup.path, /state=open&head=o%3Amain&base=release%2Fx/);
+        const create = writes(api).find((call) => call.path === '/repos/o/r/pulls');
+        assert.deepEqual([create.body.head, create.body.base, create.body.title], ['main', 'release/x', 'chore: merge main into release/x']);
+        assert.match(create.body.body, /^<!-- branch-update-pull-request source=main target=release\/x -->/);
+        assert.match(create.body.body, /^@filipe @other Branch Update could not update `release\/x` directly: GitHub answered 422: Repository rule violations/m);
+        assert.match(create.body.body, new RegExp(`\`main\` at ${SOURCE}, \`release/x\` at ${TARGET}`));
+        assert.match(create.body.body, /Looks fine\./);
+        assert.match(create.body.body, /merge commit \(not squash or rebase\)/);
+        assert.doesNotMatch(create.body.body, /dependabot/);
+        assert.ok(!writes(api).some((call) => call.method === 'POST' && call.path.includes('/git/refs')));
+        const comment = writes(api).find((call) => call.path === '/repos/o/r/issues/148/comments').body.body;
+        assert.match(comment, /^@filipe @other `main`/m);
+        assert.match(comment, /a repository rule requires a pull request/);
+      }
+    });
+
+    it('reuses an open pull request with the same head and base', async () => {
+      const api = fakeApi({ heads, pulls: (params) => (params.get('base') ? [{ number: 77, html_url: 'https://github.com/o/r/pull/77' }] : []), fail: { 'PATCH /repos/o/r/git/refs/heads/release/x': [403, 'Protected branch update failed for refs/heads/release/x.'] } });
+      const result = await apply(ctx(), api);
+      assert.equal(result.outputs.result, 'pull-request');
+      assert.equal(result.outputs['pull-request-url'], 'https://github.com/o/r/pull/77');
+      assert.match(result.summary[1], /Reused the open pull request #77/);
+      assert.ok(!writes(api).some((call) => call.path === '/repos/o/r/pulls'));
+    });
+
+    it('stays blocked when GitHub refuses to open the pull request', async () => {
+      const api = fakeApi({ heads, pulls: [], fail: { 'PATCH /repos/o/r/git/refs/heads/release/x': [422, RULE], 'POST /repos/o/r/pulls': [403, 'Resource not accessible by integration'] } });
+      const result = await apply(ctx(), api);
+      assert.equal(result.outputs.result, 'blocked');
+      assert.equal(result.outputs['pull-request-url'], '');
+      assert.match(result.failed, /GitHub also refused to open a pull request \(403: Resource not accessible by integration\)/);
+    });
+
+    it('keeps other refusals blocked without opening a pull request', async () => {
+      for (const [status, message] of [[422, 'Update is not a fast forward'], [403, 'Resource not accessible by integration']]) {
+        const api = fakeApi({ heads, fail: { 'PATCH /repos/o/r/git/refs/heads/release/x': [status, message] } });
+        const result = await apply(ctx(), api);
+        assert.equal(result.outputs.result, 'blocked');
+        assert.ok(!api.calls.some((call) => call.path.startsWith('/repos/o/r/pulls?') && call.path.includes('base=')));
+        assert.ok(!writes(api).some((call) => call.path === '/repos/o/r/pulls'));
+      }
+      assert.equal(isRuleRefusal({ status: 409, message: 'Repository rule violations found' }), false);
+      assert.equal(isRuleRefusal({ status: 422, message: 'Changes must be made through a pull request.' }), true);
+    });
+  });
+
+  it('refuses protected and default-branch targets before any write', async () => {
+    for (const [overrides, defaultBranch, pattern] of [
+      [{ target: 'develop' }, 'main', /`develop` is in protected-targets/],
+      [{ target: 'main', source: 'release/x' }, 'main', /`main` is in protected-targets/],
+      [{ target: 'release/x', 'protected-targets': 'release/x hotfix/y' }, 'main', /`release\/x` is in protected-targets \(release\/x hotfix\/y\)/],
+      [{ target: 'trunk', 'protected-targets': '' }, 'trunk', /`trunk` is the repository's default branch/]
+    ]) {
+      const api = fakeApi({ heads: { main: SOURCE, develop: TARGET, 'release/x': TARGET, trunk: TARGET }, defaultBranch });
+      await assert.rejects(apply(ctx(overrides), api), pattern);
+      assert.deepEqual(writes(api), []);
+    }
+    assert.equal(protectedReason({ 'protected-targets': '' }, 'develop', 'main'), '');
   });
 
   it('comments on open pull requests whose head is the target, mentioning people only on failure', async () => {
@@ -351,6 +444,25 @@ describe('plan, suggest, and command', () => {
       assert.match((await plan(ctx(), fakeApi({ pr: headIsDefault }), 7)).outputs.reason, /default branch/);
     });
 
+    it('never plans a step into a protected target and shows why step 1 is skipped', async () => {
+      const protectedBase = await plan(ctx({ 'protected-targets': 'release/x' }), fakeApi({ missing: { 'release/x...main': 2, 'feature/y...release/x': 1 } }), 7);
+      assert.equal(protectedBase.outputs['base-update'], 'false');
+      assert.equal(protectedBase.outputs['source-sha'], '');
+      assert.match(protectedBase.outputs['base-skipped'], /step 1 \(`main` → `release\/x`\) is skipped because the base is protected: `release\/x` is in protected-targets/);
+      assert.deepEqual([protectedBase.outputs['head-update'], protectedBase.outputs['head-target']], ['true', 'feature/y']);
+      assert.match(protectedBase.summary.join('\n'), /Note: step 1/);
+
+      const devHead = pullRequest({ head: { ref: 'develop', sha: SHA['feature/y'], repo: { full_name: 'o/r' } } });
+      const head = await plan(ctx(), fakeApi({ pr: devHead, missing: { 'release/x...main': 2 } }), 7);
+      assert.equal(head.outputs.planned, 'false');
+      assert.match(head.outputs.reason, /head branch is protected: `develop` is in protected-targets/);
+
+      const trunk = pullRequest({ base: { ref: 'release/x', sha: SHA['release/x'], repo: { full_name: 'o/r', default_branch: 'release/x' } } });
+      const onDefault = await plan(ctx({ 'protected-targets': '' }), fakeApi({ pr: trunk, missing: { 'release/x...main': 2 } }), 7);
+      assert.equal(onDefault.outputs['base-update'], 'false');
+      assert.match(onDefault.outputs['base-skipped'], /`release\/x` is the repository's default branch/);
+    });
+
     it('skips closed pull requests and heads in forks', async () => {
       assert.match((await plan(ctx(), fakeApi({ pr: pullRequest({ state: 'closed' }) }), 7)).outputs.reason, /not open/);
       const fork = pullRequest({ head: { ref: 'feature/y', sha: SHA['feature/y'], repo: { full_name: 'someone/r' } } });
@@ -462,6 +574,22 @@ describe('plan, suggest, and command', () => {
       assert.equal((await command(ctx({ event: event() }), fakeApi({ role: 'maintain', missing: { 'feature/y...release/x': 1 } }))).outputs.run, 'true');
     });
 
+    it('shows the skipped step 1 in the reply and the suggestion', async () => {
+      const api = fakeApi({ missing: { 'release/x...main': 2, 'feature/y...release/x': 1 } });
+      const { outputs } = await command(ctx({ event: event(), 'protected-targets': 'release/x' }), api);
+      assert.equal(outputs.run, 'true');
+      assert.equal(outputs['base-update'], 'false');
+      const reply = posts(api).at(-1).body.body;
+      assert.match(reply, /1\. `release\/x` → `feature\/y`/);
+      assert.match(reply, /Note: step 1 \(`main` → `release\/x`\) is skipped because the base is protected/);
+      assert.match(reply, /opens a pull request because a repository rule requires one also stops it/);
+      const suggestion = fakeApi({ missing: { 'release/x...main': 2, 'feature/y...release/x': 1 } });
+      await suggest(ctx({ event: { workflow_run: { conclusion: 'failure', event: 'pull_request', pull_requests: [{ number: 7 }] } }, 'protected-targets': 'release/x' }), suggestion);
+      const body = posts(suggestion)[0].body.body;
+      assert.match(body, /Note: step 1 .* is skipped because the base is protected/);
+      assert.match(body, /comment `\/branch-update` again after that pull request is merged/);
+    });
+
     it('replies when nothing is behind or the pull request cannot be updated', async () => {
       const api = fakeApi();
       const { outputs } = await command(ctx({ event: event() }), api);
@@ -498,6 +626,38 @@ describe('plan, suggest, and command', () => {
       assert.match(written, /^base-target=release\/x$/m);
       assert.match(written, /^head-target=feature\/y$/m);
       assert.match(written, /^instructions<<(EOF_[0-9a-f]+)\nline one\nline two\n\1$/m);
+    });
+  });
+
+  describe('handoff', () => {
+    const step = (overrides = {}) => ctx({ 'pull-request': '7', 'base-source': 'main', 'base-target': 'release/x', mention: 'filipe owner agent[bot]', ...overrides });
+
+    it('stops step 2 when step 1 opened a pull request and says to comment again after it is merged', async () => {
+      const api = fakeApi();
+      const result = await handoff(step({ 'base-job': 'success', 'base-result': 'pull-request', 'base-pull-request-url': 'https://github.com/o/r/pull/210' }), api);
+      assert.equal(result.outputs['run-head'], 'false');
+      const body = posts(api)[0].body.body;
+      assert.equal(posts(api)[0].path, '/repos/o/r/issues/7/comments');
+      assert.match(body, /^<!-- branch-update-command -->\n@filipe @owner step 1 \(`main` → `release\/x`\) did not update `release\/x` directly: a repository rule requires a pull request, so it opened #210\. Step 2 \(into this branch\) did not run\./);
+      assert.match(body, /After #210 is merged, comment `\/branch-update` again/);
+      assert.doesNotMatch(body, /agent\[bot\]/);
+    });
+
+    it('runs step 2 after a successful or skipped step 1, and not after a failed one', async () => {
+      for (const [job, result, expected] of [['success', 'fast-forwarded', 'true'], ['success', 'merged', 'true'], ['skipped', '', 'true'], ['failure', 'blocked', 'false'], ['failure', 'unsafe', 'false'], ['cancelled', '', 'false']]) {
+        const api = fakeApi();
+        const out = await handoff(step({ 'base-job': job, 'base-result': result }), api);
+        assert.equal(out.outputs['run-head'], expected, `${job} ${result}`);
+        assert.deepEqual(api.calls, []);
+      }
+    });
+
+    it('keeps step 2 stopped when the handoff comment fails', async () => {
+      const api = fakeApi({ fail: { 'POST /repos/o/r/issues/7/comments': 403 } });
+      const result = await handoff(step({ 'base-job': 'success', 'base-result': 'pull-request', 'base-pull-request-url': 'https://github.com/o/r/pull/210' }), api);
+      assert.equal(result.outputs['run-head'], 'false');
+      assert.match(result.warnings[0], /Could not comment the handoff on pull request #7/);
+      await assert.rejects(handoff(step({ 'pull-request': '' }), api), /Invalid pull request number/);
     });
   });
 });
