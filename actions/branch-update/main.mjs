@@ -220,17 +220,24 @@ export async function apply(ctx, api) {
     ctx.runUrl ? `Run: ${ctx.runUrl}` : ''
   ].filter(Boolean).join('\n\n');
 
-  // A target that is the head of open pull requests gets the result there too, where its authors look.
-  const [owner] = ctx.repo.split('/');
-  const { data: pulls } = await api.request('GET', `/repos/${ctx.repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${target}`)}&per_page=100`);
+  // A target that is the head of open pull requests gets the result there too, where its authors look. The update may
+  // already be done, so a failed comment only warns: the result must still reach the outputs.
+  const warnings = [];
   if (result !== 'up-to-date') {
-    for (const pull of pulls ?? []) {
-      await api.request('POST', `/repos/${ctx.repo}/issues/${pull.number}/comments`, { body });
+    try {
+      const [owner] = ctx.repo.split('/');
+      const { data: pulls } = await api.request('GET', `/repos/${ctx.repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${target}`)}&per_page=100`);
+      for (const pull of pulls ?? []) {
+        await api.request('POST', `/repos/${ctx.repo}/issues/${pull.number}/comments`, { body });
+      }
+    } catch (error) {
+      warnings.push(`Could not comment the result on the pull requests of ${target}: ${error.message}`);
     }
   }
 
   return {
     outputs: { result },
+    warnings,
     summary: [header, detail, reason ? `### Agent report\n\n${reason}` : ''].filter(Boolean),
     failed: outcome.failed ? `${target}: ${outcome.text}.${detail ? ` ${detail}` : ''}` : ''
   };
@@ -254,6 +261,7 @@ export async function main(env = process.env, api = null) {
   if (!command) throw new Error(`Unsupported command '${ctx.command}'. Use ${Object.keys(COMMANDS).join(', ')}.`);
   const client = api ?? createClient({ token: env.GITHUB_TOKEN ?? '', apiUrl: env.GITHUB_API_URL || undefined });
   const result = await command(ctx, client);
+  for (const warning of result.warnings ?? []) console.log(`::warning::${warning.replace(/\r?\n/g, ' ')}`);
   for (const line of result.summary) console.log(line);
   if (env.GITHUB_OUTPUT) setOutputs(env.GITHUB_OUTPUT, result.outputs);
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${result.summary.join('\n\n')}\n`);

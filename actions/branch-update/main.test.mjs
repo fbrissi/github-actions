@@ -227,6 +227,17 @@ describe('apply', () => {
     assert.doesNotMatch(body, /dependabot/);
   });
 
+  it('keeps the result when commenting on the pull requests fails after the update', async () => {
+    const api = fakeApi({ heads, pulls: [{ number: 148 }], fail: { 'POST /repos/o/r/issues/148/comments': 403 } });
+    const result = await apply(ctx(), api);
+    assert.equal(result.outputs.result, 'fast-forwarded');
+    assert.equal(result.failed, '');
+    assert.match(result.warnings[0], /Could not comment the result on the pull requests of release\/x/);
+    const listing = await apply(ctx(), fakeApi({ heads, fail: { 'GET /repos/o/r/pulls': 502 } }));
+    assert.equal(listing.outputs.result, 'fast-forwarded');
+    assert.equal(listing.warnings.length, 1);
+  });
+
   it('does not comment when the target is already up to date', async () => {
     const api = fakeApi({ heads, pulls: [{ number: 148 }] });
     const result = await apply(ctx({ status: 'up-to-date', decision: '' }), api);
