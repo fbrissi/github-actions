@@ -6,10 +6,10 @@ author: Filipe Bojikian Rissi
 
 inputs:
   command:
-    description: "`feedback-dispatch`, `quality-join`, `fix-gate`, `fix-record`, `fix-finish`, `merge-dispatch`, `merge-gate`, `merge-outcome`, `merge-record`, or `sibling-conflicts`."
+    description: "`feedback-dispatch`, `quality-join`, `quality-failure`, `fix-gate`, `fix-record`, `fix-finish`, `merge-dispatch`, `merge-gate`, `merge-outcome`, `merge-record`, or `sibling-conflicts`."
     required: true
   github-token:
-    description: Token for the GitHub API. `feedback-dispatch` needs `actions` write and `pull-requests` read; `fix-gate` needs `checks` write and `issues` and `pull-requests` read; `fix-finish` needs `checks` write; `merge-dispatch` needs `actions` write; `sibling-conflicts` needs `actions` write and `pull-requests` read; `quality-join`, and `feedback-dispatch` with `qa-check-name`, need `actions` write, `checks` read, and `pull-requests` write; `merge-gate` needs `actions`, `checks`, `issues`, `pull-requests`, and `statuses` read; the record commands need a GitHub App token with `pull-requests` write, because only bot comments count as markers.
+    description: Token for the GitHub API. `feedback-dispatch` needs `actions` write and `pull-requests` read; `fix-gate` needs `checks` write and `issues` and `pull-requests` read; `fix-finish` needs `checks` write; `quality-failure` needs `actions` write, `checks` read, and `pull-requests` write; `merge-dispatch` needs `actions` write; `sibling-conflicts` needs `actions` write and `pull-requests` read; `quality-join`, and `feedback-dispatch` with `qa-check-name`, need `actions` write, `checks` read, and `pull-requests` write; `merge-gate` needs `actions`, `checks`, `issues`, `pull-requests`, and `statuses` read; the record commands need a GitHub App token with `pull-requests` write, because only bot comments count as markers.
     required: false
     default: ${{ github.token }}
   pr-number:
@@ -17,19 +17,19 @@ inputs:
     required: false
     default: ""
   opt-in-label:
-    description: "`fix-gate`: label that opts a pull request into automatic fixes. `merge-gate`: the same label of the PR Fix caller."
+    description: "`fix-gate` and `quality-failure`: label that opts a pull request into automatic fixes. `merge-gate`: the same label of the PR Fix caller."
     required: false
     default: ai:auto-fix
   branch-prefixes:
-    description: "`fix-gate`: head branch prefixes that also opt a pull request in. `merge-gate`: head branch prefixes a pull request must match (empty matches every pull request)."
+    description: "`fix-gate` and `quality-failure`: head branch prefixes that also opt a pull request in. `merge-gate`: head branch prefixes a pull request must match (empty matches every pull request)."
     required: false
     default: ""
   max-rounds:
-    description: "`fix-gate` and `fix-record`: fix passes allowed before escalation. `merge-gate`: the same limit of the PR Fix caller."
+    description: "`fix-gate`, `fix-record`, and `quality-failure`: fix passes allowed before escalation. `merge-gate`: the same limit of the PR Fix caller."
     required: false
     default: "3"
   escalation-label:
-    description: "`fix-gate`: label that blocks further passes while present. `merge-gate`: the same label of the PR Fix caller."
+    description: "`fix-gate` and `quality-failure`: label that blocks further passes while present. `merge-gate`: the same label of the PR Fix caller."
     required: false
     default: ai:needs-human
   base-ref:
@@ -41,7 +41,7 @@ inputs:
     required: false
     default: ""
   check-name:
-    description: "`fix-gate` and `fix-finish`: name of the check run reported on the head commit."
+    description: "`fix-gate` and `fix-finish`: name of the check run reported on the head commit. `quality-failure`: the fix check whose running pass it waits for."
     required: false
     default: PR Fix
   required-human-approvals:
@@ -93,7 +93,7 @@ inputs:
     required: false
     default: ""
   fix-workflow:
-    description: "`feedback-dispatch`: workflow file dispatched with `pr_number` for review feedback. Empty dispatches nothing. `merge-gate`: while a run of it is queued, the pull request could get a pass (opted in, not escalated, rounds left), and it has review feedback newer than its last fix round, unresolved review threads only skip; otherwise they set `handoff`."
+    description: "`feedback-dispatch`: workflow file dispatched with `pr_number` for review feedback. Empty dispatches nothing. `merge-gate`: while a run of it is queued, the pull request could get a pass (opted in, not escalated, rounds left), and it has review feedback newer than its last fix round, unresolved review threads only skip; otherwise they set `handoff`. `quality-failure`: workflow file dispatched with `pr_number` and `instructions` (the failed jobs) for a failed quality run."
     required: false
     default: ""
   ignore-authors:
@@ -128,22 +128,30 @@ inputs:
     description: "`quality-join`: workflow file of the code review caller; only `review-check-name` check runs of its runs dispatched on the default branch count."
     required: false
     default: code-review.yml
+  infrastructure-steps:
+    description: "`quality-failure`: regular expression of step names whose failure is the runner's or the infrastructure's, never the pull request's; a job that only failed in such steps is handed off. Empty uses `^(Set up job|Initialize containers|Complete job|Post .+)$`."
+    required: false
+    default: ""
+  ignore-jobs:
+    description: "`quality-failure`: regular expression of job names that never count, for example an aggregate job that fails whenever another job does (`^Quality Checks$`). Empty counts every job."
+    required: false
+    default: ""
 
 outputs:
   action:
-    description: "`fix-gate`: `fix`, `escalate`, or `skip`. `merge-gate`: `decide` or `skip`."
+    description: "`fix-gate`: `fix`, `escalate`, or `skip`. `merge-gate`: `decide` or `skip`. `quality-failure`: `fix` (dispatched), `handoff`, or `skip`."
     value: ${{ steps.run.outputs.action }}
   pr_number:
     description: Pull request number, when a gate got that far.
     value: ${{ steps.run.outputs.pr_number }}
   round:
-    description: "`fix-gate`: round number of this pass."
+    description: "`fix-gate`: round number of this pass. `quality-failure`: round number of the dispatched pass."
     value: ${{ steps.run.outputs.round }}
   head_ref:
     description: "`fix-gate`: head branch."
     value: ${{ steps.run.outputs.head_ref }}
   head_sha:
-    description: "`merge-gate`: head commit."
+    description: "`merge-gate` and `quality-failure`: head commit."
     value: ${{ steps.run.outputs.head_sha }}
   base_ref:
     description: "`merge-gate` and `fix-gate`: base branch."
@@ -167,13 +175,13 @@ outputs:
     description: "`merge-gate`: `true` when human approvals are missing."
     value: ${{ steps.run.outputs.request_review }}
   handoff:
-    description: "`merge-gate`: `true` when only unresolved review threads block the decision and no fix run is queued."
+    description: "`merge-gate`: `true` when only unresolved review threads block the decision and no fix run is queued. `quality-failure`: `true` when a person must look at the failure."
     value: ${{ steps.run.outputs.handoff }}
   repair:
     description: "`merge-gate`: `fix` when a blocked pull request (conflicts, red CI) gets a fix pass, `handoff` when a person must unblock it."
     value: ${{ steps.run.outputs.repair }}
   repair_reason:
-    description: "`merge-gate`: what blocks the pull request, when `repair` is set."
+    description: "`merge-gate`: what blocks the pull request, when `repair` is set. `quality-failure`: why it hands off, when `handoff` is `true`."
     value: ${{ steps.run.outputs.repair_reason }}
 
 runs:
@@ -230,6 +238,8 @@ runs:
         PR_GATE_QA_WORKFLOW: ${{ inputs.qa-workflow }}
         PR_GATE_REVIEW_WORKFLOW: ${{ inputs.review-workflow }}
         PR_GATE_BASE_REF: ${{ inputs.base-ref }}
+        PR_GATE_INFRASTRUCTURE_STEPS: ${{ inputs.infrastructure-steps }}
+        PR_GATE_IGNORE_JOBS: ${{ inputs.ignore-jobs }}
       run: node "$GITHUB_ACTION_PATH/main.mjs"
 
 branding:

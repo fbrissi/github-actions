@@ -18,6 +18,7 @@ delivery, issue, dependency, social content, and release flows is in [docs/flows
 | [`pr-feedback-dispatch.yml`](#pr-feedback-dispatch) | Reusable workflow | Turns review and check events into fix and merge-decision dispatches on the default branch. |
 | [`pr-fix.yml`](#pr-fix) | Reusable workflow | One AI pass that fixes review feedback and failing CI on an opted-in pull request. |
 | [`qa.yml`](#review-and-qa-in-separate-jobs) | Reusable workflow | AI QA of a pull request in its own job, reported as an `AI QA` check run with the report, then joined with the code review. |
+| [`quality-failure.yml`](#quality-failure) | Reusable workflow | On a failed quality workflow run (`workflow_run`) of an opted-in pull request, dispatches one fix pass with the failed jobs, or hands off what a pass cannot fix. |
 | [`quality-join.yml`](#review-and-qa-in-separate-jobs) | Reusable workflow | Joins each review with the QA check of the same head: dispatches the merge decision when both approve, otherwise one fix pass. |
 | [`merge-decision.yml`](#merge-decision) | Reusable workflow | Deterministic merge gates, then an AI risk rating that holds or (opt-in) merges. |
 | [`ai-task.yml`](#ai-task) | Reusable workflow | Runs one AI task delivery task (refinement, readiness, orchestration, implementation) or issue task (intake, resolve) with its agent, then chains the next stage or hands off to a human. |
@@ -56,6 +57,10 @@ flowchart LR
   C8["ai-complement.yml caller"] --> W9["ai-complement.yml"]
   C3["pr-feedback.yml caller"] --> W3["pr-feedback-dispatch.yml"]
   C4["pr-fix.yml and<br/>merge-decision.yml callers"] --> W4["pr-fix.yml<br/>merge-decision.yml"]
+  C10["quality-failure.yml caller<br/>workflow_run"] --> W12["quality-failure.yml"]
+  W12 --> A3
+  W12 --> A2
+  W12 -. "dispatch pr_number<br/>and instructions" .-> C4
   C5["code-review.yml caller"] --> W6["code-review.yml"]
   C6["branch-sync.yml caller"] --> W7["branch-sync.yml"]
   C7["social content callers"] --> W8["social-content-*.yml"]
@@ -293,10 +298,16 @@ Three workflows follow a pull request up event by event instead of one agent tha
 3. [`merge-decision.yml`](#merge-decision) checks the merge gates without AI and, when they pass, rates the risk
    with the `merge-risk` skill. It holds by default and merges only with `auto-merge: true`.
 
+When CI itself fails, no review or QA runs, so nothing above would move the pull request:
+[`quality-failure.yml`](#quality-failure) dispatches the fix pass from the failed run instead, or hands it off.
+
 ```mermaid
 flowchart TD
   push["Push to the PR branch"] --> cr["Code Review<br/>AI review by the review App"]
   push --> ci["CI checks"]
+  ci -- "failed" --> qf{"quality-failure.yml"}
+  qf -- "project failure" --> fix
+  qf -- "cancelled, timed out, runner,<br/>failing on the base" --> qh["Handoff to the requester"]
   cr --> disp{"pr-feedback-dispatch.yml<br/>review state"}
   disp -- "changes_requested<br/>or commented" --> fix["pr-fix.yml"]
   disp -- "approved<br/>or clean ★★★★★ comment" --> merge["merge-decision.yml"]
@@ -609,6 +620,73 @@ The fixer GitHub App needs `Contents: Read and write`, `Pull requests: Read and 
 `dependency-cache-path`, `dependency-cache-prefix` (`pr-fix-deps-v1`), `dependency-cache-files`, and
 `save-dependency-cache` work as in [Code Review](#inputs). Secrets are the same as [Code Review](#secrets), plus the
 optional [`RUNTIME_ENV`](#runtime-environment). Output: `result` (`fix`, `escalate`, or `skip`).
+
+### Quality Failure
+
+`.github/workflows/quality-failure.yml` keeps a pull request moving when its quality workflow fails. A green run
+dispatches the code review and QA, whose join dispatches PR Fix; a red one dispatches nothing, so without this the
+pull request waits for a person. Call it from a `workflow_run` workflow on the quality workflow's `completed` event.
+That caller always runs from the default branch, so a pull request cannot change it. Adding it is the opt-in.
+
+For each failed run with a `pull_request` event, the `pr-gate` [`quality-failure`](actions/pr-gate/README.md) command:
+
+1. **Skips** a cancelled or successful run (a cancelled run was superseded by a newer push), a fork, a run whose head is
+   no longer the pull request's head, and a pull request that PR Fix would skip: not opted in (`opt-in-label` or
+   `branch-prefixes`), or carrying `escalation-label`. It also waits when a fix pass was already dispatched for the
+   head (its own marker, or a Merge Decision repair) or the `check-name` pass is running there.
+2. **Hands off** to a person, with the [handoff](#how-stages-chain) of PR Fix (mentions the requester, offers
+   `/ai-resume pr-fix`, one per head commit), when a pass cannot repair the failure: a job cancelled (with no other
+   failed job; jobs cancelled by a fail-fast matrix next to a real failure do not count), timed out, or failed without
+   a failed step or only in an `infrastructure-steps` step; a failed job that also failed in the newest completed run of
+   the same workflow on the base branch; a head a fix pass already ran on; or a fix workflow missing from the default
+   branch.
+3. **Dispatches** `fix-workflow` on the default branch with `pr_number` and `instructions`: the failed jobs and steps,
+   the run link, and how to read their logs. A caller without an `instructions` input gets `pr_number` only. It
+   records a `<!-- quality-failure dispatched head=<sha> -->` comment, which Merge Decision also waits for. The pass is
+   a PR Fix round like any other: after `max-rounds` passes PR Fix escalates with `escalation-label` instead of running.
+
+Jobs matching `ignore-jobs` never count, for example an aggregate job that fails whenever another does: without it,
+that job would match the base branch's failures every time.
+
+```yaml
+# .github/workflows/quality-failure.yml
+name: Quality Failure
+
+on:
+  workflow_run:
+    workflows: [Quality Checks]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  quality-failure:
+    uses: fbrissi/github-actions/.github/workflows/quality-failure.yml@v1
+    permissions:
+      actions: write
+      checks: read
+      pull-requests: write
+    with:
+      branch-prefixes: feature/ release/ hotfix/ bugfix/
+      ignore-jobs: ^Quality Checks$
+    secrets: inherit
+```
+
+The PR Fix caller must accept the `instructions` input (see [PR Fix](#pr-fix)) for the failed jobs to reach the
+prompt. The handoff job runs in `environment` with the agent App (`AGENT_APP_CLIENT_ID`, `AGENT_APP_PRIVATE_KEY`,
+`Issues: Read` and `Pull requests: Read and write`); without them the handoff is a warning in the run.
+
+| Input | Default | Description |
+|---|---|---|
+| `fix-workflow` | `pr-fix.yml` | PR Fix caller dispatched with `pr_number` and `instructions`. |
+| `opt-in-label`, `branch-prefixes`, `max-rounds`, `escalation-label`, `check-name` | as in [PR Fix](#pr-fix) | Use the values of the PR Fix caller. |
+| `infrastructure-steps` | `^(Set up job\|Initialize containers\|Complete job\|Post .+)$` | Step names whose failure is the runner's or the infrastructure's; add steps such as credential setup. |
+| `ignore-jobs` | `""` | Job names that never count, for example `^Quality Checks$`. |
+| `environment` | `pr-fix` | Environment of the handoff job. |
+| `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the App that posts the handoff. |
+| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value. |
+
+Secret: `AGENT_APP_PRIVATE_KEY` (optional). Output: `result` (`fix`, `handoff`, or `skip`).
 
 ### Merge Decision
 
