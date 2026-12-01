@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { envName, feedbackDispatch, qualityJoinCommand, reviewOutcome, fixFinish, fixGate, fixRecord, isCleanGrade, mergeDispatch, mergeGate, mergeOutcome, mergeRecord, parseMergeOutcome, readContext, siblingConflicts } from './main.mjs';
+import { envName, feedbackDispatch, qualityJoinCommand, reviewOutcome, fixFinish, fixGate, fixRecord, isCleanGrade, mergeDispatch, mergeGate, mergeOutcome, mergeRecord, parseMergeOutcome, qualityFailure, readContext, siblingConflicts } from './main.mjs';
 
 const REPO = 'octo/app';
 const HEAD = 'a'.repeat(40);
@@ -822,5 +822,189 @@ describe('merge-gate', () => {
     const api = mergeRepo();
     await mergeRecord(ctxFor({ 'pr-number': '7', 'head-sha': HEAD }), api);
     assert.match(api.calls.at(-1).body.body, new RegExp(`<!-- merge-decision head=${HEAD} -->`));
+  });
+});
+
+describe('quality-failure', () => {
+  const values = { 'fix-workflow': 'pr-fix.yml', 'branch-prefixes': 'feat/', 'max-rounds': '3', 'escalation-label': 'ai:needs-human', 'opt-in-label': 'ai:auto-fix', 'ignore-jobs': '^Quality Checks$' };
+  const workflowRun = (overrides = {}) => ({
+    id: 500, name: 'Quality Checks', workflow_id: 9, run_attempt: 1, event: 'pull_request', conclusion: 'failure',
+    head_sha: HEAD, head_repository: { full_name: REPO }, html_url: 'https://github.com/octo/app/actions/runs/500',
+    pull_requests: [{ number: 7, head: { sha: HEAD } }], ...overrides
+  });
+  const ctxOf = (run = workflowRun(), extra = {}) => ({ ...ctxFor({ ...values, ...extra }), eventName: 'workflow_run', event: { workflow_run: run } });
+  const job = (name, conclusion, steps = []) => ({ name, conclusion, html_url: `https://github.com/octo/app/actions/jobs/${name}`, steps: steps.map(([stepName, stepConclusion]) => ({ name: stepName, conclusion: stepConclusion })) });
+  const phpstan = job('Quality Jobs / phpstan', 'failure', [['Set up job', 'success'], ['Run command', 'failure']]);
+  const aggregate = job('Quality Checks', 'failure', [['Validate quality result', 'failure']]);
+
+  function qualityRepo({ pr = pull(), comments = [], jobs = [phpstan, aggregate], baseRuns = [], baseJobs = [], fixRuns = [], dispatch = {} } = {}) {
+    return fakeApi([
+      ['GET', /^\/repos\/octo\/app\/pulls\/7$/, pr],
+      ['GET', /^\/repos\/octo\/app\/issues\/7\/comments$/, comments],
+      ['GET', /^\/repos\/octo\/app\/commits\/[0-9a-f]+\/check-runs\?check_name=PR%20Fix/, { check_runs: fixRuns }],
+      ['GET', /^\/repos\/octo\/app\/actions\/runs\/500\/attempts\/1\/jobs/, { jobs }],
+      ['GET', /^\/repos\/octo\/app\/actions\/runs\/600\/attempts\/1\/jobs/, { jobs: baseJobs }],
+      ['GET', /^\/repos\/octo\/app\/actions\/workflows\/9\/runs\?branch=feat%2Fjira-dev-1&status=completed/, { workflow_runs: baseRuns }],
+      ['GET', /^\/repos\/octo\/app$/, { default_branch: 'main' }],
+      ['POST', /^\/repos\/octo\/app\/actions\/workflows\/pr-fix\.yml\/dispatches$/, (match, body) => {
+        if (dispatch.status) throw Object.assign(new Error('dispatch failed'), { status: dispatch.status(body) });
+        return {};
+      }],
+      ['POST', /^\/repos\/octo\/app\/issues\/7\/comments$/, {}]
+    ]);
+  }
+  const dispatches = (api) => api.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/dispatches'));
+
+  it('dispatches the fix workflow with the failed jobs as instructions', async () => {
+    const api = qualityRepo();
+    const result = await qualityFailure(ctxOf(), api);
+    assert.equal(result.outputs.action, 'fix');
+    assert.equal(result.outputs.round, '1');
+    const [call] = dispatches(api);
+    assert.equal(call.body.ref, 'main');
+    assert.equal(call.body.inputs.pr_number, '7');
+    assert.match(call.body.inputs.instructions, /`Quality Jobs \/ phpstan`, failed step `Run command`/);
+    assert.match(call.body.inputs.instructions, /gh run view 500 --repo octo\/app --log-failed/);
+    assert.doesNotMatch(call.body.inputs.instructions, /Validate quality result/);
+    const marker = api.calls.find((item) => item.method === 'POST' && item.path.endsWith('/comments'));
+    assert.match(marker.body.body, new RegExp(`<!-- quality-failure dispatched head=${HEAD} -->`));
+    assert.match(marker.body.body, /fix round 1 of 3/);
+  });
+
+  it('finds the pull request from the commit when the event lists none', async () => {
+    const api = qualityRepo();
+    api.request = ((request) => async (method, path, body) => (path === `/repos/octo/app/commits/${HEAD}/pulls`
+      ? { status: 200, data: [{ number: 8, state: 'closed', head: { sha: HEAD } }, { number: 7, state: 'open', head: { sha: HEAD } }], headers: new Headers() }
+      : request(method, path, body)))(api.request);
+    const result = await qualityFailure(ctxOf(workflowRun({ pull_requests: [] })), api);
+    assert.equal(result.outputs.pr_number, '7');
+    assert.equal(result.outputs.action, 'fix');
+  });
+
+  it('counts the rounds and still dispatches once they are used up, so PR Fix escalates', async () => {
+    const round = (n) => bot(`<!-- pr-fix round=${n} head=${OLD} -->`, `2026-01-0${n}T00:00:00Z`);
+    const second = await qualityFailure(ctxOf(), qualityRepo({ comments: [round(1)] }));
+    assert.equal(second.outputs.round, '2');
+    const api = qualityRepo({ comments: [round(1), round(2), round(3)] });
+    const spent = await qualityFailure(ctxOf(), api);
+    assert.equal(spent.outputs.action, 'fix');
+    assert.equal(dispatches(api).length, 1);
+    assert.match(spent.summary[0], /the 3 fix rounds are used up, so it escalates/);
+    const reset = await qualityFailure(ctxOf(), qualityRepo({ comments: [round(1), round(2), round(3), bot('<!-- pr-fix escalated -->', '2026-01-05T00:00:00Z')] }));
+    assert.equal(reset.outputs.round, '1');
+  });
+
+  it('dispatches nothing for a cancelled or successful run, another event, or a fork', async () => {
+    for (const run of [workflowRun({ conclusion: 'cancelled' }), workflowRun({ conclusion: 'success' }), workflowRun({ event: 'push' }), workflowRun({ head_repository: { full_name: 'evil/app' } })]) {
+      const api = qualityRepo();
+      const result = await qualityFailure(ctxOf(run), api);
+      assert.equal(result.outputs.action, 'skip');
+      assert.equal(api.calls.length, 0);
+    }
+  });
+
+  it('skips a pull request that is not opted in, escalated, or moved on', async () => {
+    const cases = [
+      pull({ head: { ref: 'chore/deps', sha: HEAD, repo: { full_name: REPO } } }),
+      pull({ labels: [{ name: 'ai:needs-human' }] }),
+      pull({ head: { ref: 'feat/jira-dev-1-login', sha: OLD, repo: { full_name: REPO } } })
+    ];
+    for (const pr of cases) {
+      const api = qualityRepo({ pr });
+      assert.equal((await qualityFailure(ctxOf(), api)).outputs.action, 'skip');
+      assert.equal(dispatches(api).length, 0);
+    }
+    const labelled = pull({ head: { ref: 'chore/deps', sha: HEAD, repo: { full_name: REPO } }, labels: [{ name: 'ai:auto-fix' }] });
+    assert.equal((await qualityFailure(ctxOf(), qualityRepo({ pr: labelled }))).outputs.action, 'fix');
+  });
+
+  it('waits for a pass already dispatched or running on the head', async () => {
+    for (const comments of [[bot(`<!-- quality-failure dispatched head=${HEAD} -->`)], [bot(`<!-- merge-decision repair-dispatched head=${HEAD} -->`)]]) {
+      const api = qualityRepo({ comments });
+      assert.match((await qualityFailure(ctxOf(), api)).summary[0], /already dispatched/);
+      assert.equal(dispatches(api).length, 0);
+    }
+    const running = qualityRepo({ fixRuns: [{ status: 'in_progress' }] });
+    assert.match((await qualityFailure(ctxOf(), running)).summary[0], /PR Fix pass running/);
+    assert.equal(dispatches(running).length, 0);
+  });
+
+  it('hands off cancelled, timed-out, and runner failures instead of fixing them', async () => {
+    const cases = [
+      [[job('Quality Jobs / phpstan', 'cancelled'), aggregate], /without a failed job to fix \(Quality Jobs \/ phpstan \(cancelled\)\)/],
+      [[job('E2E', 'timed_out'), phpstan], /cannot repair: E2E \(timed_out\)/],
+      [[job('E2E', 'failure', [['Set up job', 'failure']])], /E2E \(failed in Set up job\)/],
+      [[job('E2E', 'failure')], /E2E \(failed without a failed step\)/],
+      [[aggregate], /without a failed job to fix/]
+    ];
+    for (const [jobs, reason] of cases) {
+      const api = qualityRepo({ jobs });
+      const result = await qualityFailure(ctxOf(), api);
+      assert.equal(result.outputs.action, 'handoff');
+      assert.equal(result.outputs.handoff, 'true');
+      assert.match(result.outputs.repair_reason, reason);
+      assert.equal(dispatches(api).length, 0);
+    }
+    const custom = qualityRepo({ jobs: [job('Deploy', 'failure', [['Setup AWS', 'failure']])] });
+    assert.equal((await qualityFailure(ctxOf(workflowRun(), { 'infrastructure-steps': '^Setup AWS$' }), custom)).outputs.action, 'handoff');
+  });
+
+  it('fixes real failures next to jobs that fail-fast cancelled', async () => {
+    const api = qualityRepo({ jobs: [phpstan, job('Quality Jobs / pint', 'cancelled'), aggregate] });
+    assert.equal((await qualityFailure(ctxOf(), api)).outputs.action, 'fix');
+  });
+
+  it('hands off a failure the base branch already has', async () => {
+    const baseRuns = [{ id: 500, conclusion: 'failure' }, { id: 601, conclusion: 'cancelled' }, { id: 600, conclusion: 'failure', html_url: 'https://github.com/octo/app/actions/runs/600' }];
+    const api = qualityRepo({ baseRuns, baseJobs: [phpstan, aggregate] });
+    const result = await qualityFailure(ctxOf(), api);
+    assert.equal(result.outputs.action, 'handoff');
+    assert.match(result.outputs.repair_reason, /Quality Jobs \/ phpstan, which already fail on feat\/jira-dev-1 \(https:\/\/github\.com\/octo\/app\/actions\/runs\/600\)/);
+    assert.equal(dispatches(api).length, 0);
+    // Another job failing on the base (only the aggregate job is shared) leaves this failure to a fix pass.
+    const other = qualityRepo({ baseRuns, baseJobs: [job('Quality Jobs / pint', 'failure', [['Run command', 'failure']]), aggregate] });
+    assert.equal((await qualityFailure(ctxOf(), other)).outputs.action, 'fix');
+    const green = qualityRepo({ baseRuns: [{ id: 600, conclusion: 'success' }] });
+    assert.equal((await qualityFailure(ctxOf(), green)).outputs.action, 'fix');
+  });
+
+  it('hands off a head a fix pass already ran on, once', async () => {
+    const ran = bot(`<!-- pr-fix round=1 head=${HEAD} -->`);
+    const api = qualityRepo({ comments: [ran] });
+    const result = await qualityFailure(ctxOf(), api);
+    assert.equal(result.outputs.action, 'handoff');
+    assert.match(result.outputs.repair_reason, /a fix pass already ran on/);
+    const handedOff = qualityRepo({ comments: [ran, bot(`<!-- quality-failure handoff head=${HEAD} -->\n@alice`)] });
+    assert.match((await qualityFailure(ctxOf(), handedOff)).summary[0], /already handed off/);
+  });
+
+  it('retries without instructions for a caller without that input, and hands off when the workflow is missing', async () => {
+    const api = qualityRepo({ dispatch: { status: (body) => (body.inputs.instructions ? 422 : null) } });
+    api.request = ((request) => async (method, path, body) => {
+      if (method === 'POST' && path.endsWith('/dispatches') && !body.inputs.instructions) {
+        api.calls.push({ method, path, body });
+        return { status: 204, data: {}, headers: new Headers() };
+      }
+      return request(method, path, body);
+    })(api.request);
+    assert.equal((await qualityFailure(ctxOf(), api)).outputs.action, 'fix');
+    assert.deepEqual(dispatches(api).map((call) => Object.keys(call.body.inputs)), [['pr_number', 'instructions'], ['pr_number']]);
+    const missing = qualityRepo({ dispatch: { status: () => 404 } });
+    const result = await qualityFailure(ctxOf(), missing);
+    assert.equal(result.outputs.action, 'handoff');
+    assert.match(result.outputs.repair_reason, /pr-fix\.yml is not on main/);
+  });
+
+  it('lets merge-gate wait for the pass it dispatched', async () => {
+    const values = { 'pr-number': '7', 'human-approval-exempt-base-prefixes': 'feat/', 'fix-workflow': 'pr-fix.yml', 'fix-branch-prefixes': 'feat/' };
+    const api = fakeApi([
+      ['GET', /^\/repos\/octo\/app\/pulls\/7$/, pull()],
+      ['GET', /^\/repos\/octo\/app\/actions\/runs\?head_sha=/, { workflow_runs: [] }],
+      ['GET', /^\/repos\/octo\/app\/commits\/[0-9a-f]+\/check-runs/, { check_runs: [{ name: 'CI', status: 'completed', conclusion: 'failure', check_suite: { id: 1 } }] }],
+      ['GET', /^\/repos\/octo\/app\/issues\/7\/comments$/, [bot(`<!-- quality-failure dispatched head=${HEAD} -->`)]]
+    ]);
+    const result = await mergeGate(ctxFor(values), api, async () => {});
+    assert.equal(result.outputs.repair, undefined);
+    assert.match(result.summary[0], /pass dispatched for/);
   });
 });

@@ -135,6 +135,9 @@ flowchart TD
   push["Push to the PR branch"] --> ci["CI checks"]
   ci -->|"CI dispatches on the default branch"| cr["code-review.yml<br/>Code Review check run"]
   ci -->|"quality-mode separate"| qa["qa.yml<br/>AI QA check run"]
+  ci -->|"failed, workflow_run"| qf{"quality-failure.yml"}
+  qf -->|"project failure,<br/>dispatch with the failed jobs"| fix
+  qf -->|"cancelled, timed out, runner,<br/>or failing on the base"| qh["Handoff to the requester"]
   cr --> rev["Pull request review"]
   rev --> disp{"pr-feedback-dispatch.yml<br/>or quality-join.yml"}
   qa --> disp
@@ -152,6 +155,10 @@ flowchart TD
 ```
 
 - `pr-fix.yml` pushes with an App token, so CI and the code review run again and their review closes the loop.
+- A failed quality workflow dispatches no review or QA, so `quality-failure.yml` (on its `workflow_run`) dispatches
+  `pr-fix.yml` with the failed jobs as instructions, counted in the same fix rounds, and hands off instead of fixing a
+  cancelled, timed-out, or runner failure, a failure the base branch already has, or a head a pass already ran on. A
+  cancelled run (a newer push) dispatches nothing.
 - `quality-join` decides only once both the `Code Review` and `AI QA` check runs of the head completed, and records
   each decision in a `<!-- quality-join head=... -->` comment so it is dispatched once.
 - GitHub runs no checks on a conflicting head. After a merge into a release branch, the orchestrate-on-merge caller
@@ -316,4 +323,5 @@ calls `release.yml` with `update-major-tag: true`. Details: [Release Note](../RE
 | Milestone description | `<!-- ai-delivery requested-by=<login> -->`, `<!-- ai-delivery-dispatches stage=N send-backs=N -->` | The follow-up | Every stage, PR Fix, Merge Decision, Code Review, QA |
 | Handoff comment | `<!-- ai-resume stage=... state=open -->` (`resumed`, `resolved`), `<!-- ai-delivery blocked -->` | The follow-up, PR Fix, Merge Decision | `/ai-resume` |
 | PR comment | `<!-- quality-join head=<sha> ... -->`, `<!-- merge-decision redecide -->` | Quality join, `/ai-resume merge-decision` | Quality join, Merge Decision |
+| PR comment | `<!-- quality-failure dispatched head=<sha> -->`, `<!-- quality-failure handoff head=<sha> -->` | Quality failure | Quality failure, Merge Decision (a dispatched pass is waited for) |
 | Review issue body | `<!-- social-content:batch platform=<p> batch=<id> revision=<n> -->` and the manifest marker | Social content agents and publishers | `/adjust`, `/aprove`, scheduled publish runs |

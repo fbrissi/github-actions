@@ -1,7 +1,8 @@
 # pr-gate
 
 Deterministic gates and markers of the PR follow-up, with no AI involved. The reusable workflows
-[`pr-fix.yml`](../../README.md#pr-fix) and [`merge-decision.yml`](../../README.md#merge-decision) run it; call it
+[`pr-fix.yml`](../../README.md#pr-fix), [`merge-decision.yml`](../../README.md#merge-decision), and
+[`quality-failure.yml`](../../README.md#quality-failure) run it; call it
 directly to build your own variant of them, for example a wrapper that loads the App key and the AI keys at run time
 from a secret store instead of GitHub secrets (a reusable workflow only accepts secrets from the `secrets` context).
 
@@ -12,6 +13,7 @@ from a secret store instead of GitHub secrets (a reusable workflow only accepts 
 | `fix-finish` | `checks: write` | Completes the check run from `result`. |
 | `feedback-dispatch` | `actions: write`, `pull-requests: read` (the job's `GITHUB_TOKEN` is enough) | Routes the `pull_request_review` or `check_run` event to `fix-workflow` or `merge-workflow` with the rules of [PR Feedback Dispatch](../../README.md#pr-feedback-dispatch); [`pr-feedback-dispatch.yml`](../../README.md#pr-feedback-dispatch) runs it. |
 | `quality-join` | `actions: write`, `checks: read`, `pull-requests: write` (the job's `GITHUB_TOKEN` is enough) | Joins the `review-check-name` and `qa-check-name` check runs of the head commit, which separate workflows report, and decides once both have completed: `merge-workflow` when no reviewer's newest substantive review of the head asks for changes (replies to threads and `ignore-authors` never do) and QA passed, otherwise `fix-workflow`. Only check runs of `review-workflow` and `qa-workflow` runs dispatched on the default branch count. It records each decision after the dispatch with a `<!-- quality-join head=<sha> review-check=<id> qa-check=<id> reviews=<id> -->` bot comment, so a decision is dispatched once and a QA rerun or a new review decides again; serialize its jobs per pull request with a concurrency group. A check that ends without `success` or `failure` stops the join with a notice. `feedback-dispatch` runs it for each review when `qa-check-name` is set. |
+| `quality-failure` | `actions: write`, `checks: read`, `pull-requests: write` (the job's `GITHUB_TOKEN` is enough) | Reads the `workflow_run` event of a failed quality run and, with the rules of [Quality Failure](../../README.md#quality-failure), dispatches `fix-workflow` with `pr_number` and `instructions` (the failed jobs and steps) and posts `<!-- quality-failure dispatched head=<sha> -->` (output `action=fix`, `round`), or outputs `action=handoff`, `handoff=true`, and `repair_reason` for a failure a fix pass cannot repair (cancelled, timed out, runner or `infrastructure-steps` failure, also failing on the base branch, or a head a pass already ran on), or `action=skip`. `merge-gate` treats its marker like its own repair dispatch. |
 | `merge-dispatch` | `actions: write` (a GitHub App token, or the job's `GITHUB_TOKEN`) | Dispatches `merge-workflow` with `pr_number` on the default branch, so a merge decision skipped while a fix pass ran is decided again; nothing without `merge-workflow`, a notice when the workflow is not on the default branch. |
 | `merge-gate` | `actions`, `checks`, `issues`, `pull-requests`, and `statuses` read | Outputs `action` `decide` or `skip` with the rules of [Merge Decision](../../README.md#merge-decision); `request_review` is `true` when human approvals are missing, `handoff` is `true` when only unresolved review threads block it and no `fix-workflow` run is queued. Of the check runs of one App, workflow file, and name, only the newest counts. |
 | `merge-outcome` | none | Reads the harness output (`output-file`, default the ai-harness file) and the harness `outcome`, and outputs `result`: `merged`, `held`, or `not-evaluated` from the last `merge-risk-result:` line (older skills: the `PR #<n>: MERGE / HOLD` line; a failed harness without a result is `not-evaluated`). |
@@ -46,7 +48,7 @@ jobs:
 
 | Input | Default | Description |
 |---|---|---|
-| `command` | – (required) | `feedback-dispatch`, `quality-join`, `fix-gate`, `fix-record`, `fix-finish`, `merge-dispatch`, `merge-gate`, `merge-outcome`, `merge-record`, or `sibling-conflicts`. |
+| `command` | – (required) | `feedback-dispatch`, `quality-join`, `quality-failure`, `fix-gate`, `fix-record`, `fix-finish`, `merge-dispatch`, `merge-gate`, `merge-outcome`, `merge-record`, or `sibling-conflicts`. |
 | `github-token` | `github.token` | Token for the GitHub API (see the table above). |
 | `pr-number` | `""` | Pull request number. |
 | `opt-in-label` | `ai:auto-fix` | `fix-gate`: opt-in label. |
@@ -67,8 +69,11 @@ jobs:
 | `fix-workflow`, `ignore-authors`, `ignore-reply-authors`, `merge-check-name`, `qa-check-name` | `""` | `feedback-dispatch`: as the inputs of the same name of `pr-feedback-dispatch.yml`. `quality-join`: the same `fix-workflow`, `merge-workflow`, `ignore-authors`, and `qa-check-name`, with `review-check-name` (`Code Review`), `qa-workflow` (`qa.yml`), and `review-workflow` (`code-review.yml`). |
 | `fix-workflow` | `""` | `merge-gate`: the PR Fix caller; a queued run of it keeps unresolved threads from setting `handoff` while the pull request could get a pass (`opt-in-label` or `fix-branch-prefixes`, no `escalation-label`, under `max-rounds`) and has review feedback, not by `ignore-authors`, newer than its last fix round. A blocked pull request (conflicts, failed CI checks or statuses) sets `repair=fix` when such a pass could run on its head and none was dispatched for that head yet (a bot `repair-dispatched` marker), and `repair=handoff` otherwise or for a failed AI check (`Code Review`, `AI QA`, `PR Fix`) or a person's standing request for changes; `repair_reason` says what blocks it. A bot's request for changes counts only on the head it reviewed. |
 | `fix-branch-prefixes` | `""` | `merge-gate`: the `branch-prefixes` of the PR Fix caller. |
+| `opt-in-label`, `branch-prefixes`, `max-rounds`, `escalation-label`, `check-name`, `fix-workflow` | as above | `quality-failure`: the values of the PR Fix caller; `fix-workflow` is the PR Fix caller it dispatches. |
+| `infrastructure-steps` | `""` | `quality-failure`: regular expression of step names whose failure is handed off; empty uses `^(Set up job\|Initialize containers\|Complete job\|Post .+)$`. |
+| `ignore-jobs` | `""` | `quality-failure`: regular expression of job names that never count, such as an aggregate job. |
 
-Outputs: `action`, `pr_number`, `round`, `head_ref`, `head_sha`, `base_ref`, `base_sha`, `check_run_id`,
+Outputs (`quality-failure`: `action`, `pr_number`, `head_sha`, `round`, `handoff`, `repair_reason`): `action`, `pr_number`, `round`, `head_ref`, `head_sha`, `base_ref`, `base_sha`, `check_run_id`,
 `required_approvals`, `request_review`, `handoff`, `repair`, `repair_reason`, and `result`.
 
 The script uses Node.js (installed with actions/setup-node when the runner has none) and no dependencies. Run the

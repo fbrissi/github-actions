@@ -10,7 +10,8 @@ const NAMES = [
   'command', 'fix-branch-prefixes', 'pr-number', 'opt-in-label', 'branch-prefixes', 'max-rounds', 'escalation-label', 'check-name',
   'required-human-approvals', 'human-approval-exempt-base-prefixes', 'human-approval-exempt-authors', 'approval-labels', 'hold-labels', 'round', 'start-sha', 'outcome',
   'head-sha', 'result', 'check-run-id', 'merge-workflow', 'fix-workflow', 'ignore-authors', 'ignore-reply-authors',
-  'merge-check-name', 'output-file', 'qa-check-name', 'review-check-name', 'qa-workflow', 'review-workflow', 'base-ref'
+  'merge-check-name', 'output-file', 'qa-check-name', 'review-check-name', 'qa-workflow', 'review-workflow', 'base-ref',
+  'infrastructure-steps', 'ignore-jobs'
 ];
 
 export const envName = (name) => `PR_GATE_${name.toUpperCase().replaceAll('-', '_')}`;
@@ -273,7 +274,11 @@ async function fixQueued(ctx, api, pr, reviews, comments) {
 // request they serve, so the marker, not the fix workflow's queue, is what ties the pass to this pull request.
 // Otherwise (no fix workflow, not opted in, escalated, out of rounds, or a pass already ran on this head and left the
 // block) a person is told instead of the pull request waiting silently.
-const REPAIR_DISPATCHED = (head) => [`<!-- merge-decision repair-dispatched head=${head} -->`, `<!-- merge-decision conflicts-dispatched head=${head} -->`];
+const REPAIR_DISPATCHED = (head) => [
+  `<!-- merge-decision repair-dispatched head=${head} -->`,
+  `<!-- merge-decision conflicts-dispatched head=${head} -->`,
+  `<!-- quality-failure dispatched head=${head} -->`
+];
 async function repairRoute(ctx, pr, comments) {
   const workflow = ctx['fix-workflow'];
   if (!workflow) return 'handoff';
@@ -727,7 +732,166 @@ export async function siblingConflicts(ctx, api, sleep = pause) {
   return { outputs: { conflicting: conflicting.join(',') }, summary, ...(notices.length > 0 ? { notice: notices.join(' ') } : {}) };
 }
 
+const DEFAULT_INFRASTRUCTURE_STEPS = '^(Set up job|Initialize containers|Complete job|Post .+)$';
+const MAX_LISTED_JOBS = 20;
+const QUALITY_HANDOFF = (head) => `<!-- quality-failure handoff head=${head} -->`;
+const plain = (text = '', length = 120) => {
+  const value = String(text).replace(/[`\r\n]+/g, ' ').trim();
+  return value.length > length ? `${value.slice(0, length - 1)}…` : value;
+};
+
+function pattern(ctx, name, fallback = '') {
+  const source = ctx[name] || fallback;
+  if (!source) return null;
+  try {
+    return new RegExp(source);
+  } catch (error) {
+    throw new Error(`'${name}' is not a valid regular expression: ${error.message}`);
+  }
+}
+
+// Failed jobs of the attempt of a run, split into failures a fix pass can repair (a failed step that runs project
+// code) and failures of the runner or the infrastructure: a job that was cancelled, timed out, or failed in a setup
+// step or without a failed step. Jobs matching `ignore-jobs` (an aggregate job that fails whenever another does) never
+// count.
+async function runFailures(api, repo, run, ignoreJobs, infrastructureSteps) {
+  const attempt = run.run_attempt ?? 1;
+  const jobs = (await paginateKey(api, `/repos/${repo}/actions/runs/${run.id}/attempts/${attempt}/jobs`, 'jobs'))
+    .filter((job) => !ignoreJobs?.test(job.name ?? ''));
+  const failures = [];
+  const cancelled = [];
+  const infrastructure = [];
+  for (const job of jobs) {
+    if (job.conclusion === 'cancelled') {
+      cancelled.push(`${plain(job.name)} (cancelled)`);
+      continue;
+    }
+    if (['timed_out', 'startup_failure'].includes(job.conclusion)) {
+      infrastructure.push(`${plain(job.name)} (${job.conclusion})`);
+      continue;
+    }
+    if (job.conclusion !== 'failure') continue;
+    const steps = (job.steps ?? []).filter((step) => step.conclusion === 'failure').map((step) => step.name ?? '');
+    const project = steps.filter((name) => !infrastructureSteps.test(name));
+    if (project.length > 0) failures.push({ name: job.name ?? '', steps: project, url: job.html_url ?? '' });
+    else infrastructure.push(`${plain(job.name)} (${steps.length > 0 ? `failed in ${steps.map((step) => plain(step)).join(', ')}` : 'failed without a failed step'})`);
+  }
+  return { failures, cancelled, infrastructure };
+}
+
+// The newest completed run of the same workflow on the base branch (its pushes, or the pull requests from it), so a
+// failure the base already has is never sent to a fix pass of a pull request that cannot repair it.
+async function baseRun(api, repo, run, base) {
+  if (!run.workflow_id || !base) return null;
+  const { data } = await api.request('GET', `/repos/${repo}/actions/workflows/${run.workflow_id}/runs?branch=${encodeURIComponent(base)}&status=completed&per_page=20`);
+  return (data?.workflow_runs ?? []).find((item) => item.id !== run.id && ['success', 'failure'].includes(item.conclusion)) ?? null;
+}
+
+function failureInstructions(run, repo, head, failures) {
+  const listed = failures.slice(0, MAX_LISTED_JOBS).map((failure) => `- \`${plain(failure.name)}\`, failed step ${failure.steps.map((step) => `\`${plain(step)}\``).join(', ')}${failure.url ? `: ${failure.url}` : ''}`);
+  if (failures.length > MAX_LISTED_JOBS) listed.push(`- and ${failures.length - MAX_LISTED_JOBS} more failed jobs in the run.`);
+  return [
+    `The \`${plain(run.name || 'quality')}\` workflow failed on the head commit ${head} (${run.html_url ?? `run ${run.id}`}). Failed jobs:`,
+    ...listed,
+    '',
+    `Read the log of each failed job (\`gh run view ${run.id} --repo ${repo} --log-failed\`), find the root cause in this pull request's code, tests, or dependencies, fix it with the smallest change, run the same check locally where you can, and push. Never skip, weaken, or delete a check or a test to make it pass. When a failure is not caused by the repository (an advisory without a fixed version, a runner, network, or credential problem), push nothing for it and say so in one pull request comment.`
+  ].join('\n');
+}
+
+// A failed quality workflow of an opted-in pull request otherwise stalls the flow: its success is what dispatches the
+// review and QA whose join dispatches the fix. The workflow_run event of that failure dispatches `fix-workflow` with the
+// failed jobs as instructions, within the fix rounds (fix-gate escalates once they are used up). It hands off instead of
+// fixing what a pass cannot repair (a cancelled, timed-out, or runner failure, a failure the base branch already has,
+// or a head a pass already ran on), and does nothing for a cancelled run (a newer push superseded it).
+export async function qualityFailure(ctx, api) {
+  const { repo, eventName, event = {} } = ctx;
+  const run = event.workflow_run ?? {};
+  const name = plain(run.name || 'The workflow');
+  if (eventName && eventName !== 'workflow_run') return skip(`unsupported event ${eventName}.`);
+  if (run.conclusion !== 'failure') return skip(`${name} ended ${run.conclusion ?? 'without a conclusion'}; only a failure dispatches a fix.`);
+  if (run.event !== 'pull_request') return skip(`${name} ran for a ${run.event} event, not a pull request.`);
+  if (run.head_repository?.full_name && run.head_repository.full_name !== repo) return skip(`${name} ran for a fork.`);
+  const fixWorkflow = ctx['fix-workflow'];
+  if (!WORKFLOW_FILE.test(fixWorkflow)) throw new Error(`'fix-workflow' must be a workflow file name, got '${fixWorkflow}'.`);
+  const ignoreJobs = pattern(ctx, 'ignore-jobs');
+  const infrastructureSteps = pattern(ctx, 'infrastructure-steps', DEFAULT_INFRASTRUCTURE_STEPS);
+  const head = run.head_sha;
+
+  let number = (run.pull_requests ?? []).find((item) => item.head?.sha === head)?.number;
+  if (!number) {
+    const { data } = await api.request('GET', `/repos/${repo}/commits/${head}/pulls`);
+    number = (data ?? []).find((item) => item.state === 'open' && item.head?.sha === head)?.number;
+  }
+  if (!number) return skip(`no open pull request has ${head} as its head.`);
+  const { data: pr } = await api.request('GET', `/repos/${repo}/pulls/${number}`);
+  if (pr.head.sha !== head) return skip(`PR #${number} moved on from ${head}; its new head runs ${name} again.`);
+  const comments = await api.paginate(`/repos/${repo}/issues/${number}/comments`);
+  const standing = fixStanding(ctx, pr, comments, words(ctx['branch-prefixes']));
+  if (standing.reason) return skip(standing.reason);
+
+  const outputs = { action: 'skip', pr_number: String(number), head_sha: head };
+  const botMarked = (markers) => comments.some((comment) => comment.user?.type === 'Bot' && markers.some((marker) => comment.body?.includes(marker)));
+  if (botMarked([QUALITY_HANDOFF(head)])) return { ...skip(`PR #${number} was already handed off for ${head}.`), outputs };
+  const handoff = (reason) => ({
+    outputs: { ...outputs, action: 'handoff', handoff: 'true', repair_reason: reason },
+    summary: [`handoff: ${reason}.`],
+    notice: `${reason}.`
+  });
+  if (standing.markers.some((comment) => comment.body.match(FIX_MARKER)[2] === head)) {
+    return handoff(`${name} still fails on ${head}, which a fix pass already ran on`);
+  }
+  if (botMarked(REPAIR_DISPATCHED(head))) return { ...skip(`a fix pass was already dispatched for ${head}.`), outputs };
+  const fixName = ctx['check-name'] || 'PR Fix';
+  const fixRuns = await paginateKey(api, `/repos/${repo}/commits/${head}/check-runs?check_name=${encodeURIComponent(fixName)}&filter=latest`, 'check_runs');
+  if (fixRuns.some((check) => check.status !== 'completed')) return { ...skip(`the ${fixName} pass running on ${head} pushes a new head.`), outputs };
+
+  const { failures, cancelled, infrastructure } = await runFailures(api, repo, run, ignoreJobs, infrastructureSteps);
+  if (infrastructure.length > 0) {
+    return handoff(`${name} failed on ${head} for reasons a fix pass cannot repair: ${infrastructure.join('; ')}`);
+  }
+  if (failures.length === 0) {
+    return handoff(`${name} failed on ${head} without a failed job to fix${cancelled.length > 0 ? ` (${cancelled.join('; ')})` : ''}`);
+  }
+  const base = await baseRun(api, repo, run, pr.base.ref);
+  if (base?.conclusion === 'failure') {
+    const onBase = await runFailures(api, repo, base, ignoreJobs, infrastructureSteps);
+    const baseJobs = new Set([...onBase.failures.map((failure) => failure.name)]);
+    const shared = failures.filter((failure) => baseJobs.has(failure.name)).map((failure) => plain(failure.name));
+    if (shared.length > 0) {
+      return handoff(`${name} fails on ${head} in ${shared.join(', ')}, which already fail on ${pr.base.ref} (${base.html_url ?? `run ${base.id}`}); fix the base branch first`);
+    }
+  }
+
+  const maxRounds = Number(ctx['max-rounds'] || 3);
+  const instructions = failureInstructions(run, repo, head, failures);
+  const { data: repository } = await api.request('GET', `/repos/${repo}`);
+  const dispatch = (inputs) => api.request('POST', `/repos/${repo}/actions/workflows/${fixWorkflow}/dispatches`, { ref: repository.default_branch, inputs });
+  try {
+    try {
+      await dispatch({ pr_number: String(number), instructions });
+    } catch (error) {
+      // A caller without an `instructions` input rejects it; its pass still reads the failed checks.
+      if (error.status !== 422) throw error;
+      await dispatch({ pr_number: String(number) });
+    }
+  } catch (error) {
+    if (error.status !== 404) throw error;
+    return handoff(`${name} failed on ${head}, and ${fixWorkflow} is not on ${repository.default_branch}, so no fix pass was dispatched`);
+  }
+  const round = standing.rounds >= maxRounds
+    ? `the ${maxRounds} fix rounds are used up, so it escalates`
+    : `fix round ${standing.rounds + 1} of ${maxRounds}`;
+  const jobs = failures.slice(0, MAX_LISTED_JOBS).map((failure) => `\`${plain(failure.name)}\``).join(', ');
+  const body = `<!-- quality-failure dispatched head=${head} -->\n${name} failed on ${head.slice(0, 7)} (${jobs}): dispatched ${fixWorkflow}, ${round}.`;
+  await api.request('POST', `/repos/${repo}/issues/${number}/comments`, { body });
+  return {
+    outputs: { ...outputs, action: 'fix', round: String(standing.rounds + 1) },
+    summary: [`${name} failed on ${head}: dispatched ${fixWorkflow} for PR #${number}, ${round}.`]
+  };
+}
+
 const COMMANDS = {
+  'quality-failure': qualityFailure,
   'sibling-conflicts': siblingConflicts,
   'fix-gate': fixGate,
   'fix-record': fixRecord,
@@ -745,7 +909,7 @@ export async function main(env = process.env, api = null) {
   const command = COMMANDS[ctx.command];
   if (!command) throw new Error(`Unsupported command '${ctx.command}'. Use ${Object.keys(COMMANDS).join(', ')}.`);
   const client = api ?? createClient({ token: env.GITHUB_TOKEN ?? '', apiUrl: env.GITHUB_API_URL || undefined, graphqlUrl: env.GITHUB_GRAPHQL_URL || '' });
-  if (ctx.command === 'feedback-dispatch') ctx.event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
+  if (ctx.command === 'feedback-dispatch' || ctx.command === 'quality-failure') ctx.event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
   const result = await command(ctx, client);
   if (result.notice) console.log(`::notice::${result.notice.replace(/\r?\n/g, ' ')}`);
   for (const line of result.summary) console.log(line);
