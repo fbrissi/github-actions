@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { apply, branches, decide, envName, inspect, main, runGit } from './main.mjs';
+import { apply, branches, command, decide, envName, inspect, main, parseBranchUpdateCommand, plan, responsible, runGit, suggest } from './main.mjs';
 
 let root;
 let work;
@@ -260,5 +260,244 @@ describe('main', () => {
     const apiEnv = { RUNNER_TEMP: root, GITHUB_REPOSITORY: 'o/r', [envName('command')]: 'apply', [envName('target')]: 'release/x', [envName('status')]: 'conflict', [envName('source-sha')]: 'a'.repeat(40), [envName('target-sha')]: 'b'.repeat(40) };
     await assert.rejects(main(apiEnv, { request: async () => ({ data: [] }) }), /branches conflict/);
     await assert.rejects(main({ [envName('command')]: 'nope' }, {}), /Unsupported command/);
+  });
+});
+
+describe('plan, suggest, and command', () => {
+  const SHA = { main: '1'.repeat(40), 'release/x': '2'.repeat(40), 'feature/y': '3'.repeat(40) };
+  const pullRequest = (overrides = {}) => ({
+    number: 7, state: 'open', body: 'Implements #3.\n\nRequested by @owner', user: { login: 'agent[bot]', type: 'Bot' },
+    requested_reviewers: [{ login: 'reviewer', type: 'User' }, { login: 'copilot[bot]', type: 'Bot' }],
+    head: { ref: 'feature/y', sha: SHA['feature/y'], repo: { full_name: 'o/r' } },
+    base: { ref: 'release/x', sha: SHA['release/x'], repo: { full_name: 'o/r', default_branch: 'main' } },
+    ...overrides
+  });
+  // `missing` maps `<from>...<to>` (branch names) to the commits `to` has that `from` lacks.
+  const fakeApi = ({ pr = pullRequest(), missing = {}, comments = [], role = 'write', fail = {} } = {}) => {
+    const calls = [];
+    const shaName = Object.fromEntries(Object.entries(SHA).map(([name, sha]) => [sha, name]));
+    return {
+      calls,
+      async request(method, path, body) {
+        calls.push({ method, path, body });
+        const key = `${method} ${path.split('?')[0]}`;
+        if (fail[key]) {
+          const error = new Error(`refused ${fail[key]}`);
+          error.status = fail[key];
+          throw error;
+        }
+        if (/^GET \/repos\/o\/r\/pulls\/\d+$/.test(key)) return { data: typeof pr === 'function' ? pr(path) : pr };
+        const ref = /^GET \/repos\/o\/r\/git\/ref\/heads\/(.+)$/.exec(key);
+        if (ref) return { data: { object: { sha: SHA[ref[1]] } } };
+        const compare = /^GET \/repos\/o\/r\/compare\/([0-9a-f]+)\.\.\.([0-9a-f]+)$/.exec(key);
+        if (compare) return { data: { ahead_by: missing[`${shaName[compare[1]]}...${shaName[compare[2]]}`] ?? 0 } };
+        if (/\/collaborators\/.+\/permission$/.test(key)) return { data: { permission: role === 'maintain' ? 'write' : role, role_name: role } };
+        return { data: { id: 1 } };
+      },
+      async paginate(path) {
+        calls.push({ method: 'PAGINATE', path });
+        return comments;
+      }
+    };
+  };
+  const ctx = (overrides = {}) => ({ repo: 'o/r', mention: '', 'base-source': 'main', 'base-prefixes': 'release/', runUrl: 'https://run', ...overrides });
+  const posts = (api) => api.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/comments'));
+
+  describe('responsible', () => {
+    it('mentions the requester, human reviewers, and extra logins, never bots, else the human author', () => {
+      assert.deepEqual(responsible(pullRequest(), '@extra dependabot[bot]'), ['owner', 'reviewer', 'extra']);
+      assert.deepEqual(responsible(pullRequest({ body: 'Requested by @agent[bot]', requested_reviewers: [], user: { login: 'author', type: 'User' } })), ['author']);
+      assert.deepEqual(responsible(pullRequest({ body: '', requested_reviewers: [] })), []);
+    });
+  });
+
+  describe('plan', () => {
+    it('plans both steps when the release base is behind main, even if the head contains the base', async () => {
+      const { outputs } = await plan(ctx({ 'pull-request': '7' }), fakeApi({ missing: { 'release/x...main': 2 } }));
+      assert.equal(outputs.planned, 'true');
+      assert.deepEqual([outputs['base-update'], outputs['base-source'], outputs['base-target'], outputs['base-behind']], ['true', 'main', 'release/x', '2']);
+      assert.deepEqual([outputs['head-update'], outputs['head-source'], outputs['head-target'], outputs['head-behind']], ['true', 'release/x', 'feature/y', '0']);
+      assert.deepEqual([outputs['source-sha'], outputs['base-sha'], outputs['head-sha']], [SHA.main, SHA['release/x'], SHA['feature/y']]);
+      assert.equal(outputs.mentions, 'owner reviewer');
+    });
+
+    it('plans only the head step when only the head is behind its base', async () => {
+      const { outputs } = await plan(ctx(), fakeApi({ missing: { 'feature/y...release/x': 3 } }), 7);
+      assert.equal(outputs['base-update'], 'false');
+      assert.equal(outputs['base-target'], '');
+      assert.deepEqual([outputs['head-update'], outputs['head-behind']], ['true', '3']);
+    });
+
+    it('plans nothing when nothing is behind', async () => {
+      const { outputs } = await plan(ctx(), fakeApi(), 7);
+      assert.equal(outputs.planned, 'false');
+      assert.equal(outputs.reason, '');
+    });
+
+    it('never updates the default branch and only bases that match the prefixes', async () => {
+      const onMain = pullRequest({ base: { ref: 'main', sha: SHA.main, repo: { full_name: 'o/r', default_branch: 'main' } } });
+      const api = fakeApi({ pr: onMain, missing: { 'feature/y...main': 1 } });
+      const main = await plan(ctx(), api, 7);
+      assert.equal(main.outputs['base-update'], 'false');
+      assert.deepEqual([main.outputs['head-source'], main.outputs['head-target']], ['main', 'feature/y']);
+      assert.equal(main.outputs['source-sha'], '');
+      assert.equal(api.calls.filter((call) => call.path.includes('/compare/')).length, 1);
+
+      const other = await plan(ctx({ 'base-prefixes': 'hotfix/' }), fakeApi({ missing: { 'release/x...main': 2 } }), 7);
+      assert.equal(other.outputs.planned, 'false');
+      assert.equal(other.outputs['source-sha'], '');
+
+      const headIsDefault = pullRequest({ head: { ref: 'main', sha: SHA.main, repo: { full_name: 'o/r' } } });
+      assert.match((await plan(ctx(), fakeApi({ pr: headIsDefault }), 7)).outputs.reason, /default branch/);
+    });
+
+    it('skips closed pull requests and heads in forks', async () => {
+      assert.match((await plan(ctx(), fakeApi({ pr: pullRequest({ state: 'closed' }) }), 7)).outputs.reason, /not open/);
+      const fork = pullRequest({ head: { ref: 'feature/y', sha: SHA['feature/y'], repo: { full_name: 'someone/r' } } });
+      const result = await plan(ctx(), fakeApi({ pr: fork, missing: { 'feature/y...release/x': 3 } }), 7);
+      assert.match(result.outputs.reason, /fork/);
+      assert.equal(result.outputs.planned, 'false');
+    });
+
+    it('rejects an invalid pull request number', async () => {
+      await assert.rejects(plan(ctx({ 'pull-request': 'x' }), fakeApi()), /Invalid pull request number/);
+    });
+  });
+
+  describe('suggest', () => {
+    const event = (run = {}) => ({ workflow_run: { name: 'Quality Checks', html_url: 'https://run/1', conclusion: 'failure', event: 'pull_request', pull_requests: [{ number: 7 }], ...run } });
+
+    it('comments the plan once per state, mentioning the responsible people', async () => {
+      const api = fakeApi({ missing: { 'release/x...main': 2, 'feature/y...release/x': 1 } });
+      const result = await suggest(ctx({ event: event() }), api);
+      assert.equal(result.outputs.suggested, '7');
+      const body = posts(api)[0].body.body;
+      assert.match(body, new RegExp(`^<!-- branch-update-suggest head=${SHA['feature/y']} base=${SHA['release/x']} source=${SHA.main} -->`));
+      assert.match(body, /^@owner @reviewer \[Quality Checks\]\(https:\/\/run\/1\) failed/m);
+      assert.doesNotMatch(body, /copilot|agent\[bot\]/);
+      assert.match(body, /`release\/x` is 2 commits behind `main`/);
+      assert.match(body, /`feature\/y` is 1 commit behind `release\/x`/);
+      assert.match(body, /comments `\/branch-update`/);
+      assert.match(body, /1\. `main` → `release\/x`\n2\. `release\/x` → `feature\/y`/);
+      assert.match(body, /never forced/);
+    });
+
+    it('does not repeat a suggestion a bot already posted for the same state', async () => {
+      const marker = `<!-- branch-update-suggest head=${SHA['feature/y']} base=${SHA['release/x']} source=${SHA.main} -->`;
+      const api = fakeApi({ missing: { 'release/x...main': 2 }, comments: [{ user: { type: 'Bot' }, body: `${marker}\nold` }] });
+      const result = await suggest(ctx({ event: event() }), api);
+      assert.equal(result.outputs.suggested, '');
+      assert.deepEqual(posts(api), []);
+      const spoofed = fakeApi({ missing: { 'release/x...main': 2 }, comments: [{ user: { type: 'User' }, body: marker }] });
+      assert.equal((await suggest(ctx({ event: event() }), spoofed)).outputs.suggested, '7');
+    });
+
+    for (const [name, run] of [['a successful run', { conclusion: 'success' }], ['a cancelled run', { conclusion: 'cancelled' }], ['a push run', { event: 'push' }], ['a run without pull requests', { pull_requests: [] }]]) {
+      it(`ignores ${name}`, async () => {
+        const api = fakeApi({ missing: { 'release/x...main': 2 } });
+        const result = await suggest(ctx({ event: event(run) }), api);
+        assert.equal(result.outputs.suggested, '');
+        assert.deepEqual(api.calls, []);
+      });
+    }
+
+    it('skips forks and pull requests with nothing behind, and keeps going when one fails', async () => {
+      const fork = pullRequest({ head: { ref: 'feature/y', sha: SHA['feature/y'], repo: { full_name: 'someone/r' } } });
+      const forkApi = fakeApi({ pr: fork, missing: { 'feature/y...release/x': 3 } });
+      assert.equal((await suggest(ctx({ event: event() }), forkApi)).outputs.suggested, '');
+      assert.deepEqual(posts(forkApi), []);
+      const quiet = fakeApi();
+      assert.equal((await suggest(ctx({ event: event() }), quiet)).outputs.suggested, '');
+      assert.deepEqual(posts(quiet), []);
+
+      const pr = (path) => (path.endsWith('/8') ? (() => { throw Object.assign(new Error('gone'), { status: 404 }); })() : pullRequest());
+      const mixed = fakeApi({ pr, missing: { 'feature/y...release/x': 1 } });
+      const result = await suggest(ctx({ event: event({ pull_requests: [{ number: 8 }, { number: 7 }] }) }), mixed);
+      assert.equal(result.outputs.suggested, '7');
+      assert.match(result.warnings[0], /#8: gone/);
+    });
+
+    it('reads the event from GITHUB_EVENT_PATH', async () => {
+      const file = join(root, 'event.json');
+      writeFileSync(file, JSON.stringify(event({ conclusion: 'success' })));
+      const result = await suggest(ctx({ eventPath: file }), fakeApi());
+      assert.match(result.summary[0], /concluded success/);
+    });
+  });
+
+  describe('command', () => {
+    const event = (body = '/branch-update', user = { login: 'filipe', type: 'User' }, issue = { number: 7, pull_request: {} }) => ({ action: 'created', comment: { id: 99, body, user }, issue });
+
+    it('matches only `/branch-update` alone on the first line', () => {
+      assert.deepEqual(parseBranchUpdateCommand('/branch-update'), { instructions: '' });
+      assert.deepEqual(parseBranchUpdateCommand('/branch-update  \r\nkeep the lock file\nand the migrations'), { instructions: 'keep the lock file\nand the migrations' });
+      for (const body of ['/branch-update now', ' /branch-update', '/branch-updates', 'please /branch-update', 'text\n/branch-update', '']) {
+        assert.equal(parseBranchUpdateCommand(body), null, body);
+      }
+    });
+
+    it('outputs the steps in order with the instructions, reacts, and replies with the run', async () => {
+      const api = fakeApi({ missing: { 'release/x...main': 2 } });
+      const { outputs } = await command(ctx({ event: event('/branch-update\nfocus on the lock file') }), api);
+      assert.equal(outputs.run, 'true');
+      assert.equal(outputs.instructions, 'focus on the lock file');
+      assert.deepEqual([outputs['base-source'], outputs['base-target'], outputs['head-source'], outputs['head-target']], ['main', 'release/x', 'release/x', 'feature/y']);
+      assert.equal(outputs.mentions, 'filipe owner reviewer');
+      assert.ok(api.calls.some((call) => call.path === '/repos/o/r/issues/comments/99/reactions' && call.body.content === 'eyes'));
+      const reply = posts(api).at(-1).body.body;
+      assert.match(reply, /^<!-- branch-update-command -->\n@filipe running Branch Update/);
+      assert.match(reply, /1\. `main` → `release\/x`\n2\. `release\/x` → `feature\/y`/);
+      assert.match(reply, /Run: https:\/\/run/);
+      assert.ok(!api.calls.some((call) => ['PATCH', 'PUT'].includes(call.method) || call.path.includes('/merges') || call.path.includes('/git/refs')));
+    });
+
+    it('replies and does not run when the commenter lacks write permission', async () => {
+      for (const role of ['read', 'triage', 'none']) {
+        const api = fakeApi({ role, missing: { 'release/x...main': 2 } });
+        const { outputs } = await command(ctx({ event: event() }), api);
+        assert.equal(outputs.run, 'false');
+        assert.match(posts(api)[0].body.body, new RegExp(`needs write, maintain, or admin permission; you have ${role}`));
+        assert.ok(!api.calls.some((call) => call.path.includes('/compare/')));
+      }
+      assert.equal((await command(ctx({ event: event() }), fakeApi({ role: 'maintain', missing: { 'feature/y...release/x': 1 } }))).outputs.run, 'true');
+    });
+
+    it('replies when nothing is behind or the pull request cannot be updated', async () => {
+      const api = fakeApi();
+      const { outputs } = await command(ctx({ event: event() }), api);
+      assert.equal(outputs.run, 'false');
+      assert.match(posts(api)[0].body.body, /nothing to update: `feature\/y` already contains `release\/x`, and `release\/x` already contains `main`/);
+      const closed = fakeApi({ pr: pullRequest({ state: 'closed' }) });
+      assert.equal((await command(ctx({ event: event() }), closed)).outputs.run, 'false');
+      assert.match(posts(closed)[0].body.body, /nothing to update: the pull request is not open/);
+    });
+
+    it('ignores bots, other comments, issues, and edits without calling the API', async () => {
+      for (const evt of [
+        event('/branch-update', { login: 'agent[bot]', type: 'Bot' }),
+        event('/branch-update', { login: 'github-actions', type: 'User' }),
+        event('/branch-update please'),
+        event('/branch-update', undefined, { number: 7 }),
+        { ...event(), action: 'edited' }
+      ]) {
+        const api = fakeApi({ missing: { 'release/x...main': 2 } });
+        const { outputs } = await command(ctx({ event: evt }), api);
+        assert.equal(outputs.run, 'false');
+        assert.deepEqual(api.calls, []);
+      }
+    });
+
+    it('runs through main with outputs for the workflow', async () => {
+      const file = join(root, 'event.json');
+      const outputFile = join(root, 'github-output');
+      writeFileSync(file, JSON.stringify(event('/branch-update\nline one\nline two')));
+      const env = { GITHUB_OUTPUT: outputFile, GITHUB_EVENT_PATH: file, GITHUB_REPOSITORY: 'o/r', RUNNER_TEMP: root, [envName('command')]: 'command', [envName('base-prefixes')]: 'release/' };
+      await main(env, fakeApi({ missing: { 'release/x...main': 2 } }));
+      const written = readFileSync(outputFile, 'utf8');
+      assert.match(written, /^run=true$/m);
+      assert.match(written, /^base-target=release\/x$/m);
+      assert.match(written, /^head-target=feature\/y$/m);
+      assert.match(written, /^instructions<<(EOF_[0-9a-f]+)\nline one\nline two\n\1$/m);
+    });
   });
 });
