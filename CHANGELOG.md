@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.35.1
+
+- **branch-update:** an update refused by a repository rule or branch protection (a 403 or 422 that names a rule, a
+  protected branch, or a pull request, such as a `release/*` ruleset that requires pull requests and has no bypass for
+  the App) no longer ends `blocked`: `apply` opens a pull request from the source branch itself into the target (no new
+  branch, nothing forced), or reuses the open one, with the agent report, the inspected SHAs, a marker, and the
+  mentions. The new result `pull-request` succeeds and sets the new `pull-request-url` output (also on
+  `branch-update.yml`, and `base-pull-request-url` on `branch-update-command.yml`). Other refusals, and a refused pull
+  request, stay `blocked`. In `/branch-update`, a step 1 that ends `pull-request` stops step 2, and the new `handoff`
+  command tells the task pull request which pull request to merge before commenting `/branch-update` again; the
+  suggestion and the command reply say so.
+- **branch-update:** new input `protected-targets` (default `main develop`) on the action and on `branch-update.yml`,
+  `branch-update-suggest.yml`, and `branch-update-command.yml`. `inspect` and `apply` refuse a target in the list, and
+  always the repository's default branch, with a clear error before any agent runs or any write; `plan` never plans a
+  step into one, and a protected base skips step 1 with the reason in the new `base-skipped` output, the reply, and the
+  suggestion. A dispatch with `target: develop` can no longer push unreviewed commits into a branch that mirrors `main`.
+  Callers where `develop` is a working branch pass `protected-targets: main`.
+
 ## v1.35.0
 
 - **branch-update:** new reusable workflows `branch-update-suggest.yml` and `branch-update-command.yml`, and new

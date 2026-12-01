@@ -236,7 +236,10 @@ The push starts the pull request loop like any other push. Details: [Complement]
 ## Branch update
 
 Branches are never updated on their own. When a pull request's checks fail and its base is behind `main` (a `release/`
-base) or its head behind its base, the suggestion asks a person to run `/branch-update`.
+base) or its head behind its base, the suggestion asks a person to run `/branch-update`. A branch in
+`protected-targets` (default `main develop`) or the default branch is never a target. When a ruleset requires pull
+requests for the release base, step 1 opens a pull request `main` → base instead, and step 2 waits until a person merges
+it and comments `/branch-update` again.
 
 ```mermaid
 sequenceDiagram
@@ -251,10 +254,15 @@ sequenceDiagram
   P->>GH: /branch-update [instructions]
   GH->>Co: issue_comment created
   Co->>GH: Check permission, react eyes, reply with the steps
-  Co->>BU: Step 1: main into the release base (when behind)
-  BU->>BU: Inspect, AI safety review, apply without force
-  Co->>BU: Step 2: base into the head (only if step 1 updated or was not needed)
-  BU->>GH: Result comment; the push re-runs the checks
+  Co->>BU: Step 1: main into the release base (when behind and not protected)
+  BU->>BU: Refuse a protected target, inspect, AI safety review, apply without force
+  alt Ruleset requires a pull request
+    BU->>GH: Open or reuse the pull request main → base (result pull-request)
+    Co->>GH: Handoff comment: step 1 opened #n, comment /branch-update after it is merged
+  else Base updated or step 1 not needed
+    Co->>BU: Step 2: base into the head
+    BU->>GH: Result comment; the push re-runs the checks
+  end
 ```
 
 Details: [Suggestion and branch update command](../README.md#suggestion-and-branch-update-command).
