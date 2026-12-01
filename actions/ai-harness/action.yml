@@ -205,8 +205,12 @@ runs:
         CLAUDE_CODE_VERSION: 2.1.332
       run: |
         set -euo pipefail
-        npm install --global --no-fund --no-audit "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
-        claude --version
+        # A job-local prefix works whether or not the job user owns the global npm prefix: self-hosted runner images
+        # install Node.js as root and run jobs as a non-root user.
+        prefix="$RUNNER_TEMP/claude-code"
+        npm install --global --prefix "$prefix" --no-fund --no-audit "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+        "$prefix/bin/claude" --version
+        echo "$prefix/bin" >> "$GITHUB_PATH"
 
     - name: Install skills and agents
       if: ${{ inputs.skills != '' || inputs.agents != '' }}

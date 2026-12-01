@@ -6,7 +6,7 @@ non-interactive prompt in the current checkout.
 | Harness | What is installed |
 |---|---|
 | `opencode` | OpenCode 1.19.5 (linux-x64, SHA-256 verified) plus `opencode-plugins` (default `@kompassdev/opencode`). The OpenCode session is exported to the log after the run. |
-| `claude` (default) | Claude Code 2.1.332 from npm (Node.js 24 is installed only when `npm` is missing). Runs with `--strict-mcp-config`, so project MCP servers from `.mcp.json` never start, and without background work (see [Claude Code run result](#claude-code-run-result)). |
+| `claude` (default) | Claude Code 2.1.332 from npm into the job-local prefix `$RUNNER_TEMP/claude-code`, so non-root self-hosted runners work (Node.js 24 is installed only when `npm` is missing). Runs with `--strict-mcp-config`, so project MCP servers from `.mcp.json` never start, and without background work (see [Claude Code run result](#claude-code-run-result)). |
 
 Both harnesses run with permission prompts disabled, so only run them on trusted runners and give them the
 narrowest tokens that work.
