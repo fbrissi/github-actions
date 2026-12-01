@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
-## v1.35.1
+## v1.36.0
 
 - **branch-update:** an update refused by a repository rule or branch protection (a 403 or 422 that names a rule, a
   protected branch, or a pull request, such as a `release/*` ruleset that requires pull requests and has no bypass for
