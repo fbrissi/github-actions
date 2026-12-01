@@ -3,6 +3,7 @@
 # Values are never printed; errors name the line number only.
 set -euo pipefail
 
+RUNTIME_ENV="${RUNTIME_ENV:-}"
 if [ -z "${RUNTIME_ENV//[[:space:]]/}" ]; then
   echo 'No runtime environment to load.'
   exit 0
