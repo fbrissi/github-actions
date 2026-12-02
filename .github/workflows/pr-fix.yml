@@ -71,22 +71,22 @@ on:
         type: string
         default: ""
       opencode-model:
-        description: OpenCode model in `provider/model` form. Empty uses the `OPENCODE_MODEL_<STAGE>` variable, then `OPENCODE_MODEL`; required by the `opencode` harness.
+        description: OpenCode model in `provider/model` form. Empty uses the `OPENCODE_MODEL_PR_FIX` variable, then `OPENCODE_MODEL`; required by the `opencode` harness.
         required: false
         type: string
         default: ""
       opencode-variant:
-        description: OpenCode model variant. Empty uses the `OPENCODE_VARIANT_<STAGE>` variable, then `OPENCODE_VARIANT`.
+        description: OpenCode model variant. Empty uses the `OPENCODE_VARIANT_PR_FIX` variable, then `OPENCODE_VARIANT`.
         required: false
         type: string
         default: ""
       claude-model:
-        description: Claude Code model alias or full model ID. Empty uses the `CLAUDE_MODEL_<STAGE>` variable, then `CLAUDE_MODEL`.
+        description: Claude Code model alias or full model ID. Empty uses the `CLAUDE_MODEL_PR_FIX` variable, then `CLAUDE_MODEL`.
         required: false
         type: string
         default: ""
       claude-effort:
-        description: Claude Code effort level. Empty uses the `CLAUDE_EFFORT_<STAGE>` variable, then `CLAUDE_EFFORT`.
+        description: Claude Code effort level. Empty uses the `CLAUDE_EFFORT_PR_FIX` variable, then `CLAUDE_EFFORT`.
         required: false
         type: string
         default: ""
