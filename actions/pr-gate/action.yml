@@ -6,10 +6,10 @@ author: Filipe Bojikian Rissi
 
 inputs:
   command:
-    description: "`feedback-dispatch`, `quality-join`, `quality-failure`, `fix-gate`, `fix-record`, `fix-finish`, `merge-dispatch`, `merge-gate`, `merge-outcome`, `merge-record`, or `sibling-conflicts`."
+    description: "`feedback-dispatch`, `quality-join`, `quality-failure`, `fix-gate`, `fix-record`, `fix-finish`, `merge-dispatch`, `merge-gate`, `merge-outcome`, `merge-record`, `qa-scope`, or `sibling-conflicts`."
     required: true
   github-token:
-    description: Token for the GitHub API. `feedback-dispatch` needs `actions` write and `pull-requests` read; `fix-gate` needs `checks` write and `issues` and `pull-requests` read; `fix-finish` needs `checks` write; `quality-failure` needs `actions` write, `checks` read, and `pull-requests` write; `merge-dispatch` needs `actions` write; `sibling-conflicts` needs `actions` write and `pull-requests` read; `quality-join`, and `feedback-dispatch` with `qa-check-name`, need `actions` write, `checks` read, and `pull-requests` write; `merge-gate` needs `actions`, `checks`, `issues`, `pull-requests`, and `statuses` read; the record commands need a GitHub App token with `pull-requests` write, because only bot comments count as markers.
+    description: Token for the GitHub API. `feedback-dispatch` needs `actions` write and `pull-requests` read; `fix-gate` needs `checks` write and `issues` and `pull-requests` read; `fix-finish` needs `checks` write; `quality-failure` needs `actions` write, `checks` read, and `pull-requests` write; `merge-dispatch` needs `actions` write; `sibling-conflicts` needs `actions` write and `pull-requests` read; `quality-join`, and `feedback-dispatch` with `qa-check-name`, need `actions` write, `checks` read, and `pull-requests` write; `merge-gate` needs `actions`, `checks`, `issues`, `pull-requests`, and `statuses` read; `qa-scope` needs `contents` and `pull-requests` read; the record commands need a GitHub App token with `pull-requests` write, because only bot comments count as markers.
     required: false
     default: ${{ github.token }}
   pr-number:
@@ -136,10 +136,18 @@ inputs:
     description: "`quality-failure`: regular expression of job names that never count, for example an aggregate job that fails whenever another job does (`^Quality Checks$`). Empty counts every job."
     required: false
     default: ""
+  run-paths:
+    description: "`qa-scope`: whitespace-separated globs of the paths that affect runtime behavior (`**` crosses directories, `*` and `?` do not, `{a,b}` alternatives, a leading `!` takes matching paths out again; the last matching pattern decides). QA runs only when a file the pull request changes, either name of a rename, matches. Empty runs QA on every pull request."
+    required: false
+    default: ""
+  skip-synced-from-default:
+    description: "`qa-scope`: `true` skips QA for a pull request whose commits are all already on the default branch (a sync of `main` into a release branch), since they had their QA there."
+    required: false
+    default: "false"
 
 outputs:
   action:
-    description: "`fix-gate`: `fix`, `escalate`, or `skip`. `merge-gate`: `decide` or `skip`. `quality-failure`: `fix` (dispatched), `handoff`, or `skip`."
+    description: "`fix-gate`: `fix`, `escalate`, or `skip`. `merge-gate`: `decide` or `skip`. `quality-failure`: `fix` (dispatched), `handoff`, or `skip`. `qa-scope`: `run` or `skip`."
     value: ${{ steps.run.outputs.action }}
   pr_number:
     description: Pull request number, when a gate got that far.
@@ -169,8 +177,11 @@ outputs:
     description: "`merge-gate`: human approvals the pull request needs."
     value: ${{ steps.run.outputs.required_approvals }}
   result:
-    description: "`merge-outcome`: `merged`, `held`, or `not-evaluated`."
+    description: "`merge-outcome`: `merged`, `held`, or `not-evaluated`. `qa-scope`: `run`, `no-runtime-changes`, or `synced`."
     value: ${{ steps.run.outputs.result }}
+  reason:
+    description: "`qa-scope`: why QA runs or is skipped."
+    value: ${{ steps.run.outputs.reason }}
   request_review:
     description: "`merge-gate`: `true` when human approvals are missing."
     value: ${{ steps.run.outputs.request_review }}
@@ -240,6 +251,8 @@ runs:
         PR_GATE_BASE_REF: ${{ inputs.base-ref }}
         PR_GATE_INFRASTRUCTURE_STEPS: ${{ inputs.infrastructure-steps }}
         PR_GATE_IGNORE_JOBS: ${{ inputs.ignore-jobs }}
+        PR_GATE_RUN_PATHS: ${{ inputs.run-paths }}
+        PR_GATE_SKIP_SYNCED_FROM_DEFAULT: ${{ inputs.skip-synced-from-default }}
       run: node "$GITHUB_ACTION_PATH/main.mjs"
 
 branding:

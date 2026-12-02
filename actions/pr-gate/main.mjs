@@ -11,7 +11,7 @@ const NAMES = [
   'required-human-approvals', 'human-approval-exempt-base-prefixes', 'human-approval-exempt-authors', 'approval-labels', 'hold-labels', 'round', 'start-sha', 'outcome',
   'head-sha', 'result', 'check-run-id', 'merge-workflow', 'fix-workflow', 'ignore-authors', 'ignore-reply-authors',
   'merge-check-name', 'output-file', 'qa-check-name', 'review-check-name', 'qa-workflow', 'review-workflow', 'base-ref',
-  'infrastructure-steps', 'ignore-jobs'
+  'infrastructure-steps', 'ignore-jobs', 'run-paths', 'skip-synced-from-default'
 ];
 
 export const envName = (name) => `PR_GATE_${name.toUpperCase().replaceAll('-', '_')}`;
@@ -890,7 +890,112 @@ export async function qualityFailure(ctx, api) {
   };
 }
 
+
+// Glob of `run-paths` as a regular expression over a repository path: `**` crosses directories, `*` and `?` stay in
+// one, `[...]` is a character class, and `{a,b}` an alternative.
+export function globToRegExp(glob) {
+  let source = '';
+  let braces = 0;
+  for (let index = 0; index < glob.length; index += 1) {
+    const char = glob[index];
+    if (char === '*') {
+      if (glob[index + 1] === '*') {
+        const slash = glob[index + 2] === '/';
+        index += slash ? 2 : 1;
+        source += slash ? '(?:.*/)?' : '.*';
+      } else {
+        source += '[^/]*';
+      }
+    } else if (char === '?') {
+      source += '[^/]';
+    } else if (char === '[') {
+      const end = glob.indexOf(']', index + 2);
+      if (end < 0) {
+        source += '\\[';
+      } else {
+        const body = glob.slice(index + 1, end).replace(/\\/g, '\\\\');
+        source += `[${body.startsWith('!') ? `^${body.slice(1)}` : body}]`;
+        index = end;
+      }
+    } else if (char === '{') {
+      braces += 1;
+      source += '(?:';
+    } else if (char === '}' && braces > 0) {
+      braces -= 1;
+      source += ')';
+    } else if (char === ',' && braces > 0) {
+      source += '|';
+    } else {
+      source += char.replace(/[.+^$()|\\/]/g, '\\$&');
+    }
+  }
+  return new RegExp(`^${source}${')'.repeat(braces)}$`);
+}
+
+// Whether a path is in scope: the last pattern that matches it decides, and a `!` pattern takes it out again.
+export function pathMatcher(patterns) {
+  const rules = patterns.map((pattern) => {
+    const negated = pattern.startsWith('!');
+    return { negated, regexp: globToRegExp((negated ? pattern.slice(1) : pattern).replace(/^\.?\//, '')) };
+  });
+  return (path) => {
+    let matched = false;
+    for (const rule of rules) if (rule.regexp.test(path)) matched = !rule.negated;
+    return matched;
+  };
+}
+
+// The pulls files API lists at most 3000 files.
+const MAX_PULL_FILES = 3000;
+
+// Whether QA runs on a pull request at all. With `skip-synced-from-default`, a pull request whose commits are all on the
+// default branch (a sync of `main` into a release branch) is skipped: they had their QA there. With `run-paths`, QA runs
+// only when a file the pull request changes (either name of a rename) is in scope. Anything it cannot read runs QA.
+export async function qaScope(ctx, api) {
+  const { repo } = ctx;
+  const number = prNumber(ctx);
+  const patterns = words(ctx['run-paths']);
+  const syncSkip = ctx['skip-synced-from-default'] === 'true';
+  const outputs = { pr_number: String(number) };
+  const run = (reason) => ({ outputs: { ...outputs, action: 'run', result: 'run', reason }, summary: [`run: ${reason}`] });
+  const skipQa = (result, reason) => ({ outputs: { ...outputs, action: 'skip', result, reason }, summary: [`skipped: ${reason}`], notice: reason });
+  if (patterns.length === 0 && !syncSkip) return run('no `run-paths` and no `skip-synced-from-default`, so QA tests every pull request.');
+
+  const { data: pr } = await api.request('GET', `/repos/${repo}/pulls/${number}`);
+  const notes = [];
+  if (syncSkip) {
+    try {
+      const { data: repository } = await api.request('GET', `/repos/${repo}`);
+      const base = repository.default_branch;
+      const { data: compare } = await api.request('GET', `/repos/${repo}/compare/${encodeURIComponent(base)}...${pr.head.sha}`);
+      if (compare.ahead_by === 0) {
+        return skipQa('synced', `every commit of PR #${number} is already on ${base}, where it had its QA.`);
+      }
+    } catch (error) {
+      notes.push(`could not compare PR #${number} with the default branch (${error.message})`);
+    }
+  }
+  if (patterns.length === 0) return run(notes.length > 0 ? `${notes[0]}, so QA runs.` : `PR #${number} brings commits that are not on the default branch.`);
+
+  let files;
+  try {
+    files = await api.paginate(`/repos/${repo}/pulls/${number}/files`);
+  } catch (error) {
+    return run(`could not list the files of PR #${number} (${error.message}), so QA runs.`);
+  }
+  if (files.length >= MAX_PULL_FILES || (pr.changed_files ?? 0) > files.length) {
+    return run(`the files API listed ${files.length} of the ${pr.changed_files ?? 'unknown number of'} files of PR #${number}, so QA runs.`);
+  }
+  const inScope = pathMatcher(patterns);
+  for (const file of files) {
+    const path = [file.filename, file.previous_filename].find((name) => name && inScope(name));
+    if (path) return run(`PR #${number} changes ${path}, which matches \`run-paths\`.`);
+  }
+  return skipQa('no-runtime-changes', `none of the ${files.length} files PR #${number} changes matches \`run-paths\`, so it has no runtime change to test.`);
+}
+
 const COMMANDS = {
+  'qa-scope': qaScope,
   'quality-failure': qualityFailure,
   'sibling-conflicts': siblingConflicts,
   'fix-gate': fixGate,
