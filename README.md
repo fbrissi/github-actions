@@ -741,8 +741,9 @@ Secret: `AGENT_APP_PRIVATE_KEY` (optional). Output: `result` (`fix`, `handoff`, 
    a review from the person who started the flow (the `requested-by` marker of the PR's milestone, or of the issues
    it closes) and mentions them once per pull request (`<!-- merge-decision review-requested=<login> -->`). Their
    approval dispatches the decision again through [PR Feedback Dispatch](#pr-feedback-dispatch).
-3. **Run Merge Decision** checks out the base commit (never the pull request) so the `merge-risk` profile cannot be
-   changed by the change it rates, runs the skill in decide mode with the base branch, the required approvals, and
+3. **Run Merge Decision** checks out the current tip of the base branch (never the pull request, and not the pull
+   request's `base.sha`, which only moves when the head is pushed) so the `merge-risk` profile cannot be changed by the
+   change it rates and a profile change on the base applies to pull requests opened before it, runs the skill in decide mode with the base branch, the required approvals, and
    the approval rule (with 0 required approvals an empty `reviewDecision` passes and only `CHANGES_REQUESTED`, or
    `REVIEW_REQUIRED` from branch protection, fails; otherwise it counts human approvals on the head commit from the
    reviews, never `reviewDecision` alone). It reads the skill's last line, `merge-risk-result: merged | held |
@@ -770,7 +771,7 @@ flowchart TD
   req -. "approval dispatches again" .-> start
   appr -- "yes" --> g4
   g4 -- "yes" --> skip
-  g4 -- "no" --> risk["Run merge-risk on a<br/>checkout of the base commit"]
+  g4 -- "no" --> risk["Run merge-risk on a<br/>checkout of the base branch tip"]
   risk -- "auto-merge true<br/>and rating allows" --> merged["Merge with the App token"]
   risk -- "otherwise" --> hold["Hold"]
   merged --> rec["Record the head decision marker"]
@@ -836,9 +837,9 @@ The review request uses the same App with `pull-requests: write`.
 | `prompt` | `""` | Overrides the generated prompt. |
 | `instructions` | `""` | Per-run instructions appended to the prompt under `Additional instructions for this run:`. |
 | `prompt-append` | `""` | Deprecated, use `instructions`. Appended to the prompt. |
-| `skill-source` | `ai-skills` | `ai-skills` (pinned `ai-skills-ref`), `base` (the base commit), or `none`. |
+| `skill-source` | `ai-skills` | `ai-skills` (pinned `ai-skills-ref`), `base` (the base branch tip), or `none`. |
 | `ai-skills-ref` | `v0.22.0` | `fbrissi/ai-skills` tag or SHA used with `ai-skills`. |
-| `base-skills-path` | `.rulesync/skills` | Skills directory read from the base commit with `base`. |
+| `base-skills-path` | `.rulesync/skills` | Skills directory read from the base branch tip with `base`. |
 | `environment` | `merge-decision` | Environment of the decision job; its secrets are visible to the job. |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the merge GitHub App. |
 | `timeout-minutes` | `15` | Harness run timeout. |

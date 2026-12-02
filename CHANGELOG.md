@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.41.1
+
+- **merge-decision:** the decision now reads the `merge-risk` profile (and the skills with `skill-source: base`) from
+  the current tip of the base branch, resolved when the decision runs, instead of the pull request's `base.sha`.
+  GitHub only moves `base.sha` when the head is pushed, so a pull request opened before a profile change on its base
+  kept being rated under the old limits. The pull request head is still never checked out.
+
 ## v1.41.0
 
 - **qa:** new optional inputs `run-paths` and `skip-synced-from-default` limit AI QA to pull requests with runtime
