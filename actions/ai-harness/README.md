@@ -8,6 +8,8 @@ non-interactive prompt in the current checkout.
 | `opencode` | OpenCode 1.19.5 (linux-x64, SHA-256 verified) plus `opencode-plugins` (default `@kompassdev/opencode`). The OpenCode session is exported to the log after the run. |
 | `claude` (default) | Claude Code 2.1.332 from npm into the job-local prefix `$RUNNER_TEMP/claude-code`, so non-root self-hosted runners work (Node.js 24 is installed only when `npm` is missing). Runs with `--strict-mcp-config`, so project MCP servers from `.mcp.json` never start, and without background work (see [Claude Code run result](#claude-code-run-result)). |
 
+Both harnesses also get [rtk](#rtk), which condenses the output of the agent's shell commands, unless `rtk` is `false`.
+
 Both harnesses run with permission prompts disabled, so only run them on trusted runners and give them the
 narrowest tokens that work.
 
@@ -56,6 +58,7 @@ narrowest tokens that work.
 | `opencode-agents-path` | `plugins/ai-skills/opencode/agent` | Directory in `skills-repository` with one OpenCode `<agent>.md` per agent. |
 | `opencode-agents-local-dir` | `""` | Local directory with one OpenCode `<agent>.md` per agent; replaces the download when set. |
 | `agent` | `""` | Runs the prompt with that agent as the main agent (`claude --agent` or `opencode run --agent`). |
+| `rtk` | `true` | Install [rtk](#rtk) and register its hook; `false` skips it. |
 | `timeout-minutes` | `25` | Maximum harness run time. |
 | `output-file` | `$RUNNER_TEMP/ai-harness-output` | File that receives the harness output. |
 | `openai-api-key` | `""` | OpenAI key for OpenCode. |
@@ -114,9 +117,32 @@ ends its turn would then lose the work while the step passed. The `claude` harne
 - the step fails when Claude Code exits non-zero, prints no JSON result, ends with a result other than `success` or
   with `is_error`, or reports that it stopped background tasks still running.
 
+## rtk
+
+[rtk](https://github.com/rtk-ai/rtk) rewrites the agent's shell commands (`git status` becomes `rtk git status`) and
+returns condensed output, which cuts the tokens the agent reads. Its filters work per command, so they save on a fresh
+runner too. With `rtk: true` (the default) the action:
+
+- downloads rtk 1.3.0, the Apache-2.0 edition (`rtk-oss`, no compression engine, pipelines, or proxy), for
+  linux-x64 or linux-arm64, checks it against a pinned SHA-256, and fails the step on a mismatch;
+- runs `rtk init --global --auto-patch --no-trust-filters` (`--opencode` too for OpenCode), which registers the
+  `rtk hook claude` PreToolUse hook in `~/.claude/settings.json` (the OpenCode plugin in
+  `~/.config/opencode/plugins/rtk.ts`) and adds a short `RTK.md` on reading condensed output. Nothing answers its
+  prompts, so the optional RTK Proxy and telemetry stay off; `RTK_TELEMETRY_DISABLED=1` is set as well, and filter
+  files in the checkout stay untrusted;
+- keeps rtk's history and recall databases (the recall database holds raw command output) in a per-run directory under
+  `RUNNER_TEMP`, never under `HOME`, and deletes them after the run;
+- writes `rtk gain --all --format json` to the job summary, with a table of commands, input, output, and saved tokens,
+  and exposes the file as `rtk-gain-file`. That report holds aggregate counts only, no command text or output.
+
+rtk keeps the exit code of the command it wraps, and the hook passes the command through unchanged on any failure.
+The agent can run `rtk bypass <command>` to get the raw output. When rtk cannot be downloaded or set up on the runner
+(no network, an unsupported platform), the step warns and the harness runs without it.
+
 ## Outputs
 
 | Output | Description |
 |---|---|
 | `harness` | The resolved harness. |
 | `output-file` | File that holds the harness output, for verification steps. |
+| `rtk-gain-file` | File with `rtk gain --all --format json` for the run (aggregate token counts only). Empty when rtk did not run. |

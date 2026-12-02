@@ -233,10 +233,10 @@ already cancels an older review of the same pull request.
 | `harness` | `AI_HARNESS`, then `claude` | `opencode` or `claude`. |
 | `opencode-command` | `pr/review` | OpenCode command that reviews the PR (Kompass). Empty uses the review-changes skill prompt. |
 | `opencode-plugins` | `@kompassdev/opencode` | OpenCode plugins. Set `""` when `opencode-command` is empty. |
-| `opencode-model` | `OPENCODE_MODEL` | Required by the `opencode` harness. |
-| `opencode-variant` | `OPENCODE_VARIANT` | OpenCode model variant. |
-| `claude-model` | `CLAUDE_MODEL` | Claude Code model. |
-| `claude-effort` | `CLAUDE_EFFORT` | Claude Code effort level. |
+| `opencode-model` | `OPENCODE_MODEL_CODE_REVIEW`, then `OPENCODE_MODEL` | Required by the `opencode` harness. |
+| `opencode-variant` | `OPENCODE_VARIANT_CODE_REVIEW`, then `OPENCODE_VARIANT` | OpenCode model variant. |
+| `claude-model` | `CLAUDE_MODEL_CODE_REVIEW`, then `CLAUDE_MODEL` | Claude Code model. |
+| `claude-effort` | `CLAUDE_EFFORT_CODE_REVIEW`, then `CLAUDE_EFFORT` | Claude Code effort level. |
 | `prompt` | `""` | Overrides the generated prompt. |
 | `instructions` | `""` | Per-run instructions appended to the prompt under `Additional instructions for this run:`; with `opencode-command` they are part of the command arguments. |
 | `review-skill-source` | `ai-skills` | `ai-skills` (pinned `ai-skills-ref`), `base` (the PR base commit, for the skills repository itself), or `none`. |
@@ -1255,7 +1255,7 @@ jobs:
 | `skills` | `dev pr-checks` | Skills installed for the harness. |
 | `agents` | `""` | Agents installed for the harness. |
 | `opencode-plugins`, `opencode-model`, `opencode-variant` | `""`, `OPENCODE_MODEL`, `OPENCODE_VARIANT` | OpenCode settings. |
-| `claude-model`, `claude-effort` | `CLAUDE_MODEL`, `CLAUDE_EFFORT` | Claude Code settings. |
+| `claude-model`, `claude-effort` | `CLAUDE_MODEL_COMPLEMENT`, `CLAUDE_EFFORT_COMPLEMENT`, then `CLAUDE_MODEL`, `CLAUDE_EFFORT` | Claude Code settings. |
 | `skill-source` | `ai-skills` | `ai-skills` (pinned `ai-skills-ref`), `base` (the pull request base, else the default branch), or `none`. |
 | `ai-skills-ref` | `v0.22.0` | fbrissi/ai-skills tag or SHA. |
 | `base-skills-path` | `.rulesync/skills` | Skills directory for `skill-source: base`. |
@@ -2688,9 +2688,10 @@ come from the App; without one, `GITHUB_TOKEN` writes them, whose comments trigg
 Reusable workflows read the `vars` context of the calling repository, so these configuration variables (repository,
 organization, or, for the review job, its `environment`) are used whenever the matching input is empty.
 
-The AI workflows (`code-review.yml`, `pr-fix.yml`, `merge-decision.yml`, `ai-task.yml`, and the social content generate and adjust workflows) all take the inputs
-`harness`, `opencode-model`, `opencode-variant`, `claude-model`, and `claude-effort`, and resolve each one as the input,
-then the variable below, then the default (`claude` for the harness). Agents run with both harnesses. The
+The AI workflows (`code-review.yml`, `qa.yml`, `pr-fix.yml`, `merge-decision.yml`, `ai-task.yml`, `ai-complement.yml`,
+`branch-update.yml`, and the social content generate and adjust workflows) all take the inputs `harness`,
+`opencode-model`, `opencode-variant`, `claude-model`, and `claude-effort`, and resolve each one as the input, then the
+[stage variable](#model-per-stage), then the variable below, then the default (`claude` for the harness). Agents run with both harnesses. The
 `ai-harness` and `ai-task` actions take the same values as inputs only. Credentials: `opencode` needs
 `OPENCODE_MODEL` (and `OPEN_AI_TOKEN` for an `openai/` model); `claude` needs `ANTHROPIC_API_KEY` or
 `CLAUDE_CODE_OAUTH_TOKEN`.
@@ -2702,6 +2703,8 @@ then the variable below, then the default (`claude` for the harness). Agents run
 | `OPENCODE_MODEL` | AI workflows | OpenCode model in `provider/model` form; required with `opencode`. |
 | `OPENCODE_VARIANT` | AI workflows | OpenCode model variant (provider-specific reasoning effort). |
 | `CLAUDE_MODEL`, `CLAUDE_EFFORT` | AI workflows | Claude Code model and effort. |
+| `CLAUDE_MODEL_<STAGE>`, `CLAUDE_EFFORT_<STAGE>`, `OPENCODE_MODEL_<STAGE>`, `OPENCODE_VARIANT_<STAGE>` | AI workflows | Per-stage override of the variable without the suffix; see [Model per stage](#model-per-stage). |
+| `AI_RTK` | AI workflows | `false` runs the agents without [rtk](actions/ai-harness/README.md#rtk); anything else (or unset) keeps it on. |
 | `AGENT_APP_CLIENT_ID` | AI workflows, `ai-resume.yml`, `ai-complement.yml`, social content workflows (optional) | Client ID of the GitHub App the workflow acts as (set it per `environment` to use one App per role). |
 | `JIRA_BASE_URL` | `ai-task.yml` | Jira base URL. |
 | `SENTRY_ORG`, `SENTRY_BASE_URL` | `ai-task.yml` | Sentry organization and base URL for the issue tasks. |
@@ -2711,6 +2714,36 @@ then the variable below, then the default (`claude` for the harness). Agents run
 | `YOUTUBE_CLIENT_ID`, `YOUTUBE_DAILY_UPLOAD_LIMIT` | `social-content-publish.yml` | YouTube OAuth client ID and upload limit. |
 | `R2_ACCOUNT_ID`, `R2_ENDPOINT`, `R2_BUCKET`, `R2_PUBLIC_BASE_URL` | `social-content-publish.yml` | Public bucket of the Instagram media, when not kept as secrets. |
 | `LINKEDIN_ORGANIZATION_ID`, `LINKEDIN_CLIENT_ID`, `LINKEDIN_API_VERSION`, `LINKEDIN_DAILY_CALLS` | `social-content-publish.yml` | LinkedIn Page, app client ID, API version, and daily call budget. |
+
+### Model per stage
+
+Each stage first reads its own variable, so one repository or organization can run a cheaper model where the work is
+mechanical and keep the strongest model for implementation. An explicit input still wins, and an unset stage variable
+falls back to the generic one, so nothing changes until a stage variable is set.
+
+| Stage | Workflow | `<STAGE>` suffix |
+|---|---|---|
+| Business refinement | `ai-task.yml` (`task: business-refinement`) | `BUSINESS_REFINEMENT` |
+| Technical refinement | `ai-task.yml` (`task: technical-refinement`) | `TECHNICAL_REFINEMENT` |
+| Readiness review | `ai-task.yml` (`task: readiness-review`) | `READINESS_REVIEW` |
+| Orchestrate | `ai-task.yml` (`task: orchestrate`) | `ORCHESTRATE` |
+| Implement | `ai-task.yml` (`task: implement`) | `IMPLEMENT` |
+| Issue intake | `ai-task.yml` (`task: issue-intake`) | `ISSUE_INTAKE` |
+| Issue resolve | `ai-task.yml` (`task: issue-resolve`) | `ISSUE_RESOLVE` |
+| Dependency update | `ai-task.yml` (`task: dependency-update`) | `DEPENDENCY_UPDATE` |
+| Code review | `code-review.yml` | `CODE_REVIEW` |
+| QA | `qa.yml` | `QA` |
+| PR fix | `pr-fix.yml` | `PR_FIX` |
+| Merge decision | `merge-decision.yml` | `MERGE_DECISION` |
+| Complement | `ai-complement.yml` | `COMPLEMENT` |
+| Branch update safety review | `branch-update.yml` (also through `branch-update-command.yml`) | `BRANCH_UPDATE` |
+| Social content | `social-content-generate.yml`, `social-content-adjust.yml` | `SOCIAL_CONTENT_GENERATE`, `SOCIAL_CONTENT_ADJUST` |
+
+For example `CLAUDE_MODEL_MERGE_DECISION=claude-haiku-5-5` with `CLAUDE_MODEL=claude-opus-5-5` runs only the merge
+decision on Haiku. Callers that pass `claude-model: ${{ vars.CLAUDE_MODEL }}` explicitly bypass the stage variables;
+drop those inputs (the workflow reads the variables itself) or pass the stage variable first.
+`ai-resume.yml` runs no agent, so it has no model. See [docs/models.md](docs/models.md) for the recommended model and
+effort of each stage and why.
 
 ## Permissions
 

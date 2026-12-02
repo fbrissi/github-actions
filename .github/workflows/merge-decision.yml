@@ -113,22 +113,22 @@ on:
         type: string
         default: ""
       opencode-model:
-        description: OpenCode model in `provider/model` form. Empty uses the `OPENCODE_MODEL` variable; required by the `opencode` harness.
+        description: OpenCode model in `provider/model` form. Empty uses the `OPENCODE_MODEL_<STAGE>` variable, then `OPENCODE_MODEL`; required by the `opencode` harness.
         required: false
         type: string
         default: ""
       opencode-variant:
-        description: OpenCode model variant. Empty uses the `OPENCODE_VARIANT` variable.
+        description: OpenCode model variant. Empty uses the `OPENCODE_VARIANT_<STAGE>` variable, then `OPENCODE_VARIANT`.
         required: false
         type: string
         default: ""
       claude-model:
-        description: Claude Code model alias or full model ID. Empty uses the `CLAUDE_MODEL` variable.
+        description: Claude Code model alias or full model ID. Empty uses the `CLAUDE_MODEL_<STAGE>` variable, then `CLAUDE_MODEL`.
         required: false
         type: string
         default: ""
       claude-effort:
-        description: Claude Code effort level. Empty uses the `CLAUDE_EFFORT` variable.
+        description: Claude Code effort level. Empty uses the `CLAUDE_EFFORT_<STAGE>` variable, then `CLAUDE_EFFORT`.
         required: false
         type: string
         default: ""
@@ -254,7 +254,7 @@ jobs:
           PROMPT: ${{ inputs.prompt }}
           PROMPT_APPEND: ${{ inputs.prompt-append }}
           SKILLS: ${{ inputs.skills }}
-          OPENCODE_MODEL: ${{ inputs.opencode-model || vars.OPENCODE_MODEL }}
+          OPENCODE_MODEL: ${{ inputs.opencode-model || vars.OPENCODE_MODEL_MERGE_DECISION || vars.OPENCODE_MODEL }}
           APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
           SKILL_SOURCE: ${{ inputs.skill-source }}
           PR_NUMBER: ${{ needs.gate.outputs.pr_number }}
@@ -391,10 +391,11 @@ jobs:
           instructions: ${{ inputs.instructions }}
           opencode-command: ""
           opencode-plugins: ${{ inputs.opencode-plugins }}
-          opencode-model: ${{ inputs.opencode-model || vars.OPENCODE_MODEL }}
-          opencode-variant: ${{ inputs.opencode-variant || vars.OPENCODE_VARIANT }}
-          claude-model: ${{ inputs.claude-model || vars.CLAUDE_MODEL }}
-          claude-effort: ${{ inputs.claude-effort || vars.CLAUDE_EFFORT }}
+          opencode-model: ${{ inputs.opencode-model || vars.OPENCODE_MODEL_MERGE_DECISION || vars.OPENCODE_MODEL }}
+          opencode-variant: ${{ inputs.opencode-variant || vars.OPENCODE_VARIANT_MERGE_DECISION || vars.OPENCODE_VARIANT }}
+          claude-model: ${{ inputs.claude-model || vars.CLAUDE_MODEL_MERGE_DECISION || vars.CLAUDE_MODEL }}
+          claude-effort: ${{ inputs.claude-effort || vars.CLAUDE_EFFORT_MERGE_DECISION || vars.CLAUDE_EFFORT }}
+          rtk: ${{ vars.AI_RTK || 'true' }}
           skills: ${{ steps.settings.outputs.skills }}
           skills-ref: ${{ inputs.ai-skills-ref }}
           skills-local-dir: ${{ steps.base-skills.outputs.dir }}

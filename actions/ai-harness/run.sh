@@ -28,6 +28,13 @@ fi
 
 mkdir -p "$(dirname "$AI_OUTPUT_FILE")"
 
+# rtk keeps its history and recall databases (the latter holds raw command output) in the per-run directory that the
+# report step removes, never under HOME.
+export RTK_TELEMETRY_DISABLED=1
+if [ -n "${AI_RTK_DIR:-}" ]; then
+  export RTK_DB_PATH="$AI_RTK_DIR/history.db" RTK_RECALL_DB="$AI_RTK_DIR/recall.db"
+fi
+
 agent="${AI_AGENT:-}"
 if [ -n "$agent" ] && ! [[ "$agent" =~ ^[A-Za-z0-9_.:-]+$ ]]; then
   echo "::error::Invalid agent name '${agent}'."

@@ -125,6 +125,10 @@ inputs:
     description: Claude Code effort level.
     required: false
     default: ""
+  rtk:
+    description: Passed to ai-harness `rtk`; `false` runs the agent without rtk.
+    required: false
+    default: "true"
   ai-skills-ref:
     description: Tag or commit SHA of fbrissi/ai-skills the skills and agents are installed from. Pin it; never use a branch.
     required: false
@@ -293,6 +297,7 @@ runs:
         opencode-plugins: ""
         claude-model: ${{ inputs.claude-model }}
         claude-effort: ${{ inputs.claude-effort }}
+        rtk: ${{ inputs.rtk }}
         timeout-minutes: ${{ inputs.timeout-minutes }}
         openai-api-key: ${{ inputs.openai-api-key }}
         anthropic-api-key: ${{ inputs.anthropic-api-key }}

@@ -43,22 +43,22 @@ on:
         type: string
         default: ""
       opencode-model:
-        description: OpenCode model in `provider/model` form. Empty uses the `OPENCODE_MODEL` variable; required by the `opencode` harness.
+        description: OpenCode model in `provider/model` form. Empty uses the `OPENCODE_MODEL_<STAGE>` variable, then `OPENCODE_MODEL`; required by the `opencode` harness.
         required: false
         type: string
         default: ""
       opencode-variant:
-        description: OpenCode model variant. Empty uses the `OPENCODE_VARIANT` variable.
+        description: OpenCode model variant. Empty uses the `OPENCODE_VARIANT_<STAGE>` variable, then `OPENCODE_VARIANT`.
         required: false
         type: string
         default: ""
       claude-model:
-        description: Claude Code model alias or full model ID. Empty uses the `CLAUDE_MODEL` variable.
+        description: Claude Code model alias or full model ID. Empty uses the `CLAUDE_MODEL_<STAGE>` variable, then `CLAUDE_MODEL`.
         required: false
         type: string
         default: ""
       claude-effort:
-        description: Claude Code effort level. Empty uses the `CLAUDE_EFFORT` variable.
+        description: Claude Code effort level. Empty uses the `CLAUDE_EFFORT_<STAGE>` variable, then `CLAUDE_EFFORT`.
         required: false
         type: string
         default: ""
@@ -306,7 +306,7 @@ jobs:
         env:
           HARNESS: ${{ inputs.harness || vars.AI_HARNESS }}
           PROMPT: ${{ inputs.prompt }}
-          OPENCODE_MODEL: ${{ inputs.opencode-model || vars.OPENCODE_MODEL }}
+          OPENCODE_MODEL: ${{ inputs.opencode-model || vars.OPENCODE_MODEL_QA || vars.OPENCODE_MODEL }}
           APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
           HAS_APP_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY != '' }}
           PR_NUMBER: ${{ inputs.pr-number }}
@@ -447,10 +447,11 @@ jobs:
           prompt: ${{ steps.settings.outputs.prompt }}
           instructions: ${{ inputs.instructions }}
           opencode-plugins: ${{ inputs.opencode-plugins }}
-          opencode-model: ${{ inputs.opencode-model || vars.OPENCODE_MODEL }}
-          opencode-variant: ${{ inputs.opencode-variant || vars.OPENCODE_VARIANT }}
-          claude-model: ${{ inputs.claude-model || vars.CLAUDE_MODEL }}
-          claude-effort: ${{ inputs.claude-effort || vars.CLAUDE_EFFORT }}
+          opencode-model: ${{ inputs.opencode-model || vars.OPENCODE_MODEL_QA || vars.OPENCODE_MODEL }}
+          opencode-variant: ${{ inputs.opencode-variant || vars.OPENCODE_VARIANT_QA || vars.OPENCODE_VARIANT }}
+          claude-model: ${{ inputs.claude-model || vars.CLAUDE_MODEL_QA || vars.CLAUDE_MODEL }}
+          claude-effort: ${{ inputs.claude-effort || vars.CLAUDE_EFFORT_QA || vars.CLAUDE_EFFORT }}
+          rtk: ${{ vars.AI_RTK || 'true' }}
           skills: ${{ inputs.skills }}
           skills-ref: ${{ inputs.ai-skills-ref }}
           timeout-minutes: ${{ inputs.timeout-minutes }}

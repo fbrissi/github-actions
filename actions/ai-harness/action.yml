@@ -89,6 +89,12 @@ inputs:
       other installed agents. Install it, and the agents it delegates to, with `agents`.
     required: false
     default: ""
+  rtk:
+    description: >-
+      Install the pinned rtk (Apache-2.0 edition) and register its hook, so the agent's shell commands return
+      condensed output, and write its token savings to the job summary. `false` skips it.
+    required: false
+    default: "true"
   timeout-minutes:
     description: Maximum harness run time in minutes.
     required: false
@@ -121,6 +127,9 @@ outputs:
   output-file:
     description: File that holds the harness output.
     value: ${{ steps.resolve.outputs.output-file }}
+  rtk-gain-file:
+    description: File with `rtk gain --all --format json` for the run. Empty when rtk did not run.
+    value: ${{ steps.rtk-report.outputs.gain-file }}
 
 runs:
   using: composite
@@ -131,6 +140,7 @@ runs:
       env:
         HARNESS: ${{ inputs.harness }}
         OUTPUT_FILE: ${{ inputs.output-file }}
+        RTK: ${{ inputs.rtk }}
       run: |
         set -euo pipefail
         harness="${HARNESS:-claude}"
@@ -147,12 +157,22 @@ runs:
           setup_node=true
         fi
 
+        case "${RTK:-true}" in
+          true | '') rtk=true ;;
+          false) rtk=false ;;
+          *)
+            echo "::error::rtk must be 'true' or 'false', got '${RTK}'."
+            exit 1
+            ;;
+        esac
+
         output_file="${OUTPUT_FILE:-$RUNNER_TEMP/ai-harness-output}"
         echo "AI harness: $harness"
         {
           echo "harness=$harness"
           echo "output-file=$output_file"
           echo "setup-node=$setup_node"
+          echo "rtk=$rtk"
         } >> "$GITHUB_OUTPUT"
 
     - name: Install OpenCode
@@ -235,6 +255,22 @@ runs:
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/../setup-gh/setup-gh.sh"
 
+    # After the harness and its plugins: rtk init checks the installed OpenCode version.
+    - name: Install rtk
+      id: rtk
+      if: ${{ steps.resolve.outputs.rtk == 'true' }}
+      shell: bash
+      env:
+        AI_HARNESS: ${{ steps.resolve.outputs.harness }}
+        RTK_VERSION: 1.3.0
+        RTK_SHA256_X86_64: e24a74d05cc66fe7e4eaa31421198314bbb68ad434570141808c58ee2bf4035a
+        RTK_SHA256_AARCH64: 432098dc93120f5645c6e69c7b2b5bbd50f754fd0139fcac4faa35dcdd71b68e
+      run: |
+        set -euo pipefail
+        dir="$(mktemp -d "$RUNNER_TEMP/rtk.XXXXXX")"
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
+        RTK_DIR="$dir" bash "$GITHUB_ACTION_PATH/install-rtk.sh"
+
     - name: Run harness
       shell: bash
       env:
@@ -249,6 +285,7 @@ runs:
         CLAUDE_MODEL: ${{ inputs.claude-model }}
         CLAUDE_EFFORT: ${{ inputs.claude-effort }}
         AI_AGENT: ${{ inputs.agent }}
+        AI_RTK_DIR: ${{ steps.rtk.outputs.enabled == 'true' && steps.rtk.outputs.dir || '' }}
         OPENAI_API_KEY: ${{ inputs.openai-api-key }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
         CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude-code-oauth-token }}
@@ -256,6 +293,14 @@ runs:
         GH_TOKEN: ${{ inputs.github-token }}
         GH_REPO: ${{ github.repository }}
       run: bash "$GITHUB_ACTION_PATH/run.sh"
+
+    - name: Report rtk savings
+      id: rtk-report
+      if: ${{ always() && steps.rtk.outputs.enabled == 'true' }}
+      shell: bash
+      env:
+        RTK_DIR: ${{ steps.rtk.outputs.dir }}
+      run: bash "$GITHUB_ACTION_PATH/rtk-report.sh"
 
     - name: Export OpenCode session
       if: ${{ always() && !cancelled() && steps.resolve.outputs.harness == 'opencode' }}
