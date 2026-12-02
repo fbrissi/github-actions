@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.39.0
+
+- **qa:** the default prompt now enforces a runtime evidence gate, so the same situation no longer gives `approved` on
+  one pull request and `changes-required` on another. A change that can alter runtime behavior (application code,
+  configuration or data the app loads, dependencies, migrations, seeders, scripts, the build, or the test and E2E
+  harness) is approved only when the scenarios covering it ran in the environment `setup-command` started, or, without
+  `setup-command`, when its focused tests ran and passed. When the environment blocks them (the stack is not reachable,
+  no browser can be driven, a service or the test toolchain is missing), QA reports a `high` environment finding and
+  answers `changes-required`; it no longer approves on static checks or "with a limitation", and a failed environment
+  no longer falls back to targeted validation for the verdict. Only documentation, agent guidance or CI workflow
+  changes and pull requests that only bring commits already QA'd on their source branch (a Branch Update pull request
+  with the `<!-- branch-update-pull-request` marker) pass on targeted static checks. The `qa-e2e` skill carries the same
+  rule from `fbrissi/ai-skills` v0.22.0; the `ai-skills-ref` default is unchanged, so callers bump it themselves.
+  A custom `prompt` is used as is.
+
 ## v1.38.0
 
 - **Quality Failure:** new reusable workflow `quality-failure.yml` and `pr-gate` command `quality-failure`. Called
