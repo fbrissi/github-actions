@@ -940,7 +940,7 @@ next stage covers the whole milestone when it is for those sub-issues):
 | `technical-refinement` | each `technical-blocked` issue | `business-refinement` when an issue `needs-business-refinement`, else `readiness-review` when one `needs-review` |
 | `readiness-review` | each `business-blocked` or `technical-blocked` issue | `business-refinement`, else `technical-refinement`, else `orchestrate` when a `ready` issue does not depend on a blocked one |
 | `orchestrate` | when it left no issue `in-progress` or `in-review`, none blocked, none waiting for refinement, and some open issues with a status label that are not `done` and not parents: one `idle` handoff on the milestone tracking issue naming them, resolved by the next run that finds work | `business-refinement`, else `technical-refinement`, else `readiness-review` for the milestone when nothing runs or is in review and an issue waits in that state; otherwise nothing: it dispatches `implement` itself, and the orchestrate-on-merge caller re-runs it |
-| `implement` | the issue, when it is blocked, its PR or issue has `ai:needs-human`, or the run ended without a PR | nothing: the [PR follow-up](#pr-follow-up-for-task-branches) takes the PR from here |
+| `implement` | the issue, when it is blocked, its PR or issue has `ai:needs-human`, or the run ended without a PR and the issue is not already delivered | nothing: the [PR follow-up](#pr-follow-up-for-task-branches) takes the PR from here; `orchestrate` once when the issue was [already delivered](#how-stages-chain) |
 | `issue-resolve` | the run failed, or it left the issue open with no open pull request referencing it and no `ai-delivery blocker` comment since the run was created | nothing: the PR follow-up takes the PR from here |
 
 A blocked issue only stops itself: it gets its handoff and waits, while the other issues chain on. Orchestration is not
@@ -968,6 +968,7 @@ stateDiagram-v2
   RR --> OR: ready
   OR --> IM: one run per ready issue
   IM --> PF: task PR opened
+  IM --> OR: already delivered, issue done
   PF --> OR: task PR merged, orchestrate-on-merge
   OR --> [*]: every issue done, milestone PR ready
   BR --> HO: business-blocked
@@ -978,8 +979,18 @@ stateDiagram-v2
 ```
 
 - **Failed, timed-out, or cancelled runs** hand off with `run failed: <run URL>` and resume the same stage
-  (`pr-fix` when the implement PR already exists). An `implement` issue left in `status:in-progress` without a PR
-  moves back to `status:ready`, so it does not hold an orchestration slot.
+  (`pr-fix` when the implement PR already exists). An `implement` issue left in `status:in-progress` or
+  `status:in-review` without a PR moves back to `status:ready`, so it does not hold an orchestration slot.
+- **Already delivered issues.** When `implement` finds the issue's work already
+  on the base branch, it opens no PR, comments where it was delivered, sets the issue `status:done`, and closes it.
+  The follow-up then treats the issue as delivered when it has no open PR for the task branch and is closed as
+  completed, is `status:done`, or is `status:in-review` while the task branch has no commit the base branch lacks
+  (this compare needs `contents: read` on the follow-up token). It finishes the move whatever the agent left (removes
+  the other status labels, adds `status:done`, closes the issue, mirrors `Done` on the Project), and dispatches
+  `ai-orchestrate.yml` for the milestone, since no task PR merge will fire the orchestrate-on-merge caller. It
+  dispatches once per implement run, guarded by an `<!-- ai-delivery delivered run=<id> -->` comment on the issue (a
+  re-run of the job does not dispatch again), and outside the `max-auto-dispatches` counter: each dispatch follows an
+  issue that just closed, so it cannot loop. `chain: false` skips it; a failed dispatch hands off orchestrate.
 - **Dispatches** go to the default branch with the stage caller's `workflow_dispatch` inputs: `milestone`,
   `issue` (technical refinement and readiness review, when the run was scoped to one issue), `jira_key` (business
   refinement), `branch` and `base_branch` (implement), and `requested_by`. File names come from `stage-workflows`.

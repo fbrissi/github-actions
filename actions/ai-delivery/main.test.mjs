@@ -1123,6 +1123,118 @@ describe('createClient', () => {
   });
 });
 
+describe('followUp after an already delivered implement run', () => {
+  const BRANCH = 'feature/dev-1-6-login';
+  const BASE = 'release/jira-dev-1';
+  const deliveredRepo = ({ issue, aheadBy = 0, comments = [], compare = true } = {}) => milestoneRepo({
+    description: '<!-- ai-delivery requested-by=alice -->',
+    issues: [{ number: 6, state: 'open', milestone: { title: 'JIRA:DEV-1' }, ...issue }],
+    comments,
+    extra: [
+      ['GET', /^\/repos\/octo\/app\/pulls\?state=open&head=octo%3Afeature%2Fdev-1-6-login$/, []],
+      ['PATCH', /^\/repos\/octo\/app\/issues\/6$/, {}],
+      ...(compare ? [['GET', /^\/repos\/octo\/app\/compare\/release\/jira-dev-1\.\.\.feature\/dev-1-6-login$/, { ahead_by: aheadBy, behind_by: 3 }]] : [])
+    ]
+  });
+  const run = (api, values = {}) => followUp(ctxFor({ task: 'implement', issue: '6', branch: BRANCH, 'base-branch': BASE, 'requested-by': 'agent[bot]', ...values }), api, silent);
+  const dispatches = (api) => posts(api, /dispatches$/);
+
+  it('dispatches orchestrate once when the agent closed the issue as done', async () => {
+    const api = deliveredRepo({ issue: { state: 'closed', state_reason: 'completed', labels: [label('status:done')] } });
+    const summary = await run(api);
+    const [dispatch] = dispatches(api);
+    assert.equal(dispatch.path, '/repos/octo/app/actions/workflows/ai-orchestrate.yml/dispatches');
+    assert.deepEqual(dispatch.body.inputs, { milestone: 'JIRA:DEV-1', requested_by: 'alice' });
+    assert.equal(api.calls.filter((call) => call.method === 'PATCH' && call.path === '/repos/octo/app/issues/6').length, 0);
+    assert.equal(posts(api, /issues\/6\/labels$/).length, 0);
+    const [comment] = posts(api, /issues\/6\/comments$/);
+    assert.match(comment.body.body, /^<!-- ai-delivery delivered run=42 -->\n/);
+    assert.match(comment.body.body, /Orchestrate is dispatched for milestone `JIRA:DEV-1`/);
+    assert.doesNotMatch(api.calls.filter((call) => call.method === 'PATCH').map((call) => call.body.description ?? '').join('\n'), /ai-delivery-dispatches/);
+    assert.match(summary.join('\n'), /#6 was already delivered: labeled status:done\.\nDispatched ai-orchestrate\.yml \(orchestrate\)/);
+  });
+
+  it('moves an issue left in review with no diff to done, closes it, and dispatches orchestrate', async () => {
+    const api = deliveredRepo({ issue: { labels: [label('status:in-review'), label('area:api')] } });
+    await run(api);
+    assert.ok(api.calls.some((call) => call.method === 'DELETE' && call.path === '/repos/octo/app/issues/6/labels/status%3Ain-review'));
+    assert.deepEqual(posts(api, /issues\/6\/labels$/)[0].body, { labels: ['status:done'] });
+    const close = api.calls.find((call) => call.method === 'PATCH' && call.path === '/repos/octo/app/issues/6');
+    assert.deepEqual(close.body, { state: 'closed', state_reason: 'completed' });
+    assert.equal(dispatches(api).length, 1);
+  });
+
+  it('mirrors Done on the Project', async () => {
+    const api = deliveredRepo({ issue: { labels: [label('status:in-review')] } });
+    const updates = [];
+    api.graphql = async (query, variables) => {
+      if (query.includes('organization(login')) return { organization: { projectV2: { id: 'P', field: { id: 'F', options: [{ id: 'o-done', name: 'Done' }] } } } };
+      if (query.includes('repository(owner')) return { repository: { issue: { id: 'N6', projectItems: { nodes: [{ id: 'I6', project: { id: 'P' }, fieldValueByName: { name: 'In review' } }] } } } };
+      if (query.includes('updateProjectV2ItemFieldValue')) { updates.push(variables); return {}; }
+      throw new Error(`unexpected ${query}`);
+    };
+    await run(api, { project: 'octo/1' });
+    assert.deepEqual(updates, [{ project: 'P', item: 'I6', field: 'F', option: 'o-done' }]);
+  });
+
+  it('does not dispatch again when the job is re-run', async () => {
+    const api = deliveredRepo({
+      issue: { state: 'closed', state_reason: 'completed', labels: [label('status:done')] },
+      comments: [{ body: '<!-- ai-delivery delivered run=42 -->\nThe implement run ...', user: { type: 'Bot' } }]
+    });
+    const summary = await run(api);
+    assert.equal(dispatches(api).length, 0);
+    assert.equal(posts(api, /issues\/6\/comments$/).length, 0);
+    assert.match(summary.join('\n'), /already dispatched after #6/);
+  });
+
+  it('keeps the chain off and hands off a failed dispatch', async () => {
+    const closed = { state: 'closed', state_reason: 'completed', labels: [label('status:done')] };
+    const off = deliveredRepo({ issue: closed });
+    assert.match((await run(off, { chain: 'false' })).join('\n'), /Chaining is off; orchestrate was not dispatched after #6/);
+    assert.equal(dispatches(off).length, 0);
+
+    const failing = deliveredRepo({ issue: closed });
+    failing.request = ((request) => async (method, path, body) => {
+      if (/dispatches$/.test(path)) {
+        failing.calls.push({ method, path, body });
+        throw Object.assign(new Error('Workflow does not have workflow_dispatch trigger'), { status: 422 });
+      }
+      return request(method, path, body);
+    })(failing.request);
+    await run(failing);
+    const handoff = posts(failing, /issues\/6\/comments$/).at(-1);
+    assert.match(handoff.body.body, /could not dispatch ai-orchestrate\.yml: Workflow does not have workflow_dispatch trigger/);
+    assert.match(handoff.body.body, /gh workflow run ai-orchestrate\.yml -f milestone=JIRA:DEV-1 -f requested_by=alice/);
+  });
+
+  it('hands off and frees the issue when it is in review without a PR but the branch has commits', async () => {
+    const api = deliveredRepo({ issue: { labels: [label('status:in-review')] }, aheadBy: 2 });
+    await run(api);
+    assert.equal(dispatches(api).length, 0);
+    assert.ok(api.calls.some((call) => call.method === 'DELETE' && call.path === '/repos/octo/app/issues/6/labels/status%3Ain-review'));
+    assert.deepEqual(posts(api, /issues\/6\/labels$/)[0].body, { labels: ['status:ready'] });
+    assert.match(posts(api, /issues\/6\/comments$/)[0].body.body, /The implement run of issue #6 ended without a pull request/);
+  });
+
+  it('never treats a branch it cannot compare, an in-progress issue, or a not-planned close as delivered', async () => {
+    const uncompared = deliveredRepo({ issue: { labels: [label('status:in-review')] }, compare: false });
+    await run(uncompared);
+    assert.equal(dispatches(uncompared).length, 0);
+    assert.match(posts(uncompared, /issues\/6\/comments$/)[0].body.body, /ended without a pull request/);
+
+    const inProgress = deliveredRepo({ issue: { labels: [label('status:in-progress')] } });
+    await run(inProgress);
+    assert.equal(dispatches(inProgress).length, 0);
+    assert.ok(!inProgress.calls.some((call) => call.path.includes('/compare/')));
+
+    const notPlanned = deliveredRepo({ issue: { state: 'closed', state_reason: 'not_planned', labels: [] } });
+    await run(notPlanned);
+    assert.equal(dispatches(notPlanned).length, 0);
+    assert.equal(posts(notPlanned, /comments$/).length, 0);
+  });
+});
+
 describe('followUp project status', () => {
   it('mirrors the final status labels with the options from the profile', async () => {
     const profile = ['- Project: octo/1', '- Project status options:', '  - ready=Ready', '  - needs-review=Readiness Review'].join('\n');

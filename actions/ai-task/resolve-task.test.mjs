@@ -205,6 +205,7 @@ describe('buildPrompt', () => {
     assert.match(prompt, /- issue: 12\n- branch: feat\/m1-12-login\n- base-branch: feat\/m1\n- status-labels:\n {4}ready=state:ready\n {4}done=state:done\n/);
     assert.match(prompt, /- project: octo\/7\n- project-status-options:\n {4}needs-review=Technical Refinement\n {4}business-blocked=Blocked\n/);
     assert.match(prompt, /repository profile \(`docs\/ai\/delivery\.md`\)/);
+    assert.match(prompt, /When issue #12 is already delivered .* open no pull request: comment on the issue where it was delivered .* set its status to `done` .* close it as completed, and stop\. Never leave it `in-progress` or `in-review` without a pull request\./);
     assert.match(prompt, /Additional context from the caller:\nKeep the public API stable\.\n\nAdditional instructions for this run:\nSkip the BDD scenarios\.\n$/);
     assert.doesNotMatch(prompt, /milestone:|source:|JIRA_/);
   });
@@ -213,6 +214,7 @@ describe('buildPrompt', () => {
     const prompt = buildPrompt(inputsFor({ task: 'orchestrate', milestone: 'JIRA:DEV-1', profile: 'docs/delivery.md' }), { hasJira: true });
     assert.match(prompt, /JIRA_BASE_URL, JIRA_EMAIL, and JIRA_API_TOKEN/);
     assert.match(prompt, /dispatching the implement workflow/);
+    assert.doesNotMatch(prompt, /already delivered/);
     assert.match(prompt, /- profile: docs\/delivery\.md/);
     assert.match(prompt, /repository profile \(`docs\/delivery\.md`\)/);
   });

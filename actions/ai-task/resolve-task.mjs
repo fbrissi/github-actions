@@ -298,6 +298,9 @@ export function buildPrompt(inputs, { repository = '', runUrl = '', hasJira = fa
   if (inputs.task === 'orchestrate') {
     rules.push('- This run is in GitHub Actions: start each ready issue by dispatching the implement workflow, never by implementing it here.');
   }
+  if (inputs.task === 'implement') {
+    rules.push(`- When issue #${inputs.issue.replace(/^#/, '')} is already delivered (its work is already on the base branch, so there is nothing to change and the task branch would have no diff), open no pull request: comment on the issue where it was delivered (the pull request or commit), set its status to \`done\` (removing the other status labels), close it as completed, and stop. Never leave it \`in-progress\` or \`in-review\` without a pull request. The follow-up mirrors the status on the Project and dispatches orchestrate for the issues that wait on it.`);
+  }
   if (inputs.task === 'issue-intake') {
     rules.push('- Intake only: read the source, deduplicate against the existing GitHub issues, create or update the GitHub issues, and stop. Never change code, push branches, or open pull requests.');
   }

@@ -319,6 +319,19 @@ describe('decideSuccess', () => {
     const stuck = decideSuccess({ task: 'implement', issues: [issue(5, 'in-progress')] });
     assert.deepEqual(stuck.handoffs, [{ issue: 5, stage: 'implement', reason: 'no-pr' }]);
     assert.deepEqual(stuck.release, [5]);
+    const reviewWithoutPr = decideSuccess({ task: 'implement', issues: [issue(5, 'in-review')] });
+    assert.deepEqual(reviewWithoutPr.handoffs, [{ issue: 5, stage: 'implement', reason: 'no-pr' }]);
+    assert.deepEqual(reviewWithoutPr.release, [5]);
+  });
+
+  it('implement marks an already delivered issue instead of handing it off', () => {
+    const decision = decideSuccess({ task: 'implement', issues: [issue(5, 'in-review')], delivered: true });
+    assert.deepEqual(decision, { handoffs: [], dispatch: null, release: [], held: [], delivered: 5 });
+    assert.equal(decideSuccess({ task: 'implement', issues: [issue(5, 'in-review')], pr: { number: 9 }, delivered: true }).delivered, undefined);
+    assert.deepEqual(decideSuccess({ task: 'implement', issues: [issue(5, 'in-review')], escalated: true, delivered: true }).handoffs,
+      [{ issue: 5, stage: 'implement', reason: 'escalated' }]);
+    assert.deepEqual(decideSuccess({ task: 'implement', issues: [issue(5, 'technical-blocked')], delivered: true }).handoffs,
+      [{ issue: 5, stage: 'technical-refinement', reason: 'blocked:technical-blocked' }]);
   });
 });
 

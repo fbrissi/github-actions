@@ -44,6 +44,7 @@ flowchart TD
   tr -->|"status:needs-review"| rr["readiness-review<br/>readiness-reviewer"]
   rr -->|"status:ready"| orc["orchestrate<br/>delivery-orchestrator"]
   orc -->|"one implement dispatch<br/>per ready issue"| im["implement<br/>task-implementer<br/>feature/* branch"]
+  im -->|"already delivered:<br/>issue done, follow-up dispatch"| orc
   im -->|"task PR into release/*"| loop["Pull request loop<br/>code review, QA, quality join,<br/>PR fix, merge decision"]
   loop -->|"task PR merged"| oom["AI Orchestrate on Merge caller"]
   oom -->|"dispatch with the milestone"| orc
@@ -60,7 +61,7 @@ flowchart TD
 | `technical-refinement` | `tech-lead` | `ai-technical-refinement.yml` | `status:needs-review`, `status:needs-business-refinement`, or `status:technical-blocked` |
 | `readiness-review` | `readiness-reviewer` | `ai-readiness-review.yml` | `status:ready`, or back to a refinement state |
 | `orchestrate` | `delivery-orchestrator` | `ai-orchestrate.yml` | Starts `status:ready` issues (`status:in-progress`); an issue is `status:done` once its task PR merges |
-| `implement` | `task-implementer` | `ai-implement.yml` | `status:in-review` with its PR, or a blocked state |
+| `implement` | `task-implementer` | `ai-implement.yml` | `status:in-review` with its PR, `status:done` and closed when the work was already delivered, or a blocked state |
 
 Labels can be renamed with `status-labels`; with `project` set, the follow-up mirrors each issue's final status on the
 Project's `Status` field. See [How stages chain](../README.md#how-stages-chain).
@@ -97,6 +98,9 @@ sequenceDiagram
 - The next stage follows the labels: technical refinement when an issue needs it, else readiness review, else
   orchestrate for `ready` issues that do not depend on a blocked one. `orchestrate` dispatches `implement` itself, and
   `implement` stops at its pull request.
+- When `implement` finds the issue already delivered (no diff against the base branch), it opens no pull request and
+  the issue ends `status:done` and closed. No task PR merge follows, so the follow-up dispatches orchestrate for the
+  milestone itself, once per implement run, so the issues that depend on it start.
 - A refinement or readiness run scoped to one issue also reads that issue's open sub-issues in the same milestone, so the sub-issues a
   refinement splits off chain on; when the next stage is for them it runs for the whole milestone.
 - An `orchestrate` run that leaves nothing `in-progress` or `in-review` (and nothing blocked) sends issues still in a
