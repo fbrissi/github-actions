@@ -133,7 +133,7 @@ on:
         type: string
         default: ""
       skill-source:
-        description: Where the skills come from, `ai-skills` (pinned `ai-skills-ref`), `base` (the PR base commit), or `none`.
+        description: Where the skills come from, `ai-skills` (pinned `ai-skills-ref`), `base` (the tip of the PR base branch), or `none`.
         required: false
         type: string
         default: ai-skills
@@ -211,7 +211,6 @@ jobs:
       pr_number: ${{ steps.gate.outputs.pr_number }}
       head_sha: ${{ steps.gate.outputs.head_sha }}
       base_ref: ${{ steps.gate.outputs.base_ref }}
-      base_sha: ${{ steps.gate.outputs.base_sha }}
       required_approvals: ${{ steps.gate.outputs.required_approvals }}
       request_review: ${{ steps.gate.outputs.request_review }}
       handoff: ${{ steps.gate.outputs.handoff }}
@@ -335,13 +334,33 @@ jobs:
           permission-pull-requests: write
           permission-statuses: read
 
+      - name: Setup GitHub CLI
+        uses: fbrissi/github-actions/actions/setup-gh@v1
+
+      # The pull request's base.sha only moves when its head is pushed, so a profile change on the base branch after
+      # that would be missed: read the current tip of the base branch instead.
+      - name: Resolve base branch tip
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ needs.gate.outputs.base_ref }}
+        run: |
+          set -euo pipefail
+          sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${BASE_REF}" --jq .object.sha)"
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Could not resolve the tip of the base branch ${BASE_REF}."
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Base branch ${BASE_REF} is at ${sha}."
+
       # The base branch, never the pull request: its profile and skills cannot be changed by the change being rated.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.gate.outputs.base_sha }}
+          ref: ${{ steps.base.outputs.sha }}
           persist-credentials: false
 
-      - name: Extract skills from the base commit
+      - name: Extract skills from the base branch tip
         id: base-skills
         if: ${{ inputs.skill-source == 'base' && steps.settings.outputs.skills != '' }}
         env:
@@ -355,7 +374,7 @@ jobs:
           for skill in $SKILLS; do
             skill_path="${SKILLS_PATH%/}/${skill}"
             if [ ! -f "${skill_path}/SKILL.md" ]; then
-              echo "::error::${skill_path}/SKILL.md does not exist on the base commit."
+              echo "::error::${skill_path}/SKILL.md does not exist on the base branch tip."
               exit 1
             fi
             mkdir -p "$skills_dir/${SKILLS_PATH%/}"
