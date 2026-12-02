@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.40.0
+
+- **AI workflows and actions:** the `fbrissi/ai-skills` ref default is now `v0.22.0` in `ai-task.yml`,
+  `ai-complement.yml`, `code-review.yml`, `merge-decision.yml`, `pr-fix.yml`, `qa.yml`, the three `social-content-*.yml`
+  workflows, and the `ai-task`, `ai-harness`, and `social-content` actions (was `v0.11.0`; `v0.15.0` in `qa.yml`,
+  `v0.18.0` in `ai-complement.yml` and social content), so callers that do not pin it get the skill fixes since then,
+  including the QA runtime evidence gate of `v0.22.0` that `v1.39.0` added to the default prompt. No input or output
+  changes; callers that pin `ai-skills-ref` or `skills-ref` keep their ref.
+
 ## v1.39.0
 
 - **qa:** the default prompt now enforces a runtime evidence gate, so the same situation no longer gives `approved` on
