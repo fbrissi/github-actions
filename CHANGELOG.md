@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.42.0
+
+- **ai-task / ai-delivery:** an `implement` run that finds its issue already delivered no longer stalls the milestone.
+  The prompt tells the agent to open no pull request, comment where the work was delivered, set the issue `done`, and
+  close it. The `follow-up` job (which already has the App token with `actions: write`; the task job still never gets
+  it) treats the issue as delivered when the task branch has no open pull request and the issue is closed as completed,
+  is `status:done`, or is `status:in-review` while the task branch has no commit the base branch lacks. It then
+  finishes the move (other status labels removed, `status:done` added, issue closed, `Done` mirrored on the Project)
+  and dispatches the orchestrate caller (`ai-orchestrate.yml`, or the `stage-workflows` override) for the milestone,
+  as the orchestrate-on-merge caller would after a task PR merge. The dispatch happens once per implement run, guarded
+  by an `<!-- ai-delivery delivered run=<id> -->` comment on the issue, and does not count toward
+  `max-auto-dispatches`. `chain: false` skips it, and a failed dispatch hands off orchestrate.
+- **ai-delivery:** an `implement` issue left `status:in-review` without a pull request and not delivered is now handed
+  off (`no-pr`) and moved back to `status:ready`, like one left `status:in-progress`. Before, it stayed in review with
+  no handoff. The in-review check compares the branches, so the follow-up token needs `contents: read`; without it the
+  issue gets the handoff instead of being closed.
+
 ## v1.41.1
 
 - **merge-decision:** the decision now reads the `merge-risk` profile (and the skills with `skill-source: base`) from

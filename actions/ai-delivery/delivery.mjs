@@ -496,7 +496,7 @@ const HANDED_OFF = {
 // What to do after a successful stage run, from the status labels of the issues in scope. A blocked issue only stops
 // itself: it gets its handoff while the other issues chain on. Orchestration is dispatched only for ready issues that
 // do not wait, through their dependencies, for a blocked issue; those are listed in `held`.
-export function decideSuccess({ task, issues, pr = null, escalated = false, resolved = null }) {
+export function decideSuccess({ task, issues, pr = null, escalated = false, resolved = null, delivered = false }) {
   const decision = { handoffs: [], dispatch: null, release: [], held: [] };
 
   if (NEXT_STAGES[task]) {
@@ -535,7 +535,11 @@ export function decideSuccess({ task, issues, pr = null, escalated = false, reso
     if (decision.handoffs.length > 0) return decision;
     if (escalated) {
       decision.handoffs.push({ issue: issue.number, stage: pr ? 'pr-fix' : 'implement', reason: 'escalated' });
-    } else if (issue.states.has('in-progress') && !pr) {
+    } else if (delivered && !pr) {
+      // The work was already on the base branch: the issue is done, and orchestrate starts the issues that waited on it,
+      // since no task PR merge will.
+      decision.delivered = issue.number;
+    } else if ((issue.states.has('in-progress') || issue.states.has('in-review')) && !pr) {
       decision.handoffs.push({ issue: issue.number, stage: 'implement', reason: 'no-pr' });
       decision.release.push(issue.number);
     }

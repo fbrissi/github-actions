@@ -270,6 +270,24 @@ export async function issueResolveLeftOutcome(api, repo, issue, runId) {
   return comments.some((comment) => BLOCKER_COMMENT.test(comment.body ?? '') && Date.parse(comment.created_at) >= started);
 }
 
+// Whether an implement run that opened no pull request found its issue already delivered: the agent closed it as
+// completed or set it done, or set it in review while its task branch has no commit the base branch lacks. A branch
+// that cannot be compared (missing, or no `contents` read) is not delivered: the run gets the no-PR handoff instead.
+export async function implementDelivered(api, repo, issue, { branch, base, labels }, log) {
+  if (issue.state === 'closed') return issue.state_reason === 'completed';
+  const states = issueStates((issue.labels ?? []).map((item) => (typeof item === 'string' ? item : item.name)), labels);
+  if (states.has('done')) return true;
+  if (!states.has('in-review') || !branch || !base) return false;
+  const ref = (name) => encodeURIComponent(name).replaceAll('%2F', '/');
+  try {
+    const { data } = await api.request('GET', `/repos/${repo}/compare/${ref(base)}...${ref(branch)}`);
+    return data?.ahead_by === 0;
+  } catch (error) {
+    log.warning(`Could not compare ${branch} with ${base}: ${error.message}`);
+    return false;
+  }
+}
+
 async function openPullRequest(api, repo, branch) {
   if (!branch) return null;
   const owner = repo.split('/')[0];
@@ -454,8 +472,11 @@ export async function followUp(input, api, log) {
   const resolved = ctx.task === 'issue-resolve' && result === 'success' && scopeIssue
     ? await issueResolveLeftOutcome(api, repo, scopeIssue, ctx.runId)
     : null;
+  const delivered = ctx.task === 'implement' && result === 'success' && scopeIssue && !pr && !escalated
+    ? await implementDelivered(api, repo, scopeIssue, { branch: ctx.branch, base: ctx['base-branch'], labels: config.labels }, log)
+    : false;
   const decision = result === 'success'
-    ? decideSuccess({ task: ctx.task, issues, pr, escalated, resolved })
+    ? decideSuccess({ task: ctx.task, issues, pr, escalated, resolved, delivered })
     : decideFailure({ task: ctx.task, issues, pr });
   for (const item of decision.handoffs.filter((handoff) => handoff.reason === 'idle')) {
     const leaves = [];
@@ -464,20 +485,42 @@ export async function followUp(input, api, log) {
   }
   decision.handoffs = decision.handoffs.filter((handoff) => handoff.reason !== 'idle' || handoff.waiting.length > 0);
 
-  for (const issueNumber of decision.release) {
-    const issue = issues.find((item) => item.number === issueNumber);
-    if (!issue?.labels.includes(config.labels['in-progress'])) continue;
+  async function removeLabel(issueNumber, name) {
     try {
-      await api.request('DELETE', `/repos/${repo}/issues/${issueNumber}/labels/${encodeURIComponent(config.labels['in-progress'])}`);
+      await api.request('DELETE', `/repos/${repo}/issues/${issueNumber}/labels/${encodeURIComponent(name)}`);
     } catch (error) {
       if (error.status !== 404) throw error;
     }
+  }
+
+  const released = new Set();
+  for (const issueNumber of decision.release) {
+    const issue = issues.find((item) => item.number === issueNumber);
+    const held = ['in-progress', 'in-review'].map((state) => config.labels[state]).filter((name) => issue?.labels.includes(name));
+    if (held.length === 0) continue;
+    for (const name of held) await removeLabel(issueNumber, name);
     await api.request('POST', `/repos/${repo}/issues/${issueNumber}/labels`, { labels: [config.labels.ready] });
-    summary.push(`Moved #${issueNumber} from ${config.labels['in-progress']} back to ${config.labels.ready}.`);
+    released.add(issueNumber);
+    summary.push(`Moved #${issueNumber} from ${held.join(', ')} back to ${config.labels.ready}.`);
+  }
+
+  // An issue implement found already delivered ends done and closed, whatever the agent left, so its dependents start.
+  if (decision.delivered) {
+    const issue = issues.find((item) => item.number === decision.delivered);
+    const stale = Object.entries(config.labels).filter(([state, name]) => state !== 'done' && issue.labels.includes(name));
+    for (const [, name] of stale) await removeLabel(issue.number, name);
+    if (!issue.labels.includes(config.labels.done)) {
+      await api.request('POST', `/repos/${repo}/issues/${issue.number}/labels`, { labels: [config.labels.done] });
+    }
+    if (scopeIssue.state !== 'closed') {
+      await api.request('PATCH', `/repos/${repo}/issues/${issue.number}`, { state: 'closed', state_reason: 'completed' });
+    }
+    issue.states = new Set(['done']);
+    summary.push(`#${issue.number} was already delivered: labeled ${config.labels.done}${scopeIssue.state !== 'closed' ? ' and closed' : ''}.`);
   }
 
   const finalStates = issues
-    .map((issue) => ({ number: issue.number, states: decision.release.includes(issue.number) && issue.states.has('in-progress') ? new Set(['ready']) : issue.states }))
+    .map((issue) => ({ number: issue.number, states: released.has(issue.number) ? new Set(['ready']) : issue.states }))
     .filter((issue) => issue.states.size === 1)
     .map((issue) => ({ number: issue.number, state: [...issue.states][0] }));
   summary.push(...await syncProjectStatus(api, repo, config, finalStates, log));
@@ -723,6 +766,38 @@ export async function followUp(input, api, log) {
           log.warning(`Could not dispatch ${workflow}: ${error.message}`);
           await handOff({ issue: firstIssue, stage, reason: 'dispatch-failed', resumeIssue: scoped, error: error.message, failedStage: workflow });
         }
+      }
+    }
+  }
+
+  // No task PR merge follows an already delivered issue, so orchestrate-on-merge never fires: dispatch orchestrate here.
+  // Once per implement run (a marker on the issue names the run, so a re-run of this job does not dispatch again), and
+  // outside the per-milestone counters: each dispatch follows an issue that just closed, so it cannot loop.
+  if (decision.delivered) {
+    const issueNumber = decision.delivered;
+    const marker = ctx.runId ? `<!-- ai-delivery delivered run=${ctx.runId} -->` : '';
+    const comments = marker ? await api.paginate(`/repos/${repo}/issues/${issueNumber}/comments`) : [];
+    const workflow = config.workflows.orchestrate;
+    if (ctx.chain === 'false') {
+      summary.push(`Chaining is off; orchestrate was not dispatched after #${issueNumber}.`);
+    } else if (!milestone) {
+      summary.push(`No milestone found; orchestrate was not dispatched after #${issueNumber}.`);
+    } else if (marker && comments.some((comment) => (comment.body ?? '').includes(marker))) {
+      summary.push(`Orchestrate was already dispatched after #${issueNumber} for this run.`);
+    } else {
+      await api.request('POST', `/repos/${repo}/issues/${issueNumber}/comments`, {
+        body: [
+          ...(marker ? [marker] : []),
+          `The implement run${ctx.runUrl ? ` (${ctx.runUrl})` : ''} found this issue already delivered and opened no pull request, so it is \`${config.labels.done}\` and closed. Orchestrate is dispatched for milestone \`${milestone.title}\` to start the issues that wait on it.`
+        ].join('\n')
+      });
+      const inputs = dispatchInputs('orchestrate', { milestone: milestone.title, requested_by: requestedBy });
+      try {
+        const dispatched = await dispatchWorkflow(api, repo, workflow, ref, inputs, log);
+        summary.push(`Dispatched ${workflow} (orchestrate) with ${JSON.stringify(dispatched.inputs)}${dispatched.url ? `: ${dispatched.url}` : ''}.`);
+      } catch (error) {
+        log.warning(`Could not dispatch ${workflow}: ${error.message}`);
+        await handOff({ issue: issueNumber, stage: 'orchestrate', reason: 'dispatch-failed', resumeIssue: '', error: error.message, failedStage: workflow });
       }
     }
   }
