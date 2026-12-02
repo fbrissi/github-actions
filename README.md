@@ -354,7 +354,11 @@ one timeout. With `separate`:
    reports an `AI QA` check run on the head commit, `success` or `failure`, with its report as the check output. A run
    without a `qa-result:` last line is `neutral`: QA comments on the pull request, and nothing moves until QA is rerun.
    Pull requests whose head matches `skip-head-prefixes` (for example `release/`, whose task pull requests had their
-   own QA) get a passing check without a run.
+   own QA) get a passing check without a run. So do pull requests that change no path matching `run-paths` (the
+   check reads `AI QA skipped: no runtime changes`) and, with `skip-synced-from-default`, pull requests whose commits
+   are all already on the default branch (a sync of `main` into a release branch). Both are decided by the pr-gate
+   [`qa-scope`](actions/pr-gate/README.md) command in the first job, before the test environment or the agent
+   starts; when it cannot read the files or commits, QA runs.
    The prompt enforces a runtime evidence gate: a change that can alter runtime behavior is approved only when the
    scenarios covering it ran (or, without `setup-command`, its focused tests ran and passed). When the environment
    blocks them (the stack is not reachable, no browser can be driven, a service or the test toolchain is missing), QA
@@ -417,6 +421,15 @@ jobs:
       ignore-authors: my-fixer[bot]
       setup-command: scripts/start-test-stack.sh
       skip-head-prefixes: release/
+      run-paths: |
+        src/**
+        prisma/**
+        e2e/**
+        Dockerfile
+        package.json
+        yarn.lock
+        !**/*.md
+      skip-synced-from-default: true
     secrets: inherit
 ```
 
@@ -445,7 +458,10 @@ jobs:
 ```
 
 `qa.yml` inputs: `pr-number` (required); `check-name` (`AI QA`); `setup-command` (`""`, targeted validation without
-it); `skip-head-prefixes` (`""`); `skills` (`qa-e2e bdd-scenarios`) and `ai-skills-ref`; for the join,
+it); `skip-head-prefixes` (`""`); `run-paths` (`""`, every pull request: whitespace- or newline-separated globs,
+`**` crosses directories, `*` and `?` do not, `{a,b}` without spaces, a leading `!` takes matching paths out again,
+and the last matching pattern decides; QA runs only when a changed file, either name of a rename, matches) and
+`skip-synced-from-default` (`false`); `skills` (`qa-e2e bdd-scenarios`) and `ai-skills-ref`; for the join,
 `fix-workflow` (`pr-fix.yml`) and `merge-workflow` (`merge-decision.yml`) (an empty one skips the join),
 `ignore-authors`, `review-check-name` (`Code Review`), `qa-workflow` (`qa.yml`, the caller's file name), and
 `review-workflow` (`code-review.yml`); `prompt` (it must keep the `qa-result:` last line) and `instructions`;

@@ -18,6 +18,7 @@ from a secret store instead of GitHub secrets (a reusable workflow only accepts 
 | `merge-gate` | `actions`, `checks`, `issues`, `pull-requests`, and `statuses` read | Outputs `action` `decide` or `skip` with the rules of [Merge Decision](../../README.md#merge-decision); `request_review` is `true` when human approvals are missing, `handoff` is `true` when only unresolved review threads block it and no `fix-workflow` run is queued. Of the check runs of one App, workflow file, and name, only the newest counts. |
 | `merge-outcome` | none | Reads the harness output (`output-file`, default the ai-harness file) and the harness `outcome`, and outputs `result`: `merged`, `held`, or `not-evaluated` from the last `merge-risk-result:` line (older skills: the `PR #<n>: MERGE / HOLD` line; a failed harness without a result is `not-evaluated`). |
 | `merge-record` | GitHub App token with `pull-requests: write` | Posts the `<!-- merge-decision head=<sha> -->` comment, so each head commit is decided once. |
+| `qa-scope` | `contents: read`, `pull-requests: read` (the job's `GITHUB_TOKEN` is enough) | Decides whether [QA](../../README.md#qa) runs on `pr-number`: output `action` `run` or `skip`, `result` `run`, `no-runtime-changes`, or `synced`, and `reason`. With `skip-synced-from-default`, a pull request whose commits are all on the default branch is `synced`. With `run-paths`, it is `no-runtime-changes` when no file it changes (either name of a rename; the files API is paginated) matches. A comparison, a files list it cannot read, or a list cut at the API's 3000 files runs QA. Neither input set always runs QA. |
 | `sibling-conflicts` | `actions: write`, `pull-requests: read` (the job's `GITHUB_TOKEN` is enough) | Lists the open, non-draft pull requests of this repository into `base-ref` (all but `pr-number`, the one that just merged; head branches limited by `branch-prefixes`), waits for GitHub to compute whether each merges, and dispatches `merge-workflow` with `pr_number` for each conflicting one, and for each GitHub has not computed yet (the decision reads it again and skips unless it conflicts). Output `conflicting`: their numbers. Run it after a merge into a release branch: GitHub runs no checks on a conflicting head, so nothing else would move those pull requests. |
 
 Only comments by bots count as markers, so the record commands need an App token, not a personal one.
@@ -48,7 +49,7 @@ jobs:
 
 | Input | Default | Description |
 |---|---|---|
-| `command` | – (required) | `feedback-dispatch`, `quality-join`, `quality-failure`, `fix-gate`, `fix-record`, `fix-finish`, `merge-dispatch`, `merge-gate`, `merge-outcome`, `merge-record`, or `sibling-conflicts`. |
+| `command` | – (required) | `feedback-dispatch`, `quality-join`, `quality-failure`, `fix-gate`, `fix-record`, `fix-finish`, `merge-dispatch`, `merge-gate`, `merge-outcome`, `merge-record`, `qa-scope`, or `sibling-conflicts`. |
 | `github-token` | `github.token` | Token for the GitHub API (see the table above). |
 | `pr-number` | `""` | Pull request number. |
 | `opt-in-label` | `ai:auto-fix` | `fix-gate`: opt-in label. |
@@ -72,9 +73,11 @@ jobs:
 | `opt-in-label`, `branch-prefixes`, `max-rounds`, `escalation-label`, `check-name`, `fix-workflow` | as above | `quality-failure`: the values of the PR Fix caller; `fix-workflow` is the PR Fix caller it dispatches. |
 | `infrastructure-steps` | `""` | `quality-failure`: regular expression of step names whose failure is handed off; empty uses `^(Set up job\|Initialize containers\|Complete job\|Post .+)$`. |
 | `ignore-jobs` | `""` | `quality-failure`: regular expression of job names that never count, such as an aggregate job. |
+| `run-paths` | `""` | `qa-scope`: whitespace-separated globs of the runtime paths (`**` crosses directories, `*` and `?` do not, `{a,b}`, `[...]`; a leading `!` takes matches out again, and the last matching pattern decides). |
+| `skip-synced-from-default` | `false` | `qa-scope`: `true` skips a pull request whose commits are all on the default branch. |
 
-Outputs (`quality-failure`: `action`, `pr_number`, `head_sha`, `round`, `handoff`, `repair_reason`): `action`, `pr_number`, `round`, `head_ref`, `head_sha`, `base_ref`, `base_sha`, `check_run_id`,
-`required_approvals`, `request_review`, `handoff`, `repair`, `repair_reason`, and `result`.
+Outputs (`quality-failure`: `action`, `pr_number`, `head_sha`, `round`, `handoff`, `repair_reason`; `qa-scope`: `action`, `pr_number`, `result`, `reason`): `action`, `pr_number`, `round`, `head_ref`, `head_sha`, `base_ref`, `base_sha`, `check_run_id`,
+`required_approvals`, `request_review`, `handoff`, `repair`, `repair_reason`, `result`, and `reason`.
 
 The script uses Node.js (installed with actions/setup-node when the runner has none) and no dependencies. Run the
 tests with `node --test actions/pr-gate/*.test.mjs`.

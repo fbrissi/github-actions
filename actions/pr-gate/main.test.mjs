@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { envName, feedbackDispatch, qualityJoinCommand, reviewOutcome, fixFinish, fixGate, fixRecord, isCleanGrade, mergeDispatch, mergeGate, mergeOutcome, mergeRecord, parseMergeOutcome, qualityFailure, readContext, siblingConflicts } from './main.mjs';
+import { createClient } from '../ai-delivery/github.mjs';
+import { envName, feedbackDispatch, globToRegExp, pathMatcher, qaScope, qualityJoinCommand, reviewOutcome, fixFinish, fixGate, fixRecord, isCleanGrade, mergeDispatch, mergeGate, mergeOutcome, mergeRecord, parseMergeOutcome, qualityFailure, readContext, siblingConflicts } from './main.mjs';
 
 const REPO = 'octo/app';
 const HEAD = 'a'.repeat(40);
@@ -1006,5 +1007,154 @@ describe('quality-failure', () => {
     const result = await mergeGate(ctxFor(values), api, async () => {});
     assert.equal(result.outputs.repair, undefined);
     assert.match(result.summary[0], /pass dispatched for/);
+  });
+});
+
+describe('qa-scope', () => {
+  const RUN_PATHS = 'src/** prisma/** Dockerfile package.json !src/**/*.md';
+  const file = (filename, extra = {}) => ({ filename, status: 'modified', ...extra });
+  function scopeRepo({ files = [], pr = pull({ changed_files: files.length }), aheadBy = 2, compare, listFiles } = {}) {
+    return fakeApi([
+      ['GET', /^\/repos\/octo\/app\/pulls\/7$/, pr],
+      ['GET', /^\/repos\/octo\/app\/pulls\/7\/files/, listFiles ?? files],
+      ['GET', /^\/repos\/octo\/app$/, { default_branch: 'main' }],
+      ['GET', /^\/repos\/octo\/app\/compare\/main\.\.\.a{40}$/, compare ?? { ahead_by: aheadBy, status: aheadBy ? 'diverged' : 'behind' }]
+    ]);
+  }
+  const scope = (values, api) => qaScope(ctxFor({ 'pr-number': '7', ...values }), api);
+
+  it('matches globs like the workflow path filters', () => {
+    assert.ok(globToRegExp('src/**').test('src/app/page.tsx'));
+    assert.ok(globToRegExp('**/*.sql').test('prisma/migrations/1/migration.sql'));
+    assert.ok(globToRegExp('**/*.sql').test('seed.sql'));
+    assert.ok(globToRegExp('src/**/route.ts').test('src/route.ts'));
+    assert.ok(globToRegExp('*.config.{ts,mjs}').test('next.config.ts'));
+    assert.ok(globToRegExp('Dockerfile*').test('Dockerfile.ci'));
+    assert.ok(globToRegExp('file?.[jt]s').test('file1.ts'));
+    assert.ok(!globToRegExp('*.ts').test('src/app.ts'), '* stays in one directory');
+    assert.ok(!globToRegExp('src/*').test('src/app/page.tsx'));
+    assert.ok(!globToRegExp('package.json').test('packageXjson'), 'dots are literal');
+    assert.ok(!globToRegExp('src/**').test('docs/src/a.md'), 'anchored at the root');
+  });
+
+  it('lets a later ! pattern take paths out and a later pattern put them back', () => {
+    const inScope = pathMatcher(['src/**', '!src/**/*.test.ts', 'src/critical/*.test.ts', './Dockerfile']);
+    assert.ok(inScope('src/app.ts'));
+    assert.ok(!inScope('src/lib/app.test.ts'));
+    assert.ok(inScope('src/critical/pay.test.ts'));
+    assert.ok(inScope('Dockerfile'));
+    assert.ok(!inScope('docs/readme.md'));
+  });
+
+  it('runs QA when a changed file matches run-paths', async () => {
+    const result = await scope({ 'run-paths': RUN_PATHS }, scopeRepo({ files: [file('CHANGELOG.md'), file('src/app/page.tsx')] }));
+    assert.equal(result.outputs.action, 'run');
+    assert.equal(result.outputs.result, 'run');
+    assert.match(result.outputs.reason, /changes src\/app\/page\.tsx/);
+  });
+
+  it('skips QA when no changed file matches run-paths', async () => {
+    const files = [file('CHANGELOG.md'), file('.github/workflows/qa.yml'), file('docs/flows.md'), file('src/app/README.md')];
+    const result = await scope({ 'run-paths': RUN_PATHS }, scopeRepo({ files }));
+    assert.equal(result.outputs.action, 'skip');
+    assert.equal(result.outputs.result, 'no-runtime-changes');
+    assert.match(result.outputs.reason, /none of the 4 files/);
+    assert.ok(result.notice);
+  });
+
+  it('checks both names of a renamed file', async () => {
+    const into = await scope({ 'run-paths': RUN_PATHS }, scopeRepo({ files: [file('docs/old.ts', { status: 'renamed', previous_filename: 'src/old.ts' })] }));
+    assert.equal(into.outputs.action, 'run');
+    assert.match(into.outputs.reason, /src\/old\.ts/);
+    const out = await scope({ 'run-paths': RUN_PATHS }, scopeRepo({ files: [file('src/new.ts', { status: 'renamed', previous_filename: 'lib/new.ts' })] }));
+    assert.equal(out.outputs.action, 'run');
+  });
+
+  it('reads every page of the files API', async () => {
+    const pages = {
+      1: Array.from({ length: 100 }, (_, index) => file(`docs/page-${index}.md`)),
+      2: [file('docs/last.md'), file('prisma/schema.prisma')]
+    };
+    const requests = [];
+    const fetchImpl = async (url) => {
+      requests.push(String(url));
+      const path = new URL(url).pathname;
+      let body;
+      const headers = new Headers({ 'content-type': 'application/json' });
+      if (path === '/repos/octo/app/pulls/7') body = pull({ changed_files: 102 });
+      else if (path === '/repos/octo/app/pulls/7/files') {
+        const page = Number(new URL(url).searchParams.get('page') ?? 1);
+        body = pages[page];
+        if (page === 1) headers.set('link', '<https://api.github.com/repos/octo/app/pulls/7/files?per_page=100&page=2>; rel="next"');
+      }
+      return new Response(JSON.stringify(body), { status: body ? 200 : 404, headers });
+    };
+    const api = createClient({ token: 't', fetchImpl, sleep: async () => {} });
+    const result = await scope({ 'run-paths': RUN_PATHS }, api);
+    assert.equal(result.outputs.action, 'run');
+    assert.match(result.outputs.reason, /prisma\/schema\.prisma/);
+    assert.equal(requests.filter((url) => url.includes('/files')).length, 2);
+  });
+
+  it('runs every pull request when neither input is set', async () => {
+    const api = scopeRepo({ files: [file('CHANGELOG.md')] });
+    const result = await scope({}, api);
+    assert.equal(result.outputs.action, 'run');
+    assert.equal(api.calls.length, 0, 'no API call');
+  });
+
+  it('skips a pull request whose commits are all on the default branch', async () => {
+    const api = scopeRepo({ files: [file('src/app.ts')], aheadBy: 0 });
+    const result = await scope({ 'run-paths': RUN_PATHS, 'skip-synced-from-default': 'true' }, api);
+    assert.equal(result.outputs.action, 'skip');
+    assert.equal(result.outputs.result, 'synced');
+    assert.match(result.outputs.reason, /already on main/);
+    assert.ok(!api.calls.some((call) => call.path.includes('/files')), 'no files listed');
+  });
+
+  it('runs a synced-skip pull request that brings its own commits', async () => {
+    const result = await scope({ 'skip-synced-from-default': 'true' }, scopeRepo({ files: [file('CHANGELOG.md')], aheadBy: 1 }));
+    assert.equal(result.outputs.action, 'run');
+    assert.match(result.outputs.reason, /not on the default branch/);
+  });
+
+  it('never compares with the default branch without skip-synced-from-default', async () => {
+    const api = scopeRepo({ files: [file('src/app.ts')], aheadBy: 0 });
+    assert.equal((await scope({ 'run-paths': RUN_PATHS }, api)).outputs.action, 'run');
+    assert.ok(!api.calls.some((call) => call.path.includes('/compare/')));
+  });
+
+  it('runs QA when the files API fails', async () => {
+    const listFiles = () => { throw Object.assign(new Error('GET files failed with 502'), { status: 502 }); };
+    const result = await scope({ 'run-paths': RUN_PATHS }, scopeRepo({ listFiles, pr: pull({ changed_files: 1 }) }));
+    assert.equal(result.outputs.action, 'run');
+    assert.match(result.outputs.reason, /could not list the files/);
+  });
+
+  it('runs QA when the files list is cut short', async () => {
+    const result = await scope({ 'run-paths': RUN_PATHS }, scopeRepo({ files: [file('docs/a.md')], pr: pull({ changed_files: 3500 }) }));
+    assert.equal(result.outputs.action, 'run');
+    assert.match(result.outputs.reason, /listed 1 of the 3500 files/);
+  });
+
+  it('falls back to run-paths when the comparison fails', async () => {
+    const compare = () => { throw Object.assign(new Error('GET compare failed with 500'), { status: 500 }); };
+    const skipped = await scope({ 'run-paths': RUN_PATHS, 'skip-synced-from-default': 'true' }, scopeRepo({ files: [file('docs/a.md')], compare }));
+    assert.equal(skipped.outputs.result, 'no-runtime-changes');
+    const only = await scope({ 'skip-synced-from-default': 'true' }, scopeRepo({ files: [file('docs/a.md')], compare }));
+    assert.equal(only.outputs.action, 'run');
+    assert.match(only.outputs.reason, /could not compare/);
+  });
+
+  it('is wired into qa.yml before any expensive job, failing open', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const workflow = await readFile(new URL('../../.github/workflows/qa.yml', import.meta.url), 'utf8');
+    const step = workflow.indexOf('- name: Check the QA scope');
+    assert.ok(step > 0 && step < workflow.indexOf('\n  qa:\n'), 'in start-qa');
+    const block = workflow.slice(step, workflow.indexOf('\n\n', step));
+    assert.match(block, /continue-on-error: true/);
+    assert.match(block, /command: qa-scope/);
+    assert.match(workflow, /skip: \$\{\{ steps\.start\.outputs\.skip == 'true' \|\| steps\.scope\.outputs\.action == 'skip' \}\}/);
+    assert.match(workflow, /'no-runtime-changes': `\$\{name\} skipped: no runtime changes`/);
   });
 });

@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.41.0
+
+- **qa:** new optional inputs `run-paths` and `skip-synced-from-default` limit AI QA to pull requests with runtime
+  changes. With `run-paths` (whitespace- or newline-separated globs; `**`, `*`, `?`, `{a,b}`, `[...]`, and `!` to take
+  paths out again, last match wins), a pull request none of whose changed files (either name of a rename, all pages of
+  the files API) matches gets a passing `AI QA skipped: no runtime changes` check without starting the test
+  environment or the agent, like `skip-head-prefixes`, so the quality join and the merge decision keep working. With
+  `skip-synced-from-default: true`, a pull request whose commits are all already on the default branch (a sync of
+  `main` into a release branch) passes the same way. The new pr-gate `qa-scope` command decides it in the `Start QA`
+  job and logs why; an unreadable files list or comparison, or a list cut at the API's 3000 files, runs QA. Both
+  default to the previous behavior (QA on every pull request). The `Start QA` job now asks for `contents: read`, which
+  the documented caller already grants.
+
 ## v1.40.0
 
 - **AI workflows and actions:** the `fbrissi/ai-skills` ref default is now `v0.22.0` in `ai-task.yml`,

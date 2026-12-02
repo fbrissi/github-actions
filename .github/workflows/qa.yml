@@ -110,6 +110,23 @@ on:
         required: false
         type: string
         default: ""
+      run-paths:
+        description: >-
+          Whitespace- or newline-separated globs of the paths that affect runtime behavior (`**` crosses directories,
+          `*` and `?` do not, `{a,b}` alternatives, a leading `!` takes matching paths out again; the last matching
+          pattern decides). QA runs only when a file the pull request changes (either name of a rename) matches;
+          otherwise the check passes as skipped without starting the test environment or the agent. Empty tests every
+          pull request.
+        required: false
+        type: string
+        default: ""
+      skip-synced-from-default:
+        description: >-
+          Pass the check without running QA when every commit of the pull request is already on the default branch,
+          for example a sync of `main` into a release branch: those commits had their QA there.
+        required: false
+        type: boolean
+        default: false
       setup-command:
         description: Command that starts the test environment QA drives (for example a seeded local stack and a browser). Empty makes QA use targeted validation.
         required: false
@@ -203,10 +220,13 @@ jobs:
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       checks: write
+      contents: read
       pull-requests: read
     outputs:
       check_run_id: ${{ steps.start.outputs.check_run_id }}
-      skip: ${{ steps.start.outputs.skip }}
+      skip: ${{ steps.start.outputs.skip == 'true' || steps.scope.outputs.action == 'skip' }}
+      skip_reason: ${{ steps.start.outputs.skip == 'true' && 'head-prefix' || steps.scope.outputs.action == 'skip' && steps.scope.outputs.result || '' }}
+      skip_summary: ${{ steps.scope.outputs.action == 'skip' && steps.scope.outputs.reason || '' }}
       head_sha: ${{ steps.start.outputs.head_sha }}
       head_repository: ${{ steps.start.outputs.head_repository }}
       base_ref: ${{ steps.start.outputs.base_ref }}
@@ -249,6 +269,23 @@ jobs:
             core.setOutput('head_sha', pullRequest.head.sha);
             core.setOutput('head_repository', pullRequest.head.repo.full_name);
             core.setOutput('base_ref', pullRequest.base.ref);
+
+      # Decided before the test environment or the agent starts. Any error runs QA: a pull request is never skipped
+      # because its files or commits could not be read.
+      - name: Check the QA scope
+        id: scope
+        if: ${{ steps.start.outputs.skip != 'true' && (inputs.run-paths != '' || inputs.skip-synced-from-default) }}
+        continue-on-error: true
+        uses: fbrissi/github-actions/actions/pr-gate@v1
+        with:
+          command: qa-scope
+          pr-number: ${{ inputs.pr-number }}
+          run-paths: ${{ inputs.run-paths }}
+          skip-synced-from-default: ${{ inputs.skip-synced-from-default }}
+
+      - name: Run QA when the scope check failed
+        if: ${{ steps.scope.outcome == 'failure' }}
+        run: echo '::warning::The QA scope check failed, so QA runs on this pull request.'
 
   qa:
     name: Run QA
@@ -546,6 +583,8 @@ jobs:
           PR_NUMBER: ${{ inputs.pr-number }}
           REPORT: ${{ runner.temp }}/qa/qa-report.md
           EVIDENCE: ${{ needs.qa-evidence.result }}
+          SKIP_REASON: ${{ needs.start-qa.outputs.skip_reason }}
+          SKIP_SUMMARY: ${{ needs.start-qa.outputs.skip_summary }}
         with:
           script: |
             const fs = require('node:fs');
@@ -560,14 +599,25 @@ jobs:
             // Only a verdict is success or failure; a run that ended without one is neutral, so the join waits for a rerun
             // instead of sending the developer a fix with nothing to fix.
             const conclusion = ['approved', 'skipped'].includes(result) ? 'success' : result === 'changes-required' ? 'failure' : 'neutral';
+            const skipTitles = {
+              'no-runtime-changes': `${name} skipped: no runtime changes`,
+              synced: `${name} skipped: commits already on the default branch`,
+            };
+            const skipSummaries = {
+              'no-runtime-changes': 'QA runs only when the pull request changes a path that matches `run-paths`.',
+              synced: 'Every commit of the pull request is already on the default branch, where it had its QA (`skip-synced-from-default`).',
+            };
+            const skipReason = process.env.SKIP_REASON;
             const titles = {
               approved: `${name}: approved`,
-              skipped: `${name}: not run for this branch`,
+              skipped: skipTitles[skipReason] ?? `${name}: not run for this branch`,
               'changes-required': `${name}: changes required`,
             };
             const summaries = {
               approved: 'QA verdict for the head commit: approved. The report follows.',
-              skipped: 'QA does not run on pull requests from this branch (`skip-head-prefixes`): the pull requests it aggregates had their own QA.',
+              skipped: skipSummaries[skipReason]
+                ? [process.env.SKIP_SUMMARY, skipSummaries[skipReason]].filter(Boolean).join(' ')
+                : 'QA does not run on pull requests from this branch (`skip-head-prefixes`): the pull requests it aggregates had their own QA.',
               'changes-required': 'QA verdict for the head commit: changes required. The report follows.',
             };
             await github.rest.checks.update({
