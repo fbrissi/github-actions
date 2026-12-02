@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
-## v1.38.0
+## v1.39.0
 
 - **qa:** the default prompt now enforces a runtime evidence gate, so the same situation no longer gives `approved` on
   one pull request and `changes-required` on another. A change that can alter runtime behavior (application code,
@@ -20,6 +20,21 @@ merging a pull request that adds one tags the release and moves the major tag.
   with the `<!-- branch-update-pull-request` marker) pass on targeted static checks. The `qa-e2e` skill carries the same
   rule from `fbrissi/ai-skills` v0.22.0; the `ai-skills-ref` default is unchanged, so callers bump it themselves.
   A custom `prompt` is used as is.
+
+## v1.38.0
+
+- **Quality Failure:** new reusable workflow `quality-failure.yml` and `pr-gate` command `quality-failure`. Called
+  from a `workflow_run` workflow on the quality workflow's `completed` event, it keeps an opted-in pull request moving
+  when its quality checks fail: before, only a green run dispatched the code review and QA whose join dispatches PR
+  Fix, so a red run left the pull request waiting until a person dispatched PR Fix by hand. A failed run now
+  dispatches `fix-workflow` (`pr-fix.yml`) with the failed jobs and steps as `instructions`, as one more PR Fix round
+  (PR Fix escalates with `ai:needs-human` after `max-rounds`), and records a
+  `<!-- quality-failure dispatched head=<sha> -->` comment. It never loops on what a pass cannot fix: a cancelled run
+  dispatches nothing, and a cancelled, timed-out, or runner job, a failure in an `infrastructure-steps` step, a job
+  that already fails on the base branch, or a head a fix pass already ran on gets one PR Fix handoff to the requester
+  instead. `ignore-jobs` leaves out aggregate jobs.
+- **Merge Decision:** `merge-gate` waits for a pass that `quality-failure` dispatched for the head, as for its own
+  repair dispatch, so a red pull request never gets two passes for one failure.
 
 ## v1.37.0
 
