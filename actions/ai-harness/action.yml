@@ -115,6 +115,13 @@ inputs:
     description: Claude Code OAuth token, used when no Anthropic API key is provided.
     required: false
     default: ""
+  credential-fallback:
+    description: >-
+      With both Claude credentials, run with `claude-code-oauth-token` (the claude.ai plan) first and, only when that
+      run stops because the plan usage limit was reached, run the same prompt again with `anthropic-api-key`. `false`
+      never falls back (the plan-limit run fails); set it for a stage that is not safe to repeat.
+    required: false
+    default: "true"
   github-token:
     description: Optional GitHub token exposed as `GITHUB_TOKEN`/`GH_TOKEN`. Omit it when the task must not reach GitHub.
     required: false
@@ -285,6 +292,7 @@ runs:
         CLAUDE_MODEL: ${{ inputs.claude-model }}
         CLAUDE_EFFORT: ${{ inputs.claude-effort }}
         AI_AGENT: ${{ inputs.agent }}
+        AI_CREDENTIAL_FALLBACK: ${{ inputs.credential-fallback }}
         AI_RTK_DIR: ${{ steps.rtk.outputs.enabled == 'true' && steps.rtk.outputs.dir || '' }}
         OPENAI_API_KEY: ${{ inputs.openai-api-key }}
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}

@@ -42,12 +42,18 @@ beforeEach(() => {
     '#!/usr/bin/env bash',
     'cat >/dev/null',
     'text="claude $* background-disabled=${CLAUDE_CODE_DISABLE_BACKGROUND_TASKS:-}"',
+    // Each run logs the credentials it can see; CLAUDE_STUB_OAUTH and CLAUDE_STUB_API pick the mode per credential.
+    'echo "api=${ANTHROPIC_API_KEY:+set} oauth=${CLAUDE_CODE_OAUTH_TOKEN:+set}" >> "$RUNNER_TEMP/claude-auth.log"',
+    'if [ -n "${ANTHROPIC_API_KEY:-}" ]; then CLAUDE_STUB="${CLAUDE_STUB_API:-${CLAUDE_STUB:-success}}"; else CLAUDE_STUB="${CLAUDE_STUB_OAUTH:-${CLAUDE_STUB:-success}}"; fi',
     'json() { node -e \'console.log(JSON.stringify({ type: "result", subtype: process.argv[1], is_error: process.argv[1] !== "success", result: process.argv[2] }))\' "$1" "$2"; }',
     'case "${CLAUDE_STUB:-success}" in',
     '  success) json success "$text" ;;',
     '  error) json error_during_execution partial ;;',
     '  stopped) echo \'Background tasks still running 10m after the last turn (subagent "Implement"); stopping them.\' >&2; json success "I will wait for the subagent." ;;',
     '  crash) echo boom >&2; exit 3 ;;',
+    '  plan-limit) json success "You\'ve hit your session limit · resets 3:45pm" | node -e \'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const r=JSON.parse(s);r.is_error=true;console.log(JSON.stringify(r))})\'; exit 1 ;;',
+    '  throttled) echo "API Error: Server is temporarily limiting requests (not your usage limit)" >&2; json error_during_execution "API Error: Server is temporarily limiting requests (not your usage limit) · You\'ve hit your session limit" ; exit 1 ;;',
+    '  timeout) echo "You\'ve hit your session limit" >&2; exit 124 ;;',
     'esac',
     ''
   ].join('\n'), 0o755);
@@ -221,6 +227,60 @@ describe('run.sh', () => {
     const result = run('run.sh', base('opencode', { AI_AGENT: '../evil' }));
     assert.equal(result.status, 1);
     assert.match(result.stdout, /Invalid agent name/);
+  });
+});
+
+describe('run.sh credentials', () => {
+  const output = () => join(root, 'out.txt');
+  const summary = () => join(root, 'summary.md');
+  const both = (extra = {}) => ({
+    AI_HARNESS: 'claude', AI_PROMPT: 'do it', AI_OUTPUT_FILE: output(), GITHUB_STEP_SUMMARY: summary(), GITHUB_JOB: 'fix',
+    ANTHROPIC_API_KEY: 'api-secret-value', CLAUDE_CODE_OAUTH_TOKEN: 'oauth-secret-value', ...extra
+  });
+  const auth = () => readFileSync(join(root, 'claude-auth.log'), 'utf8');
+
+  it('runs with the plan only when both credentials are set and the plan run succeeds', () => {
+    const result = run('run.sh', both());
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(auth(), 'api= oauth=set\n');
+    assert.match(readFileSync(summary(), 'utf8'), /^\| 1 \| `CLAUDE_CODE_OAUTH_TOKEN` \| success \|$/m);
+  });
+
+  it('falls back to the API key only when the plan usage limit is reached', () => {
+    const result = run('run.sh', both({ CLAUDE_STUB_OAUTH: 'plan-limit' }));
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(auth(), 'api= oauth=set\napi=set oauth=\n');
+    assert.match(result.stdout, /::warning::The claude\.ai plan usage limit was reached; running the same prompt again with ANTHROPIC_API_KEY/);
+    assert.doesNotMatch(result.stdout, /::error::/);
+    const text = readFileSync(summary(), 'utf8');
+    assert.match(text, /^\| 1 \| `CLAUDE_CODE_OAUTH_TOKEN` \| plan usage limit reached, fell back \|$/m);
+    assert.match(text, /^\| 2 \| `ANTHROPIC_API_KEY` \| success \|$/m);
+    assert.match(readFileSync(output(), 'utf8'), /^claude --print/);
+    assert.doesNotMatch(result.stdout + result.stderr + text, /secret-value/);
+  });
+
+  it('never falls back on other failures: errors, throttling, crashes, or the harness timeout', () => {
+    for (const mode of ['error', 'throttled', 'crash', 'timeout']) {
+      rmSync(join(root, 'claude-auth.log'), { force: true });
+      const result = run('run.sh', both({ CLAUDE_STUB_OAUTH: mode }));
+      assert.equal(result.status, 1, `${mode}: ${result.stdout}${result.stderr}`);
+      assert.equal(auth(), 'api= oauth=set\n', mode);
+      assert.match(readFileSync(summary(), 'utf8'), /\| 1 \| `CLAUDE_CODE_OAUTH_TOKEN` \| failed \|/);
+    }
+  });
+
+  it('fails without fallback when credential-fallback is false', () => {
+    const result = run('run.sh', both({ CLAUDE_STUB_OAUTH: 'plan-limit', AI_CREDENTIAL_FALLBACK: 'false' }));
+    assert.equal(result.status, 1);
+    assert.equal(auth(), 'api= oauth=set\n');
+    assert.match(readFileSync(summary(), 'utf8'), /plan usage limit reached, no fallback/);
+  });
+
+  it('uses the API key directly when there is no OAuth token, even with fallback off', () => {
+    const result = run('run.sh', both({ CLAUDE_CODE_OAUTH_TOKEN: '', AI_CREDENTIAL_FALLBACK: 'false' }));
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(auth(), 'api=set oauth=\n');
+    assert.match(readFileSync(summary(), 'utf8'), /^\| 1 \| `ANTHROPIC_API_KEY` \| success \|$/m);
   });
 });
 

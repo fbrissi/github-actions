@@ -189,7 +189,7 @@ on:
         description: Anthropic API key for the `claude` harness.
         required: false
       CLAUDE_CODE_OAUTH_TOKEN:
-        description: Claude Code OAuth token for the `claude` harness, used when `ANTHROPIC_API_KEY` is empty.
+        description: Claude Code OAuth token (claude.ai plan) for the `claude` harness, tried first; `ANTHROPIC_API_KEY` is the fallback when the plan usage limit is reached.
         required: false
       RUNTIME_ENV:
         description: Optional dotenv blob (`NAME=value` lines) of development-only runtime variables, for example a provider sandbox credential, exported with masked values to the fix agent (not `install-command`). Pass it only from development and task-QA callers, never from mass or automated test pipelines. Reserved runner and harness names (`GITHUB_*`, `RUNNER_*`, `ACTIONS_*`, `PATH`, `HOME`, the AI credentials, and so on) are rejected.
