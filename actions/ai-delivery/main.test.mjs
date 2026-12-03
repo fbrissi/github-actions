@@ -851,7 +851,10 @@ describe('resume', () => {
     assert.ok(api.calls.some((call) => call.method === 'DELETE' && /labels\/ai%3Aneeds-human$/.test(call.path)));
     assert.equal(api.calls.find((call) => call.path.endsWith('milestones/1')).body.description, 'x');
     assert.deepEqual(posts(api, /reactions$/).map((call) => call.body.content), ['eyes', 'rocket']);
-    assert.match(posts(api, /issues\/7\/comments$/)[0].body.body, /^@bob resumed \*\*pr-fix\*\* -> https:\/\/github\.com\/octo\/app\/actions\/runs\/5/);
+    const comments = posts(api, /issues\/7\/comments$/);
+    assert.match(comments[0].body.body, /^<!-- pr-fix resumed -->\n@bob resumed PR Fix/);
+    assert.ok(api.calls.indexOf(comments[0]) < api.calls.indexOf(dispatch));
+    assert.match(comments[1].body.body, /^@bob resumed \*\*pr-fix\*\* -> https:\/\/github\.com\/octo\/app\/actions\/runs\/5/);
   });
 
   it('ignores a handoff that was already resumed and lists the stages', async () => {

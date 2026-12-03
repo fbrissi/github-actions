@@ -174,6 +174,8 @@ flowchart TD
   validates them, uploads them as their own artifact, and links it on the pull request and the issues it closes;
   nothing is committed.
 - `/ai-resume merge-decision` posts `<!-- merge-decision redecide -->`, so the current head is decided again.
+- `/ai-resume pr-fix` posts `<!-- pr-fix resumed -->`, so the fix rounds start again even when the last round ended
+  without an escalation.
 
 Details: [PR Feedback Loop](../README.md#pr-feedback-loop).
 
@@ -328,5 +330,6 @@ calls `release.yml` with `update-major-tag: true`. Details: [Release Note](../RE
 | Milestone description | `<!-- ai-delivery requested-by=<login> -->`, `<!-- ai-delivery-dispatches stage=N send-backs=N -->` | The follow-up | Every stage, PR Fix, Merge Decision, Code Review, QA |
 | Handoff comment | `<!-- ai-resume stage=... state=open -->` (`resumed`, `resolved`), `<!-- ai-delivery blocked -->` | The follow-up, PR Fix, Merge Decision | `/ai-resume` |
 | PR comment | `<!-- quality-join head=<sha> ... -->`, `<!-- merge-decision redecide -->` | Quality join, `/ai-resume merge-decision` | Quality join, Merge Decision |
+| PR comment | `<!-- pr-fix round=N head=<sha> -->`, `<!-- pr-fix resumed -->` | PR Fix, `/ai-resume pr-fix` | PR Fix, Merge Decision, Quality failure |
 | PR comment | `<!-- quality-failure dispatched head=<sha> -->`, `<!-- quality-failure handoff head=<sha> -->` | Quality failure | Quality failure, Merge Decision (a dispatched pass is waited for) |
 | Review issue body | `<!-- social-content:batch platform=<p> batch=<id> revision=<n> -->` and the manifest marker | Social content agents and publishers | `/adjust`, `/aprove`, scheduled publish runs |

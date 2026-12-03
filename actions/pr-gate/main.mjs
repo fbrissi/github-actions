@@ -18,6 +18,7 @@ export const envName = (name) => `PR_GATE_${name.toUpperCase().replaceAll('-', '
 const words = (value = '') => value.split(/\s+/).filter(Boolean);
 const FIX_MARKER = /<!-- pr-fix round=(\d+) head=([0-9a-f]{40}) -->/;
 const FIX_ESCALATED = '<!-- pr-fix escalated -->';
+const FIX_RESUMED = '<!-- pr-fix resumed -->';
 const SHA = /^[0-9a-f]{40}$/;
 const REDECIDE_MARKER = '<!-- merge-decision redecide -->';
 const WORKFLOW_FILE = /^[A-Za-z0-9_.-]+\.ya?ml$/;
@@ -51,8 +52,8 @@ async function paginateKey(api, path, key) {
 
 const skip = (reason) => ({ outputs: { action: 'skip' }, summary: [`skipped: ${reason}`], notice: reason });
 
-// Whether pr-fix may run on the pull request at all, and its fix rounds since the last escalation. Shared by fix-gate
-// and by merge-gate, which only waits for a queued fix pass the pull request could actually get.
+// Whether pr-fix may run on the pull request at all, and its fix rounds since the last escalation or `/ai-resume pr-fix`.
+// Shared by fix-gate and by merge-gate, which only waits for a queued fix pass the pull request could actually get.
 function fixStanding(ctx, pr, comments, prefixes) {
   const number = pr.number;
   const labels = pr.labels.map((label) => label.name);
@@ -66,10 +67,11 @@ function fixStanding(ctx, pr, comments, prefixes) {
   if (escalationLabel && labels.includes(escalationLabel)) return { reason: `PR #${number} has the ${escalationLabel} label.` };
   // Markers only count when a bot posted them, so a person cannot fake or reset rounds.
   const botComments = comments.filter((comment) => comment.user?.type === 'Bot');
-  const lastEscalation = botComments.filter((comment) => comment.body?.includes(FIX_ESCALATED)).at(-1);
+  // A resume restarts the rounds even when the last round ended without an escalation comment.
+  const boundary = botComments.filter((comment) => comment.body?.includes(FIX_ESCALATED) || comment.body?.includes(FIX_RESUMED)).at(-1);
   const markers = botComments.filter((comment) => FIX_MARKER.test(comment.body ?? '')
-    && (!lastEscalation || new Date(comment.created_at) > new Date(lastEscalation.created_at)));
-  if (lastEscalation && !escalationLabel) return { reason: `PR #${number} was already escalated to a human.` };
+    && (!boundary || new Date(comment.created_at) > new Date(boundary.created_at)));
+  if (boundary?.body.includes(FIX_ESCALATED) && !escalationLabel) return { reason: `PR #${number} was already escalated to a human.` };
   return { markers, rounds: markers.length };
 }
 
