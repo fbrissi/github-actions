@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.43.0
+
+- **ai-harness:** every AI stage now runs with [rtk](https://github.com/rtk-ai/rtk) 1.3.0, which rewrites the agent's
+  shell commands (`git status` to `rtk git status`) and returns condensed output, so the agent reads fewer tokens. The
+  action installs the Apache-2.0 edition (`rtk-oss`, no compression engine or proxy) for linux-x64 and linux-arm64,
+  checks it against a pinned SHA-256 (a mismatch fails the step), and runs `rtk init --global --auto-patch
+  --no-trust-filters` (`--opencode` too for OpenCode) without a terminal, so the optional RTK Proxy and telemetry stay
+  off. rtk's databases live in a per-run directory under `RUNNER_TEMP` and are deleted after the run. The job summary
+  gets the run's `rtk gain --all --format json` (aggregate counts only), also exposed as the new `rtk-gain-file`
+  output. rtk keeps exit codes, and a failed download or setup only warns. New input `rtk` (default `true`) turns it
+  off; `ai-task` passes it through.
+- **AI workflows:** new repository or organization variable `AI_RTK`; `false` runs the agents of `ai-task.yml`,
+  `code-review.yml`, `qa.yml`, `pr-fix.yml`, `merge-decision.yml`, `ai-complement.yml`, `branch-update.yml`, and the
+  social content workflows without rtk.
+- **AI workflows:** model per stage. Each stage reads `CLAUDE_MODEL_<STAGE>`, `CLAUDE_EFFORT_<STAGE>`,
+  `OPENCODE_MODEL_<STAGE>`, and `OPENCODE_VARIANT_<STAGE>` (for example `CLAUDE_MODEL_MERGE_DECISION`, or
+  `CLAUDE_MODEL_IMPLEMENT` for `ai-task.yml` with `task: implement`) before the variable without the suffix. Inputs
+  still win, and unset stage variables change nothing. The stages, their suffixes, and the recommended model and
+  effort of each are in the README (Model per stage) and `docs/models.md`.
+
 ## v1.42.0
 
 - **ai-task / ai-delivery:** an `implement` run that finds its issue already delivered no longer stalls the milestone.

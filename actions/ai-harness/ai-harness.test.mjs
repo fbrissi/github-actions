@@ -223,3 +223,104 @@ describe('run.sh', () => {
     assert.match(result.stdout, /Invalid agent name/);
   });
 });
+
+describe('install-rtk.sh', () => {
+  const githubPath = () => join(root, 'github-path');
+  const githubOutput = () => join(root, 'github-output');
+  const rtkDir = () => join(root, 'rtk');
+  // A release archive whose rtk stub logs its arguments; RTK_STUB_INIT=fail makes `rtk init` fail.
+  const archive = (content = '#!/usr/bin/env bash\necho "rtk $*" >> "$RUNNER_TEMP/rtk.log"\n[ "$1" = init ] && [ "${RTK_STUB_INIT:-}" = fail ] && exit 2\nexit 0\n') => {
+    const staging = join(root, 'archive');
+    write(join(staging, 'rtk'), content, 0o755);
+    write(join(staging, 'LICENSE'), 'Apache-2.0\n');
+    const file = join(root, 'rtk.tar.gz');
+    assert.equal(spawnSync('tar', ['-czf', file, '-C', staging, 'rtk', 'LICENSE']).status, 0);
+    return file;
+  };
+  const sha256 = (file) => spawnSync('sha256sum', [file], { encoding: 'utf8' }).stdout.split(' ')[0];
+  const install = (extra = {}) => {
+    const file = archive();
+    // The curl stub logs the URL and copies the archive to --output.
+    write(join(bin, 'curl'), `#!/usr/bin/env bash\nout=""\nwhile [ $# -gt 0 ]; do case "$1" in --output) out="$2"; shift ;; https://*) echo "$1" > "$RUNNER_TEMP/curl.url" ;; esac; shift; done\ncp "${file}" "$out"\n`, 0o755);
+    write(join(bin, 'uname'), `#!/usr/bin/env bash\n[ "$1" = -s ] && echo Linux || echo "\${UNAME_M:-x86_64}"\n`, 0o755);
+    return run('install-rtk.sh', {
+      AI_HARNESS: 'claude',
+      RTK_VERSION: '1.3.0',
+      RTK_DIR: rtkDir(),
+      RTK_SHA256_X86_64: sha256(file),
+      RTK_SHA256_AARCH64: sha256(file),
+      GITHUB_PATH: githubPath(),
+      GITHUB_OUTPUT: githubOutput(),
+      ...extra
+    });
+  };
+  const log = () => readFileSync(join(root, 'rtk.log'), 'utf8');
+
+  it('installs the verified Apache-2.0 build and registers the hook without prompting', () => {
+    const result = install();
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(readFileSync(join(root, 'curl.url'), 'utf8'), 'https://github.com/rtk-ai/rtk/releases/download/v1.3.0/rtk-oss-x86_64-unknown-linux-musl.tar.gz\n');
+    assert.match(log(), /^rtk init --global --auto-patch --no-trust-filters$/m);
+    assert.equal(readFileSync(githubPath(), 'utf8'), `${rtkDir()}/bin\n`);
+    assert.equal(readFileSync(githubOutput(), 'utf8'), 'enabled=true\n');
+    assert.ok(!existsSync(join(rtkDir(), 'LICENSE')) && !existsSync(join(rtkDir(), 'rtk-oss-x86_64-unknown-linux-musl.tar.gz')));
+  });
+
+  it('adds the OpenCode plugin for the opencode harness and picks the aarch64 build', () => {
+    const result = install({ AI_HARNESS: 'opencode', UNAME_M: 'aarch64' });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(readFileSync(join(root, 'curl.url'), 'utf8'), /rtk-oss-aarch64-unknown-linux-musl\.tar\.gz$/m);
+    assert.match(log(), /^rtk init --global --auto-patch --no-trust-filters --opencode$/m);
+  });
+
+  it('fails when the archive does not match the pinned SHA-256', () => {
+    const result = install({ RTK_SHA256_X86_64: '0'.repeat(64) });
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /::error::The rtk 1\.3\.0 archive does not match its pinned SHA-256/);
+    assert.ok(!existsSync(githubPath()));
+    assert.ok(!existsSync(join(rtkDir(), 'bin/rtk')));
+  });
+
+  it('warns and runs without rtk when rtk init fails or the platform has no build', () => {
+    let result = install({ RTK_STUB_INIT: 'fail' });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /::warning::rtk is not installed, the harness runs without it: 'rtk init/);
+    assert.equal(readFileSync(githubOutput(), 'utf8'), 'enabled=false\n');
+    assert.ok(!existsSync(githubPath()));
+
+    rmSync(githubOutput());
+    result = install({ UNAME_M: 'riscv64' });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /no pinned rtk build for Linux-riscv64/);
+    assert.equal(readFileSync(githubOutput(), 'utf8'), 'enabled=false\n');
+  });
+});
+
+describe('rtk-report.sh', () => {
+  const rtkDir = () => join(root, 'rtk');
+  const gain = { summary: { total_commands: 4, total_input: 1000, total_output: 250, total_saved: 750, avg_savings_pct: 75 }, daily: [] };
+  const report = (rtkScript) => {
+    write(join(rtkDir(), 'bin/rtk'), rtkScript, 0o755);
+    write(join(rtkDir(), 'history.db'), 'db');
+    write(join(rtkDir(), 'recall.db'), 'raw output');
+    return run('rtk-report.sh', { RTK_DIR: rtkDir(), GITHUB_OUTPUT: join(root, 'github-output'), GITHUB_STEP_SUMMARY: join(root, 'summary.md'), GITHUB_JOB: 'implement' });
+  };
+
+  it('writes the savings to the job summary and removes the databases', () => {
+    const result = report(`#!/usr/bin/env bash\n[ "$*" = "gain --all --format json" ] && [ "$RTK_DB_PATH" = "${rtkDir()}/history.db" ] && echo '${JSON.stringify(gain)}'\n`);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const summary = readFileSync(join(root, 'summary.md'), 'utf8');
+    assert.match(summary, /^### rtk token savings \(implement\)$/m);
+    assert.match(summary, /^\| 4 \| 1000 \| 250 \| 750 \| 75\.0% \|$/m);
+    assert.equal(readFileSync(join(root, 'github-output'), 'utf8'), `gain-file=${rtkDir()}/gain.json\n`);
+    assert.deepEqual(JSON.parse(readFileSync(join(rtkDir(), 'gain.json'), 'utf8')), gain);
+    assert.ok(!existsSync(join(rtkDir(), 'history.db')) && !existsSync(join(rtkDir(), 'recall.db')));
+  });
+
+  it('only warns when rtk gain fails, and still removes the databases', () => {
+    const result = report('#!/usr/bin/env bash\nexit 1\n');
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /::warning::rtk gain failed/);
+    assert.ok(!existsSync(join(rtkDir(), 'gain.json')) && !existsSync(join(rtkDir(), 'recall.db')));
+  });
+});

@@ -47,22 +47,22 @@ on:
         type: string
         default: ""
       opencode-model:
-        description: OpenCode model in `provider/model` form. Empty uses the `OPENCODE_MODEL` variable; required by the `opencode` harness.
+        description: OpenCode model in `provider/model` form. Empty uses the `OPENCODE_MODEL_COMPLEMENT` variable, then `OPENCODE_MODEL`; required by the `opencode` harness.
         required: false
         type: string
         default: ""
       opencode-variant:
-        description: OpenCode model variant. Empty uses the `OPENCODE_VARIANT` variable.
+        description: OpenCode model variant. Empty uses the `OPENCODE_VARIANT_COMPLEMENT` variable, then `OPENCODE_VARIANT`.
         required: false
         type: string
         default: ""
       claude-model:
-        description: Claude Code model alias or full model ID. Empty uses the `CLAUDE_MODEL` variable.
+        description: Claude Code model alias or full model ID. Empty uses the `CLAUDE_MODEL_COMPLEMENT` variable, then `CLAUDE_MODEL`.
         required: false
         type: string
         default: ""
       claude-effort:
-        description: Claude Code effort level. Empty uses the `CLAUDE_EFFORT` variable.
+        description: Claude Code effort level. Empty uses the `CLAUDE_EFFORT_COMPLEMENT` variable, then `CLAUDE_EFFORT`.
         required: false
         type: string
         default: ""
@@ -186,7 +186,7 @@ jobs:
           HAS_APP_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY != '' }}
           HARNESS: ${{ inputs.harness || vars.AI_HARNESS }}
           SKILL_SOURCE: ${{ inputs.skill-source }}
-          OPENCODE_MODEL: ${{ inputs.opencode-model || vars.OPENCODE_MODEL }}
+          OPENCODE_MODEL: ${{ inputs.opencode-model || vars.OPENCODE_MODEL_COMPLEMENT || vars.OPENCODE_MODEL }}
         run: |
           set -euo pipefail
           if [ -z "$APP_CLIENT_ID" ]; then
@@ -345,10 +345,11 @@ jobs:
           instructions: ${{ inputs.instructions }}
           opencode-command: ""
           opencode-plugins: ${{ inputs.opencode-plugins }}
-          opencode-model: ${{ inputs.opencode-model || vars.OPENCODE_MODEL }}
-          opencode-variant: ${{ inputs.opencode-variant || vars.OPENCODE_VARIANT }}
-          claude-model: ${{ inputs.claude-model || vars.CLAUDE_MODEL }}
-          claude-effort: ${{ inputs.claude-effort || vars.CLAUDE_EFFORT }}
+          opencode-model: ${{ inputs.opencode-model || vars.OPENCODE_MODEL_COMPLEMENT || vars.OPENCODE_MODEL }}
+          opencode-variant: ${{ inputs.opencode-variant || vars.OPENCODE_VARIANT_COMPLEMENT || vars.OPENCODE_VARIANT }}
+          claude-model: ${{ inputs.claude-model || vars.CLAUDE_MODEL_COMPLEMENT || vars.CLAUDE_MODEL }}
+          claude-effort: ${{ inputs.claude-effort || vars.CLAUDE_EFFORT_COMPLEMENT || vars.CLAUDE_EFFORT }}
+          rtk: ${{ vars.AI_RTK || 'true' }}
           skills: ${{ inputs.skill-source != 'none' && inputs.skills || '' }}
           skills-ref: ${{ inputs.ai-skills-ref }}
           skills-local-dir: ${{ steps.base-skills.outputs.dir }}
