@@ -84,7 +84,7 @@ inputs:
     required: false
     default: docs/ai/delivery.md
   project:
-    description: GitHub Project (`owner/number`) whose status field `follow-up` sets from each issue's status label. Empty uses the profile's `Project` line, else skips it. The token needs `organization-projects` (or user projects) write.
+    description: GitHub Project (`owner/number`) to which `follow-up` adds the issues the run created and whose status field it sets from each issue's status label. Empty uses the profile's `Project` line, else skips it. The token needs `organization-projects` (or user projects) write.
     required: false
     default: ""
   project-status-field:
@@ -108,7 +108,7 @@ inputs:
     required: false
     default: ""
   bot-login:
-    description: Login of the App bot that posts handoffs, for example `my-agent[bot]`.
+    description: Login of the App bot that posts handoffs and creates the flow's issues, for example `my-agent[bot]`.
     required: false
     default: ""
   jira-base-url:

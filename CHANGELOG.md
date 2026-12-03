@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.45.0
+
+- **ai-delivery:** the follow-up now adds every work issue a run created to the configured Project, not only issues
+  whose `status:*` label it mirrors. With `project` set, it adds the issues the flow's App (`bot-login`, else any bot)
+  opened since the run started (refinement sub-issues, `issue-intake` issues such as Sentry ones) and the issue of an
+  `issue-resolve` run, so intake issues created before this release reach the board on their resolve. An issue with a
+  status label gets its option as before; one without gets its lifecycle state: closed `done`, escalation label
+  (`ai:needs-human`) or a resolve blocker `technical-blocked`, an open resolve pull request `in-review`, `ai:resolve`
+  `ready`, otherwise an empty status. The flow's tracking issues (`<milestone or source> - <task>`) and Branch Sync's
+  issues stay off the board. An issue whose state has no Project option is now still added (with a warning), and one
+  failing issue no longer stops the others. Project problems stay warnings.
+
 ## v1.44.0
 
 - **ai-harness:** plan first, API key fallback. With both `claude-code-oauth-token` and `anthropic-api-key`, the
