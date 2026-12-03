@@ -49,6 +49,7 @@ import {
 import { createClient } from './github.mjs';
 
 export const REDECIDE_MARKER = '<!-- merge-decision redecide -->';
+export const FIX_RESUMED_MARKER = '<!-- pr-fix resumed -->';
 const TASKS = ['business-refinement', 'technical-refinement', 'readiness-review', 'orchestrate', 'implement', 'issue-intake', 'issue-resolve', 'dependency-update'];
 // Issue and dependency tasks are not part of a milestone's delivery: their follow-up hands off a failed run, and an
 // issue-resolve run that left no pull request or blocker comment.
@@ -1122,6 +1123,13 @@ export async function resume(ctx, api, log, event) {
   if (fields.stage === 'merge-decision') {
     await api.request('POST', `/repos/${repo}/issues/${fields.pr}/comments`, {
       body: `${REDECIDE_MARKER}\n@${sender} asked for a new merge decision on the current head.\n`
+    });
+  }
+  // Likewise the fix gate counts rounds only after this marker, so each resume allows max-rounds new passes even when
+  // the last round ended without an escalation comment.
+  if (fields.stage === 'pr-fix') {
+    await api.request('POST', `/repos/${repo}/issues/${fields.pr}/comments`, {
+      body: `${FIX_RESUMED_MARKER}\n@${sender} resumed PR Fix; the fix rounds start again.\n`
     });
   }
   const ref = parsed.defaultBranch || (await api.request('GET', `/repos/${repo}`)).data.default_branch;

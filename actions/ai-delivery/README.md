@@ -34,7 +34,7 @@ inputs below, on the default branch; an input the caller does not declare is dro
 | `readiness-review` | `ai-readiness-review.yml` | `milestone`, `issue`, `requested_by` |
 | `orchestrate` | `ai-orchestrate.yml` | `milestone`, `requested_by` |
 | `implement` | `ai-implement.yml` | `issue`, `branch`, `base_branch`, `requested_by` |
-| `pr-fix` | `pr-fix.yml` | `pr_number` |
+| `pr-fix` | `pr-fix.yml` | `pr_number` (a resume first removes the escalation label and posts `<!-- pr-fix resumed -->`, so the fix rounds start again) |
 | `merge-decision` | `merge-decision.yml` | `pr_number` (a resume first posts `<!-- merge-decision redecide -->`, so the current head is decided again once) |
 | `issue-intake` | `ai-issue-intake.yml` | `requested_by` |
 | `issue-resolve` | `ai-issue-resolve.yml` | `issue`, `requested_by` |

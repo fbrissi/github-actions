@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.45.1
+
+- **pr-gate, ai-delivery:** `/ai-resume pr-fix` now always gives the pull request `max-rounds` new fix rounds. The
+  resume posts a bot `<!-- pr-fix resumed -->` comment, and `fix-gate` (and the merge and quality-failure gates that
+  share its standing) counts only rounds newer than the latest bot escalation or resume comment. Before, when the last
+  allowed round ended without a new escalation comment, the resume removed `ai:needs-human` but the next pass escalated
+  again at once. A resume comment posted by a person does not count. Without an `escalation-label`, a resume now also
+  lifts an earlier escalation.
+
 ## v1.45.0
 
 - **ai-delivery:** the follow-up now adds every work issue a run created to the configured Project, not only issues

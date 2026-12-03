@@ -147,6 +147,38 @@ describe('fix-gate', () => {
     assert.equal(result.outputs.round, '1');
   });
 
+  it('counts rounds again after a bot resume marker when the used-up rounds left no escalation', async () => {
+    const comments = [
+      bot('<!-- pr-fix escalated -->\nhandoff', '2026-01-01T00:00:00Z'),
+      bot(`<!-- pr-fix round=1 head=${OLD} -->`, '2026-01-02T00:00:00Z'),
+      bot(`<!-- pr-fix round=2 head=${OLD} -->`, '2026-01-03T00:00:00Z'),
+      bot(`<!-- pr-fix round=3 head=${OLD} -->`, '2026-01-04T00:00:00Z')
+    ];
+    assert.equal((await fixGate(ctxFor(base), fixRepo({ comments }))).outputs.action, 'escalate');
+    const resumed = [...comments, bot('<!-- pr-fix resumed -->\n@bob resumed PR Fix', '2026-01-05T00:00:00Z')];
+    const result = await fixGate(ctxFor(base), fixRepo({ comments: resumed }));
+    assert.equal(result.outputs.action, 'fix');
+    assert.equal(result.outputs.round, '1');
+  });
+
+  it('ignores a resume marker a person posted', async () => {
+    const comments = [
+      bot(`<!-- pr-fix round=1 head=${OLD} -->`, '2026-01-02T00:00:00Z'),
+      bot(`<!-- pr-fix round=2 head=${OLD} -->`, '2026-01-03T00:00:00Z'),
+      bot(`<!-- pr-fix round=3 head=${OLD} -->`, '2026-01-04T00:00:00Z'),
+      { user: { login: 'mallory', type: 'User' }, body: '<!-- pr-fix resumed -->', created_at: '2026-01-05T00:00:00Z' }
+    ];
+    assert.equal((await fixGate(ctxFor(base), fixRepo({ comments }))).outputs.action, 'escalate');
+  });
+
+  it('lets a resume lift an escalation when no escalation label is configured', async () => {
+    const noLabel = { ...base, 'escalation-label': '' };
+    const escalated = [bot('<!-- pr-fix escalated -->\nhandoff', '2026-01-01T00:00:00Z')];
+    assert.match((await fixGate(ctxFor(noLabel), fixRepo({ comments: escalated }))).notice, /already escalated/);
+    const resumed = [...escalated, bot('<!-- pr-fix resumed -->', '2026-01-02T00:00:00Z')];
+    assert.equal((await fixGate(ctxFor(noLabel), fixRepo({ comments: resumed }))).outputs.action, 'fix');
+  });
+
   it('rejects an invalid pull request number', async () => {
     await assert.rejects(fixGate(ctxFor({ ...base, 'pr-number': 'x' }), fixRepo()), /Invalid pull request number/);
   });
