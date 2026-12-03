@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { BLOCKED_MARKER, buildHandoff, setHandoffIssues, setHandoffState } from './delivery.mjs';
 import { createClient } from './github.mjs';
-import { closingRefs, dispatchWorkflow, envName, findHandoff, followUp, handoff, parseResumeEvent, pullRequestContext, readContext, requestReview, resume, syncProjectStatus } from './main.mjs';
+import { closingRefs, dispatchWorkflow, envName, findHandoff, followUp, handoff, isBookkeepingIssue, parseResumeEvent, pullRequestContext, readContext, requestReview, resume, syncProjectStatus } from './main.mjs';
 
 const REPO = 'octo/app';
 const silent = { info() {}, notice() {}, warning() {} };
@@ -1255,6 +1255,136 @@ describe('followUp project status', () => {
   });
 });
 
+describe('followUp adds created issues to the Project', () => {
+  const RUN = ['GET', /^\/repos\/octo\/app\/actions\/runs\/42$/, { created_at: '2026-12-03T10:00:00Z' }];
+  const bot = { login: 'agent[bot]', type: 'Bot' };
+  const made = (number, labels = [], extra = {}) => ({ number, title: `Issue ${number}`, state: 'open', created_at: '2026-12-03T10:05:00Z', user: bot, labels: labels.map(label), ...extra });
+  const created = (issues) => ['GET', /^\/repos\/octo\/app\/issues\?state=all&since=2026-12-03T10%3A00%3A00\.000Z&sort=created&direction=desc$/, issues];
+  // Records the Project writes: issue number -> option name ('' when only added).
+  function board(api, existing = {}) {
+    const writes = {};
+    const options = [{ id: 'o-ready', name: 'Ready' }, { id: 'o-review', name: 'In review' }, { id: 'o-blocked', name: 'Blocked' }, { id: 'o-done', name: 'Done' }, { id: 'o-tr', name: 'Technical Refinement' }];
+    const byNode = {};
+    api.graphql = async (query, variables) => {
+      if (query.includes('organization(login')) return { organization: { projectV2: { id: 'P', field: { id: 'F', options } } } };
+      if (query.includes('repository(owner')) {
+        byNode[`N${variables.number}`] = variables.number;
+        const nodes = existing[variables.number] ? [{ id: `I${variables.number}`, project: { id: 'P' }, fieldValueByName: { name: existing[variables.number] } }] : [];
+        return { repository: { issue: { id: `N${variables.number}`, projectItems: { nodes } } } };
+      }
+      if (query.includes('addProjectV2ItemById')) {
+        writes[byNode[variables.content]] = '';
+        return { addProjectV2ItemById: { item: { id: `I${byNode[variables.content]}` } } };
+      }
+      if (query.includes('updateProjectV2ItemFieldValue')) {
+        writes[Number(variables.item.slice(1))] = options.find((option) => option.id === variables.option).name;
+        return {};
+      }
+      throw new Error(`unexpected ${query}`);
+    };
+    return writes;
+  }
+  const projectCtx = { project: 'octo/1', 'project-status-options': 'technical-blocked=Blocked\nneeds-technical-refinement=Technical Refinement', 'escalation-label': 'ai:needs-human' };
+
+  it('adds the issues issue-intake created, mapping ai:resolve to Ready and ai:needs-human to Blocked', async () => {
+    const api = fakeApi([
+      ['GET', /^\/repos\/octo\/app$/, { default_branch: 'main' }],
+      ['GET', /^\/repos\/octo\/app\/milestones\?state=all$/, []],
+      RUN,
+      created([
+        made(17, ['ai:resolve']),
+        made(18, ['ai:resolve', 'ai:needs-human']),
+        made(19),
+        made(20, [], { title: 'AI delivery - issue-intake' }),
+        made(21, [], { pull_request: {} }),
+        made(22, [], { user: { login: 'alice', type: 'User' } }),
+        made(23, [], { created_at: '2026-12-03T09:00:00Z' })
+      ])
+    ]);
+    const writes = board(api);
+    const summary = await followUp(ctxFor({ task: 'issue-intake', ...projectCtx }), api, silent);
+    assert.deepEqual(writes, { 17: 'Ready', 18: 'Blocked', 19: '' });
+    assert.match(summary.join('\n'), /Set Status of #17 to Ready\.[\s\S]*Added #19 to the Project\./);
+  });
+
+  it('only takes issues of the given bot-login', async () => {
+    const api = fakeApi([
+      ['GET', /^\/repos\/octo\/app$/, { default_branch: 'main' }],
+      ['GET', /^\/repos\/octo\/app\/milestones\?state=all$/, []],
+      RUN,
+      created([made(17, ['ai:resolve']), made(18, ['ai:resolve'], { user: { login: 'other[bot]', type: 'Bot' } })])
+    ]);
+    const writes = board(api);
+    await followUp(ctxFor({ task: 'issue-intake', ...projectCtx, 'bot-login': 'Agent[bot]' }), api, silent);
+    assert.deepEqual(writes, { 17: 'Ready' });
+  });
+
+  it('adds sub-issues a refinement created outside the loaded issues with their status label', async () => {
+    const api = milestoneRepo({
+      issues: [{ number: 4, labels: [label('status:needs-technical-refinement')] }],
+      extra: [RUN, created([made(4, ['status:needs-technical-refinement']), made(6, ['status:needs-technical-refinement'], { milestone: null })])]
+    });
+    const writes = board(api, { 4: 'Technical Refinement' });
+    await followUp(ctxFor({ task: 'business-refinement', milestone: 'JIRA:DEV-1', 'requested-by': 'alice', chain: 'false', ...projectCtx }), api, silent);
+    assert.deepEqual(writes, { 6: 'Technical Refinement' });
+  });
+
+  it('puts the issue of an issue-resolve run with an open pull request In review', async () => {
+    const openPr = { event: 'cross-referenced', source: { issue: { number: 30, state: 'open', pull_request: {} } } };
+    const api = milestoneRepo({
+      issues: [made(9, ['ai:resolve'], { created_at: '2026-11-01T00:00:00Z' })],
+      extra: [RUN, created([]), ['GET', /^\/repos\/octo\/app\/issues\/9\/timeline$/, [openPr]]]
+    });
+    const writes = board(api, { 9: 'Ready' });
+    await followUp(ctxFor({ task: 'issue-resolve', issue: '9', ...projectCtx }), api, silent);
+    assert.deepEqual(writes, { 9: 'In review' });
+  });
+
+  it('puts a blocked issue-resolve issue on Blocked and a closed one on Done', async () => {
+    const blocker = { body: '<!-- ai-delivery blocker stage=issue-resolve -->\nBlocked: questions', created_at: '2026-12-03T10:05:00Z' };
+    const blocked = milestoneRepo({
+      issues: [made(9, ['ai:resolve'])],
+      comments: [blocker],
+      extra: [RUN, created([]), ['GET', /^\/repos\/octo\/app\/issues\/9\/timeline$/, []]]
+    });
+    const blockedWrites = board(blocked);
+    await followUp(ctxFor({ task: 'issue-resolve', issue: '9', ...projectCtx }), blocked, silent);
+    assert.deepEqual(blockedWrites, { 9: 'Blocked' });
+    const closed = milestoneRepo({ issues: [made(9, ['ai:resolve'], { state: 'closed' })], extra: [RUN, created([])] });
+    const closedWrites = board(closed);
+    await followUp(ctxFor({ task: 'issue-resolve', issue: '9', ...projectCtx }), closed, silent);
+    assert.deepEqual(closedWrites, { 9: 'Done' });
+  });
+
+  it('warns and goes on when the created issues cannot be listed', async () => {
+    const warnings = [];
+    const api = fakeApi([
+      ['GET', /^\/repos\/octo\/app$/, { default_branch: 'main' }],
+      ['GET', /^\/repos\/octo\/app\/milestones\?state=all$/, []]
+    ]);
+    board(api);
+    await followUp(ctxFor({ task: 'issue-intake', ...projectCtx }), api, { ...silent, warning: (message) => warnings.push(message) });
+    assert.match(warnings.join('\n'), /Could not list the issues to add to the Project/);
+  });
+
+  it('touches nothing without a project', async () => {
+    const api = fakeApi([
+      ['GET', /^\/repos\/octo\/app$/, { default_branch: 'main' }],
+      ['GET', /^\/repos\/octo\/app\/milestones\?state=all$/, []]
+    ]);
+    await followUp(ctxFor({ task: 'issue-intake' }), api, silent);
+    assert.ok(!api.calls.some((call) => /actions\/runs|since=/.test(call.path)));
+  });
+
+  it('recognizes the bookkeeping issues', () => {
+    assert.ok(isBookkeepingIssue('AI delivery - dependency-update'));
+    assert.ok(isBookkeepingIssue('JIRA:DEV-1 - business-refinement'));
+    assert.ok(isBookkeepingIssue('Branch sync: develop cannot fast-forward to main'));
+    assert.ok(!isBookkeepingIssue('TypeError in checkout - implement retry'));
+    assert.ok(!isBookkeepingIssue('Crash on login'));
+  });
+});
+
 describe('syncProjectStatus', () => {
   // Routes GraphQL calls by operation and records them.
   function projectApi({ items = {}, org = true } = {}) {
@@ -1298,13 +1428,34 @@ describe('syncProjectStatus', () => {
     assert.deepEqual(summary, ['Set Status of #5 to In review.', 'Set Status of #6 to Blocked.']);
   });
 
-  it('falls back to a user project and warns about a missing option without failing', async () => {
+  it('falls back to a user project and adds an issue whose option is missing, with a warning', async () => {
     warnings.length = 0;
     const api = projectApi({ org: false });
     const summary = await syncProjectStatus(api, REPO, config(), [{ number: 7, state: 'done' }], log);
-    assert.deepEqual(summary, []);
+    assert.deepEqual(summary, ['Added #7 to the Project.']);
     assert.match(warnings.join('\n'), /no option 'Done' for done; #7 not mirrored/);
     assert.ok(api.calls.some((call) => call.query.includes('user(login')));
+  });
+
+  it('adds an issue without a state and leaves an existing item alone', async () => {
+    const api = projectApi({ items: { 4: 'Ready' } });
+    const summary = await syncProjectStatus(api, REPO, config(), [{ number: 4, state: null }, { number: 8, state: null }], log);
+    assert.deepEqual(summary, ['Added #8 to the Project.']);
+    assert.equal(api.calls.filter((call) => call.query.includes('addProjectV2ItemById')).length, 1);
+    assert.ok(!api.calls.some((call) => call.query.includes('updateProjectV2ItemFieldValue')));
+  });
+
+  it('keeps going after one issue fails', async () => {
+    warnings.length = 0;
+    const api = projectApi();
+    const graphql = api.graphql;
+    api.graphql = async (query, variables) => {
+      if (query.includes('repository(owner') && variables.number === 4) throw new Error('boom');
+      return graphql(query, variables);
+    };
+    const summary = await syncProjectStatus(api, REPO, config(), [{ number: 4, state: 'ready' }, { number: 5, state: 'ready' }], log);
+    assert.deepEqual(summary, ['Set Status of #5 to Ready.']);
+    assert.match(warnings.join('\n'), /Could not add #4 to the Project or mirror its status: boom/);
   });
 
   it('does nothing without a project', async () => {

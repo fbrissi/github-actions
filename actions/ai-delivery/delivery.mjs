@@ -160,6 +160,19 @@ export function issueStates(labelNames, statusLabels) {
   return new Set(STATES.filter((state) => names.has(statusLabels[state])));
 }
 
+export const RESOLVE_LABEL = 'ai:resolve';
+
+// Project state of an issue that has no status label, such as one issue-intake created from Sentry: closed is done, the
+// escalation label or a resolve blocker is technical-blocked, an open pull request is in-review, `ai:resolve` is ready.
+// Anything else has no clean state: null leaves the Project status empty.
+export function unlabeledState({ closed = false, labels = [], escalationLabel = '', pr = false, blocked = false }) {
+  if (closed) return 'done';
+  if ((escalationLabel && labels.includes(escalationLabel)) || blocked) return 'technical-blocked';
+  if (pr) return 'in-review';
+  if (labels.includes(RESOLVE_LABEL)) return 'ready';
+  return null;
+}
+
 // Marker values are percent-encoded so titles with spaces or "-->" cannot break the comment.
 export const encodeValue = (value = '') => encodeURIComponent(String(value)).replace(/%3A/gi, ':').replace(/%2F/gi, '/').replace(/%40/gi, '@').replace(/%2C/gi, ',');
 export function decodeValue(value = '') {

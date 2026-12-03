@@ -1014,6 +1014,24 @@ stateDiagram-v2
   the `state=Option name` map come from the inputs, else from the `Project status field` and `Project status options`
   lines of the delivery profile (`profile`, default `docs/ai/delivery.md`) on the default branch. Status moves made
   through labels, by the follow-up or by an agent, then show on the board. Problems are warnings, never failures.
+- **Created issues on the Project.** With `project` set, the follow-up of every task also adds the issues the run
+  created, with or without a status label: issues opened since the run started by `bot-login` (without it, by any bot),
+  such as refinement sub-issues outside the milestone and `issue-intake` issues, plus the issue of an `issue-resolve`
+  run (so issues intake created before this was in place reach the board on their resolve). An issue with one status
+  label gets its option; one without a status label gets the state its lifecycle maps to:
+
+  | Issue | State (option from `project-status-options`) |
+  |---|---|
+  | closed | `done` |
+  | has the escalation label (`ai:needs-human`), or its `issue-resolve` run left a blocker comment | `technical-blocked` |
+  | its `issue-resolve` run left an open pull request | `in-review` |
+  | has `ai:resolve` (waiting for, or in, its resolve run) | `ready` |
+  | anything else | added with an empty status |
+
+  `in-progress` is never set for these issues: the follow-up only runs after the agent. The flow's bookkeeping issues
+  stay off the board: the follow-up's tracking issues (`<milestone or source> - <task>`) and Branch Sync's
+  `Branch sync: ...` issues. Later moves (a merged pull request closing the issue) are left to the Project's built-in
+  workflows, for example *Item closed* sets `Done`.
 - `chain: false` keeps the handoffs and only stops the dispatches.
 
 What the `follow-up` job decides after each run:

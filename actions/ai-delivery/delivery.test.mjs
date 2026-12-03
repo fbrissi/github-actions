@@ -27,6 +27,7 @@ import {
   resumeCommand,
   setHandoffIssues,
   setHandoffState,
+  unlabeledState,
   upsertDispatchCounts,
   upsertRequestedBy,
   waitingOnBlocked
@@ -382,6 +383,19 @@ describe('project status options', () => {
   it('parses owner/number projects', () => {
     assert.deepEqual(parseProject('oliblish-dev/1'), { owner: 'oliblish-dev', number: 1 });
     assert.equal(parseProject('octo'), null);
+  });
+});
+
+describe('unlabeledState', () => {
+  it('maps the issue lifecycle to a state, or none', () => {
+    const escalationLabel = 'ai:needs-human';
+    assert.equal(unlabeledState({ closed: true, labels: ['ai:needs-human'], escalationLabel }), 'done');
+    assert.equal(unlabeledState({ labels: ['ai:resolve', 'ai:needs-human'], escalationLabel }), 'technical-blocked');
+    assert.equal(unlabeledState({ labels: ['ai:resolve'], blocked: true }), 'technical-blocked');
+    assert.equal(unlabeledState({ labels: ['ai:resolve'], pr: true }), 'in-review');
+    assert.equal(unlabeledState({ labels: ['ai:resolve'] }), 'ready');
+    assert.equal(unlabeledState({ labels: ['bug'] }), null);
+    assert.equal(unlabeledState({ labels: ['ai:needs-human'] }), null);
   });
 });
 

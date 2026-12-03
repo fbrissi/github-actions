@@ -58,7 +58,7 @@ on:
         type: string
         default: ""
       project:
-        description: GitHub Project (`owner/number`) whose status field follows the issue state. Grants the App token `organization-projects` write.
+        description: GitHub Project (`owner/number`) that gets the issues the run creates and whose status field follows the issue state. Grants the App token `organization-projects` write.
         required: false
         type: string
         default: ""

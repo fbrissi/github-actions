@@ -41,6 +41,7 @@ import {
   SEND_BACKS,
   setHandoffIssues,
   setHandoffState,
+  unlabeledState,
   upsertDispatchCounts,
   upsertRequestedBy,
   words
@@ -128,41 +129,79 @@ async function findProject(api, { owner, number }, field) {
   return null;
 }
 
-// Mirrors each issue's status label on the Project's single-select status field, so moves the follow-up or an agent
-// made through labels show on the board. Never fails the follow-up: problems are warnings.
+// Adds each issue to the Project and mirrors its state (a status label, or the state an unlabeled issue maps to) on the
+// Project's single-select status field, so issues the flow creates and moves made through labels show on the board.
+// An issue whose state is null is only added. Never fails the follow-up: problems are warnings.
 export async function syncProjectStatus(api, repo, config, issues, log) {
   if (!config.project || issues.length === 0) return [];
   const summary = [];
+  const where = `${config.project.owner}/${config.project.number}`;
   try {
     const project = await findProject(api, config.project, config.projectField);
-    if (!project?.field?.options) {
-      log.warning(`Project ${config.project.owner}/${config.project.number} or its single-select field '${config.projectField}' was not found; status not mirrored.`);
+    if (!project) {
+      log.warning(`Project ${where} was not found; issues not added and status not mirrored.`);
       return summary;
+    }
+    const options = project.field?.options;
+    if (!options && issues.some((issue) => issue.state)) {
+      log.warning(`Project ${where} has no single-select field '${config.projectField}'; issues added without a status.`);
     }
     const [owner, name] = repo.split('/');
     for (const { number: issueNumber, state } of issues) {
-      const optionName = config.projectOptions[state];
-      const option = project.field.options.find((item) => item.name === optionName);
-      if (!option) {
-        log.warning(`Project field '${config.projectField}' has no option '${optionName}' for ${state}; #${issueNumber} not mirrored.`);
-        continue;
+      try {
+        const optionName = state ? config.projectOptions[state] : '';
+        const option = optionName && options ? options.find((item) => item.name === optionName) : null;
+        if (state && options && !option) {
+          log.warning(`Project field '${config.projectField}' has no option '${optionName}' for ${state}; #${issueNumber} not mirrored.`);
+        }
+        const { issue } = (await api.graphql(ITEM_QUERY, { owner, name, number: issueNumber, field: config.projectField })).repository;
+        let item = issue.projectItems.nodes.find((node) => node.project.id === project.id);
+        if (item && (!option || item.fieldValueByName?.name === optionName)) continue;
+        if (!item) {
+          const added = await api.graphql('mutation($project: ID!, $content: ID!) { addProjectV2ItemById(input: {projectId: $project, contentId: $content}) { item { id } } }',
+            { project: project.id, content: issue.id });
+          item = added.addProjectV2ItemById.item;
+          if (!option) {
+            summary.push(`Added #${issueNumber} to the Project.`);
+            continue;
+          }
+        }
+        await api.graphql('mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) { updateProjectV2ItemFieldValue(input: {projectId: $project, itemId: $item, fieldId: $field, value: {singleSelectOptionId: $option}}) { projectV2Item { id } } }',
+          { project: project.id, item: item.id, field: project.field.id, option: option.id });
+        summary.push(`Set ${config.projectField} of #${issueNumber} to ${optionName}.`);
+      } catch (error) {
+        log.warning(`Could not add #${issueNumber} to the Project or mirror its status: ${error.message}`);
       }
-      const { issue } = (await api.graphql(ITEM_QUERY, { owner, name, number: issueNumber, field: config.projectField })).repository;
-      let item = issue.projectItems.nodes.find((node) => node.project.id === project.id);
-      if (item?.fieldValueByName?.name === optionName) continue;
-      if (!item) {
-        const added = await api.graphql('mutation($project: ID!, $content: ID!) { addProjectV2ItemById(input: {projectId: $project, contentId: $content}) { item { id } } }',
-          { project: project.id, content: issue.id });
-        item = added.addProjectV2ItemById.item;
-      }
-      await api.graphql('mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) { updateProjectV2ItemFieldValue(input: {projectId: $project, itemId: $item, fieldId: $field, value: {singleSelectOptionId: $option}}) { projectV2Item { id } } }',
-        { project: project.id, item: item.id, field: project.field.id, option: option.id });
-      summary.push(`Set ${config.projectField} of #${issueNumber} to ${optionName}.`);
     }
   } catch (error) {
     log.warning(`Could not mirror the status on the Project: ${error.message}`);
   }
   return summary;
+}
+
+// The flow's own bookkeeping issues stay off the board: the follow-up's tracking issue (`<milestone or source> -
+// <task>`) and Branch Sync's fast-forward issue.
+const BOOKKEEPING_TITLE = new RegExp(`^Branch sync: | - (?:${TASKS.join('|')})$`);
+export const isBookkeepingIssue = (title = '') => BOOKKEEPING_TITLE.test(title);
+
+// Work issues created since this run started by the flow's App (`bot-login`; without it, any bot): refinement
+// sub-issues, intake issues, and the like. Pull requests and bookkeeping issues are left out.
+export async function createdIssues(api, repo, runId, botLogin = '') {
+  if (!runId) return [];
+  const { data: run } = await api.request('GET', `/repos/${repo}/actions/runs/${runId}`);
+  // created_at is the first attempt: a re-run of the follow-up still sees the issues of the original attempt.
+  const started = Date.parse(run.created_at ?? run.run_started_at ?? '');
+  if (Number.isNaN(started)) return [];
+  const since = encodeURIComponent(new Date(started).toISOString());
+  const issues = await api.paginate(`/repos/${repo}/issues?state=all&since=${since}&sort=created&direction=desc`);
+  const byFlow = (user) => (botLogin ? user?.login?.toLowerCase() === botLogin.toLowerCase() : user?.type === 'Bot');
+  return issues.filter((issue) => !issue.pull_request && Date.parse(issue.created_at) >= started && byFlow(issue.user)
+    && !isBookkeepingIssue(issue.title));
+}
+
+async function hasOpenPullRequest(api, repo, issueNumber) {
+  const timeline = await api.paginate(`/repos/${repo}/issues/${issueNumber}/timeline`);
+  return timeline.some((event) => event.event === 'cross-referenced' && event.source?.issue?.pull_request && event.source.issue.state === 'open');
 }
 
 async function findMilestone(api, repo, title) {
@@ -524,6 +563,40 @@ export async function followUp(input, api, log) {
     .filter((issue) => issue.states.size === 1)
     .map((issue) => ({ number: issue.number, state: [...issue.states][0] }));
   summary.push(...await syncProjectStatus(api, repo, config, finalStates, log));
+
+  // Every work issue the run created goes on the Project, also without a status label, and so does the issue of an
+  // issue task (for example a Sentry issue intake created before this change).
+  if (config.project) {
+    const added = [];
+    try {
+      const candidates = await createdIssues(api, repo, ctx.runId, ctx['bot-login']);
+      if (scopeIssue && ISSUE_TASKS.includes(ctx.task) && !isBookkeepingIssue(scopeIssue.title)) candidates.push(scopeIssue);
+      const seen = new Set(finalStates.map((issue) => issue.number));
+      for (const issue of candidates) {
+        if (seen.has(issue.number)) continue;
+        seen.add(issue.number);
+        const labels = (issue.labels ?? []).map((item) => (typeof item === 'string' ? item : item.name));
+        const states = issueStates(labels, config.labels);
+        let state = states.size === 1 ? [...states][0] : null;
+        if (states.size === 0) {
+          const resolving = ctx.task === 'issue-resolve' && issue.number === scopeIssue?.number && issue.state !== 'closed';
+          const pr = resolving && await hasOpenPullRequest(api, repo, issue.number);
+          state = unlabeledState({
+            closed: issue.state === 'closed',
+            labels,
+            escalationLabel,
+            pr,
+            // A resolve run that left neither a pull request nor a closed issue left a blocker comment.
+            blocked: resolving && resolved === true && !pr
+          });
+        }
+        added.push({ number: issue.number, state });
+      }
+    } catch (error) {
+      log.warning(`Could not list the issues to add to the Project: ${error.message}`);
+    }
+    summary.push(...await syncProjectStatus(api, repo, config, added, log));
+  }
 
   let trackingNumber = null;
   const trackingName = `${milestoneTitle || ctx.source || 'AI delivery'} - ${ctx.task}`;

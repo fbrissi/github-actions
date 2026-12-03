@@ -64,7 +64,8 @@ flowchart TD
 | `implement` | `task-implementer` | `ai-implement.yml` | `status:in-review` with its PR, `status:done` and closed when the work was already delivered, or a blocked state |
 
 Labels can be renamed with `status-labels`; with `project` set, the follow-up mirrors each issue's final status on the
-Project's `Status` field. See [How stages chain](../README.md#how-stages-chain).
+Project's `Status` field and adds every work issue the run created (intake issues included) to the Project. See
+[How stages chain](../README.md#how-stages-chain).
 
 ## Stage chaining and handoffs
 
