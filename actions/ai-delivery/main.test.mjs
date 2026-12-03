@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { BLOCKED_MARKER, buildHandoff, setHandoffIssues, setHandoffState } from './delivery.mjs';
 import { createClient } from './github.mjs';
-import { closingRefs, dispatchWorkflow, envName, findHandoff, followUp, handoff, isBookkeepingIssue, parseResumeEvent, pullRequestContext, readContext, requestReview, resume, syncProjectStatus } from './main.mjs';
+import { closingRefs, dispatchWorkflow, envName, findHandoff, followUp, handoff, isBookkeepingIssue, main, parseResumeEvent, pauseCheck, pullRequestContext, readContext, requestReview, resume, syncProjectStatus } from './main.mjs';
 
 const REPO = 'octo/app';
 const silent = { info() {}, notice() {}, warning() {} };
@@ -1465,5 +1468,98 @@ describe('syncProjectStatus', () => {
     const api = projectApi();
     assert.deepEqual(await syncProjectStatus(api, REPO, { ...config(), project: null }, [{ number: 4, state: 'ready' }], log), []);
     assert.equal(api.calls.length, 0);
+  });
+});
+
+describe('milestone pause', () => {
+  const PAUSED = 'Goal.\n\n<!-- ai-delivery paused since=2026-12-03T10:00:00Z by=alice reason=release freeze -->';
+
+  it('does not dispatch a work-starting stage for a paused milestone', async () => {
+    const api = milestoneRepo({
+      description: PAUSED,
+      issues: [{ number: 4, labels: [label('status:needs-review')] }]
+    });
+    const summary = await followUp(ctxFor({ task: 'technical-refinement', result: 'success', milestone: 'JIRA:DEV-1' }), api, silent);
+    assert.equal(posts(api, /dispatches$/).length, 0);
+    assert.ok(summary.some((line) => /JIRA:DEV-1 is paused \(by @alice since 2026-12-03T10:00:00Z\); readiness-review was not dispatched/.test(line)));
+    assert.doesNotMatch(api.calls.filter((call) => call.method === 'PATCH').map((call) => call.body.description).join('\n'), /ai-delivery-dispatches/);
+  });
+
+  it('does not dispatch orchestrate after a readiness review of a paused milestone', async () => {
+    const api = milestoneRepo({
+      description: PAUSED,
+      issues: [{ number: 4, labels: [label('status:ready')] }]
+    });
+    const summary = await followUp(ctxFor({ task: 'readiness-review', result: 'success', milestone: 'JIRA:DEV-1' }), api, silent);
+    assert.equal(posts(api, /dispatches$/).length, 0);
+    assert.ok(summary.some((line) => /orchestrate was not dispatched/.test(line)));
+  });
+
+  it('skips only the stages that start new work', async () => {
+    const api = milestoneRepo({ description: PAUSED });
+    for (const task of ['business-refinement', 'technical-refinement', 'readiness-review', 'orchestrate']) {
+      const result = await pauseCheck(ctxFor({ task, milestone: 'JIRA:DEV-1' }), api, silent);
+      assert.equal(result.paused, true, task);
+      assert.equal(result.milestone, 'JIRA:DEV-1');
+      assert.match(result.summary[0], /is skipped\. Reason: release freeze$/);
+    }
+    for (const task of ['implement', 'issue-resolve', 'dependency-update']) {
+      assert.equal((await pauseCheck(ctxFor({ task, milestone: 'JIRA:DEV-1' }), api, silent)).paused, false, task);
+    }
+  });
+
+  it('finds the milestone of a scoped issue and lets an unpaused one run', async () => {
+    const issue = { number: 4, milestone: { title: 'JIRA:DEV-1' }, labels: [] };
+    assert.equal((await pauseCheck(ctxFor({ task: 'technical-refinement', issue: '4' }), milestoneRepo({ description: PAUSED, issues: [issue] }), silent)).paused, true);
+    assert.equal((await pauseCheck(ctxFor({ task: 'technical-refinement', issue: '4' }), milestoneRepo({ description: 'Goal.', issues: [issue] }), silent)).paused, false);
+    assert.equal((await pauseCheck(ctxFor({ task: 'orchestrate', milestone: 'Other' }), milestoneRepo({ description: PAUSED }), silent)).paused, false);
+  });
+
+  it('fails open after one retry when GitHub errors', async () => {
+    const warnings = [];
+    let calls = 0;
+    const api = fakeApi([['GET', /milestones\?state=all$/, () => {
+      calls += 1;
+      throw Object.assign(new Error('Bad gateway'), { status: 502 });
+    }]]);
+    const result = await pauseCheck(ctxFor({ task: 'orchestrate', milestone: 'JIRA:DEV-1' }), api, { ...silent, warning: (text) => warnings.push(text) });
+    assert.equal(result.paused, false);
+    assert.equal(calls, 2);
+    assert.match(warnings[0], /Could not check whether the milestone is paused \(Bad gateway\); orchestrate runs/);
+  });
+
+  it('writes the paused output for the workflow', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pause-'));
+    const output = join(dir, 'output');
+    writeFileSync(output, '');
+    await main({
+      [envName('command')]: 'pause-check',
+      [envName('task')]: 'orchestrate',
+      [envName('milestone')]: 'JIRA:DEV-1',
+      GITHUB_REPOSITORY: REPO,
+      GITHUB_OUTPUT: output
+    }, milestoneRepo({ description: PAUSED }));
+    assert.equal(readFileSync(output, 'utf8'), 'paused=true\nmilestone=JIRA:DEV-1\n');
+  });
+
+  it('refuses to resume a work-starting stage of a paused milestone', async () => {
+    const api = fakeApi([
+      ['POST', /issues\/comments\/99\/reactions$/, {}],
+      ['GET', /collaborators\/bob\/permission$/, { permission: 'write', role_name: 'write' }],
+      ['GET', /issues\/7\/comments$/, []],
+      ['POST', /issues\/7\/comments$/, {}],
+      ['GET', /milestones\?state=all$/, [{ number: 1, title: 'M1', description: PAUSED }]],
+      ['POST', /dispatches$/, {}]
+    ]);
+    const event = {
+      action: 'created',
+      comment: { id: 99, user: { login: 'bob', type: 'User' }, body: '/ai-resume orchestrate' },
+      issue: { number: 7, milestone: { title: 'M1' } },
+      repository: { default_branch: 'main' }
+    };
+    const summary = await resume(ctxFor({ 'bot-login': 'agent[bot]' }), api, silent, event);
+    assert.equal(posts(api, /dispatches$/).length, 0);
+    assert.match(summary[0], /Milestone M1 is paused \(by @alice/);
+    assert.match(posts(api, /issues\/7\/comments$/)[0].body.body, /Resume the milestone first/);
   });
 });
