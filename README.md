@@ -276,7 +276,7 @@ another organization must pass each secret explicitly, or organization secrets a
 | `AGENT_APP_PRIVATE_KEY` | yes | Private key of the review GitHub App. |
 | `OPEN_AI_TOKEN` | `opencode` | OpenAI API key. |
 | `ANTHROPIC_API_KEY` | `claude` (this or the next) | Anthropic API key. |
-| `CLAUDE_CODE_OAUTH_TOKEN` | `claude` (this or the previous) | Claude Code OAuth token, used when `ANTHROPIC_API_KEY` is empty. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | `claude` (this or the previous) | Claude Code OAuth token (claude.ai plan), tried first; `ANTHROPIC_API_KEY` is the [fallback](actions/ai-harness/README.md#plan-first-api-key-fallback) when the plan limit is reached. |
 
 ### Outputs
 
@@ -1918,7 +1918,7 @@ Task parameters are the [`ai-task` action inputs](actions/ai-task/README.md#inpu
 | `AGENT_APP_PRIVATE_KEY` | yes | Private key of the GitHub App the agent acts as. |
 | `OPEN_AI_TOKEN` | `opencode` with an `openai/` model | OpenAI API key. |
 | `ANTHROPIC_API_KEY` | `claude`: this or the next | Anthropic API key. |
-| `CLAUDE_CODE_OAUTH_TOKEN` | `claude`: this or the previous | Claude Code OAuth token, used when `ANTHROPIC_API_KEY` is empty. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | `claude`: this or the previous | Claude Code OAuth token (claude.ai plan), tried first; `ANTHROPIC_API_KEY` is the [fallback](actions/ai-harness/README.md#plan-first-api-key-fallback) when the plan limit is reached. |
 | `JIRA_EMAIL`, `JIRA_API_TOKEN` | Jira sources | Jira credentials, masked and exported to the agent as `JIRA_EMAIL` and `JIRA_API_TOKEN`. |
 | `SENTRY_AUTH_TOKEN` | Sentry sources | Sentry auth token, masked and exported to the agent as `SENTRY_AUTH_TOKEN` (with `SENTRY_ORG` and `SENTRY_BASE_URL`). |
 

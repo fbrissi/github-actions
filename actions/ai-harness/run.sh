@@ -102,18 +102,67 @@ case "$AI_HARNESS" in
       fi
       command+=(--agent "$agent")
     fi
+    # Credentials in the order they are tried: the claude.ai plan first, then the API key. Print mode always uses
+    # ANTHROPIC_API_KEY when it is set, so each attempt runs with only its own credential.
+    credentials=()
+    if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+      credentials+=(CLAUDE_CODE_OAUTH_TOKEN)
+    fi
+    if [ -n "${ANTHROPIC_API_KEY:-}" ] && { [ "${AI_CREDENTIAL_FALLBACK:-true}" = 'true' ] || [ "${#credentials[@]}" -eq 0 ]; }; then
+      credentials+=(ANTHROPIC_API_KEY)
+    fi
+    result_script="$(dirname "${BASH_SOURCE[0]}")/claude-result.mjs"
     # The run output can hold the agent's full answer: keep it under RUNNER_TEMP and remove it afterwards.
     stdout_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/claude-stdout.XXXXXX")"
     stderr_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/claude-stderr.XXXXXX")"
     trap 'rm -f "$stdout_file" "$stderr_file"' EXIT
-    status=0
-    # stdout (the JSON result) goes to a file; stderr streams to the log as it comes (a killed step still shows it) and
-    # is kept for the result check. With pipefail the status is the CLI's (or timeout's) when it fails.
-    printf '%s' "$AI_PROMPT" |
-      timeout --foreground --kill-after=30s "${timeout_minutes}m" "${command[@]}" 2>&1 >"$stdout_file" |
-      tee "$stderr_file" >&2 ||
-      status=$?
-    node "$(dirname "${BASH_SOURCE[0]}")/claude-result.mjs" "$stdout_file" "$stderr_file" "$AI_OUTPUT_FILE" "$status"
+    summary_rows=()
+    write_summary() {
+      [ -n "${GITHUB_STEP_SUMMARY:-}" ] || return 0
+      {
+        echo "### AI harness credentials${GITHUB_JOB:+ (${GITHUB_JOB})}"
+        echo
+        echo '| Attempt | Credential | Outcome |'
+        echo '|---:|---|---|'
+        printf '%s\n' "${summary_rows[@]}"
+        echo
+      } >> "$GITHUB_STEP_SUMMARY"
+    }
+    for index in "${!credentials[@]}"; do
+      credential="${credentials[$index]}"
+      if [ "$credential" = 'CLAUDE_CODE_OAUTH_TOKEN' ]; then
+        unset_other=ANTHROPIC_API_KEY
+      else
+        unset_other=CLAUDE_CODE_OAUTH_TOKEN
+      fi
+      echo "Claude Code attempt $((index + 1)) uses ${credential}."
+      : >"$stdout_file"
+      : >"$stderr_file"
+      status=0
+      # stdout (the JSON result) goes to a file; stderr streams to the log as it comes (a killed step still shows it)
+      # and is kept for the result check. With pipefail the status is the CLI's (or timeout's) when it fails.
+      printf '%s' "$AI_PROMPT" |
+        env -u "$unset_other" timeout --foreground --kill-after=30s "${timeout_minutes}m" "${command[@]}" 2>&1 >"$stdout_file" |
+        tee "$stderr_file" >&2 ||
+        status=$?
+      if [ $((index + 1)) -lt "${#credentials[@]}" ] &&
+        node "$result_script" --plan-limit "$stdout_file" "$stderr_file" "$status"; then
+        echo "::warning::The claude.ai plan usage limit was reached; running the same prompt again with ${credentials[$((index + 1))]}. Work the first attempt already pushed or posted stays; the stage is expected to pick it up."
+        summary_rows+=("| $((index + 1)) | \`${credential}\` | plan usage limit reached, fell back |")
+        continue
+      fi
+      result_status=0
+      node "$result_script" "$stdout_file" "$stderr_file" "$AI_OUTPUT_FILE" "$status" || result_status=$?
+      if [ "$result_status" -eq 0 ]; then
+        summary_rows+=("| $((index + 1)) | \`${credential}\` | success |")
+      elif node "$result_script" --plan-limit "$stdout_file" "$stderr_file" "$status"; then
+        summary_rows+=("| $((index + 1)) | \`${credential}\` | plan usage limit reached, no fallback |")
+      else
+        summary_rows+=("| $((index + 1)) | \`${credential}\` | failed |")
+      fi
+      write_summary
+      exit "$result_status"
+    done
     ;;
   *)
     echo "::error::Unsupported AI harness '${AI_HARNESS}'."

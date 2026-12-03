@@ -6,6 +6,14 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 export const STOPPED_BACKGROUND = /Background tasks still running[^\n]*stopping them/;
+// Subscription usage limit, as documented in https://code.claude.com/docs/en/costs.md and errors.md:
+// "You've hit your session limit · resets 3:45pm" (also weekly, Opus, Sonnet), "You've reached your ... limit", and
+// "You're out of extra usage". The transient throttle says "(not your usage limit)" and an API key's own 429 says
+// "Request rejected (429)"; neither is the plan limit. Print mode returns at once instead of waiting for the reset.
+export const PLAN_LIMIT = /You(?:'|’)ve (?:hit|reached) your [^\n·]{0,40}?limit|You(?:'|’)re out of extra usage/;
+export const NOT_PLAN_LIMIT = /not your usage limit/i;
+// timeout(1) exits 124, or 137 after --kill-after: a run cut short by the harness timeout never counts as a plan limit.
+const TIMEOUT_STATUSES = new Set([124, 137]);
 
 export function parseResult(stdout) {
   const text = stdout.trim();
@@ -44,6 +52,22 @@ export function evaluate({ stdout, stderr, status }) {
   return { output, errors };
 }
 
+// True when the run failed only because the claude.ai plan usage limit was reached: an error result (or no result)
+// whose own text or the CLI's stderr carries the documented plan-limit message.
+export function isPlanLimit({ stdout, stderr, status }) {
+  if (TIMEOUT_STATUSES.has(status)) return false;
+  const result = parseResult(stdout);
+  if (result && !result.is_error && result.subtype === 'success' && status === 0) return false;
+  const cliLines = stdout.split('\n').filter((line) => !line.trim().startsWith('{')).join('\n');
+  const texts = [cliLines, stderr];
+  if (result) {
+    if (typeof result.result === 'string') texts.push(result.result);
+    if (Array.isArray(result.errors)) texts.push(...result.errors.map(String));
+  }
+  const text = texts.join('\n');
+  return PLAN_LIMIT.test(text) && !NOT_PLAN_LIMIT.test(text);
+}
+
 export function main([stdoutFile, stderrFile, outputFile, status], write = console.log) {
   const read = (file) => {
     try {
@@ -60,5 +84,18 @@ export function main([stdoutFile, stderrFile, outputFile, status], write = conso
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exitCode = main(process.argv.slice(2));
+  const args = process.argv.slice(2);
+  if (args[0] === '--plan-limit') {
+    const [stdoutFile, stderrFile, status] = args.slice(1);
+    const read = (file) => {
+      try {
+        return readFileSync(file, 'utf8');
+      } catch {
+        return '';
+      }
+    };
+    process.exitCode = isPlanLimit({ stdout: read(stdoutFile), stderr: read(stderrFile), status: Number(status) }) ? 0 : 1;
+  } else {
+    process.exitCode = main(args);
+  }
 }

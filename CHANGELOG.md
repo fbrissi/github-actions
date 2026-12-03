@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.44.0
+
+- **ai-harness:** plan first, API key fallback. With both `claude-code-oauth-token` and `anthropic-api-key`, the
+  `claude` harness now runs with the OAuth token alone (print mode otherwise always picks the API key). Only when that
+  run stops on the claude.ai plan usage limit (`You've hit your session|weekly|Opus|Sonnet limit · resets …`,
+  `You've reached your … limit`, `You're out of extra usage`, in the result, its `errors`, or stderr) does it run the
+  same prompt again with the API key alone. Timeouts, `(not your usage limit)` throttling, API key 429s,
+  authentication and agent errors never fall back. New input `credential-fallback` (default `true`) turns the fallback
+  off for a stage that is not safe to repeat. The job summary lists the credential name and outcome of each attempt.
+  Without an OAuth token the API key is used directly, as before.
+
 ## v1.43.0
 
 - **ai-harness:** every AI stage now runs with [rtk](https://github.com/rtk-ai/rtk) 1.3.0, which rewrites the agent's

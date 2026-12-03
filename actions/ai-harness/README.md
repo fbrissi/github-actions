@@ -62,8 +62,9 @@ narrowest tokens that work.
 | `timeout-minutes` | `25` | Maximum harness run time. |
 | `output-file` | `$RUNNER_TEMP/ai-harness-output` | File that receives the harness output. |
 | `openai-api-key` | `""` | OpenAI key for OpenCode. |
-| `anthropic-api-key` | `""` | Anthropic key for Claude Code. |
-| `claude-code-oauth-token` | `""` | Claude Code OAuth token, used when no Anthropic key is set. |
+| `anthropic-api-key` | `""` | Anthropic API key for Claude Code: used alone, or as the [fallback](#plan-first-api-key-fallback) when the plan limit is reached. |
+| `claude-code-oauth-token` | `""` | Claude Code OAuth token (claude.ai plan). Tried first when set. |
+| `credential-fallback` | `true` | With both credentials, rerun with `anthropic-api-key` when the plan run hits the plan usage limit. `false` never falls back; set it for a stage that is not safe to repeat. |
 | `github-token` | `""` | Exposed as `GITHUB_TOKEN`/`GH_TOKEN` (with `GH_REPO` set to the current repository); with it, [`setup-gh`](../setup-gh/README.md) installs `gh` first when the runner lacks it. Omit it when the task must not reach GitHub. |
 
 ## Running an agent
@@ -102,7 +103,7 @@ not checked.
 Skills are installed into `~/.claude/skills` for Claude Code and `~/.config/opencode/skills` for OpenCode, so they
 never come from the checked-out (possibly untrusted) working tree. Empty credentials are unset before the run, so
 they do not shadow another authentication method. The `claude` harness fails early without `anthropic-api-key` or
-`claude-code-oauth-token`.
+`claude-code-oauth-token`, and tries them [plan first](#plan-first-api-key-fallback).
 
 ## Claude Code run result
 
@@ -116,6 +117,28 @@ ends its turn would then lose the work while the step passed. The `claude` harne
   text as before;
 - the step fails when Claude Code exits non-zero, prints no JSON result, ends with a result other than `success` or
   with `is_error`, or reports that it stopped background tasks still running.
+
+## Plan first, API key fallback
+
+Claude Code in print mode always uses `ANTHROPIC_API_KEY` when it is set, so with both credentials the plan would never
+be used. The `claude` harness instead runs with `claude-code-oauth-token` alone first (the API key is removed from that
+run's environment). Only when that run stops because the claude.ai plan usage limit was reached does it run the same
+prompt again with `anthropic-api-key` alone. Without an OAuth token it uses the API key directly.
+
+A run counts as a plan-limit stop when it ended with an error (or no result) and its result, its `errors`, or the
+CLI's stderr carries the message documented in [costs](https://code.claude.com/docs/en/costs.md) and
+[errors](https://code.claude.com/docs/en/errors.md): `You've hit your session limit · resets …` (also `weekly`,
+`Opus`, `Sonnet`), `You've reached your … limit`, or `You're out of extra usage`. Print mode returns at once on that
+limit instead of waiting for the reset. It never falls back on anything else: a timeout (exit 124 or 137), the
+transient `Server is temporarily limiting requests (not your usage limit)`, an API key `Request rejected (429)`, an
+authentication error, or an agent error.
+
+The second run starts from the same prompt, so work the first run already pushed or posted stays and the stage picks
+it up (the stages are idempotent). Set `credential-fallback: false` for a stage that is not safe to repeat; the
+plan-limit run then fails and the stage hands off as on any failure. The second run gets its own
+`timeout-minutes`, so leave room in the job timeout. The job summary gets an "AI harness credentials" table with the
+credential name of each attempt (never its value) and whether it fell back. When the API key's workspace spend limit
+is reached, that run fails like any other.
 
 ## rtk
 

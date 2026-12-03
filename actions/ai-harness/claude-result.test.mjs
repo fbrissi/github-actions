@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { evaluate, parseResult } from './claude-result.mjs';
+import { evaluate, isPlanLimit, parseResult } from './claude-result.mjs';
 
 const json = (subtype, result, extra = {}) => JSON.stringify({ type: 'result', subtype, is_error: subtype !== 'success', result, ...extra });
 
@@ -40,5 +40,29 @@ describe('claude-result', () => {
     const { output, errors } = evaluate({ stdout: 'not json', stderr: '', status: 124 });
     assert.equal(output, 'not json');
     assert.deepEqual(errors, ['Claude Code exited with status 124.', 'Claude Code printed no JSON result.']);
+  });
+
+  it('recognizes the documented plan usage limit messages', () => {
+    for (const text of [
+      "You've hit your session limit · resets 3:45pm",
+      "You've hit your weekly limit · resets Mon 12:00am",
+      'You’ve hit your Opus limit · resets 3:45pm',
+      "You've hit your Sonnet limit · resets 3:45pm",
+      "You've reached your usage limit",
+      "You're out of extra usage"
+    ]) {
+      assert.ok(isPlanLimit({ stdout: json('success', text, { is_error: true }), stderr: '', status: 1 }), text);
+      assert.ok(isPlanLimit({ stdout: '', stderr: text, status: 1 }), `stderr: ${text}`);
+    }
+    assert.ok(isPlanLimit({ stdout: json('error_during_execution', '', { errors: ["You've hit your session limit"] }), stderr: '', status: 1 }));
+  });
+
+  it('does not treat throttling, API key rate limits, timeouts, or successes as the plan limit', () => {
+    const throttle = 'API Error: Server is temporarily limiting requests (not your usage limit)';
+    assert.equal(isPlanLimit({ stdout: json('success', throttle, { is_error: true }), stderr: '', status: 1 }), false);
+    assert.equal(isPlanLimit({ stdout: json('success', 'API Error: Request rejected (429) · this may be a temporary capacity issue', { is_error: true }), stderr: '', status: 1 }), false);
+    assert.equal(isPlanLimit({ stdout: '', stderr: "You've hit your session limit", status: 124 }), false);
+    assert.equal(isPlanLimit({ stdout: json('success', "The log said: You've hit your session limit"), stderr: '', status: 0 }), false);
+    assert.equal(isPlanLimit({ stdout: json('error_max_turns', 'partial'), stderr: '', status: 1 }), false);
   });
 });
