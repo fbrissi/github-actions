@@ -1087,6 +1087,28 @@ so a parent outside the milestone (or outside a scoped run) keeps its handoff un
 `v1.26.0` have no marker and are never resolved this way; resume or close them by hand. A sub-issue listed on a parent
 outside the run's issues (for example a parent in another milestone) is not dropped while it stays open.
 
+### Pause a milestone
+
+To stop new AI work on one milestone while the work in flight finishes, add this line to the milestone description
+(the `milestone-pause` skill of [fbrissi/ai-skills](https://github.com/fbrissi/ai-skills) writes it):
+
+```text
+<!-- ai-delivery paused since=2026-12-03T10:00:00Z by=<login> reason=<free text> -->
+```
+
+- `ai-task.yml` runs of `business-refinement`, `technical-refinement`, `readiness-review`, and `orchestrate` for that
+  milestone (from `milestone`, the milestone of `issue`, or `source` through `milestone-template`) start with a pause
+  check job and skip the task and its follow-up, with a notice naming who paused it. Every caller of these stages
+  (orchestrate on merge included) gets the check without a change.
+- The follow-up of any stage does not dispatch those stages for a paused milestone and does not count the skipped
+  dispatch against `max-auto-dispatches`.
+- `/ai-resume` of those stages on a paused milestone is refused with a reply.
+- `implement`, code review, QA, PR Fix, merge decision, and the other milestones keep running.
+- The check fails open: when GitHub cannot be read (one retry), the stage runs with a warning.
+
+To resume, remove the line and dispatch orchestrate for the milestone (`gh workflow run ai-orchestrate.yml -f
+milestone=<title>`), or use the `milestone-resume` skill.
+
 ### Resume
 
 Answer the questions where they were asked, then reply on the issue or pull request with a new comment whose first

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Deterministic steps of the AI delivery flow: follow-up (chain or hand off after a stage run), handoff, resume,
-// and request-review. Every GitHub call goes through the injected client so the commands are testable.
+// request-review, and pause-check. Every GitHub call goes through the injected client so the commands are testable.
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
@@ -29,6 +29,8 @@ import {
   parseDependencies,
   parseDispatchCounts,
   parseIssueList,
+  parsePause,
+  PAUSED_STAGES,
   parseProfileProject,
   parseProject,
   parseProjectStatusOptions,
@@ -215,6 +217,13 @@ async function setMilestoneDescription(api, repo, milestone, description) {
   if (!milestone || description === (milestone.description ?? '')) return;
   await api.request('PATCH', `/repos/${repo}/milestones/${milestone.number}`, { description });
   milestone.description = description;
+}
+
+// One line for a milestone that has the pause marker.
+function pausedLine(milestone, what) {
+  const pause = parsePause(milestone.description);
+  const details = [pause.by && `by @${pause.by}`, pause.since && `since ${pause.since}`].filter(Boolean).join(' ');
+  return `Milestone ${milestone.title} is paused${details ? ` (${details})` : ''}; ${what}.`;
 }
 
 const BLOCKER_COMMENT = /<!--\s*ai-delivery blocker\b/;
@@ -813,6 +822,8 @@ export async function followUp(input, api, log) {
       summary.push(`Chaining is off; ${stage} was not dispatched.`);
     } else if (!milestone) {
       summary.push(`No milestone found; ${stage} was not dispatched.`);
+    } else if (PAUSED_STAGES.includes(stage) && parsePause(milestone.description)) {
+      summary.push(pausedLine(milestone, `${stage} was not dispatched`));
     } else {
       const counts = parseDispatchCounts(milestone.description);
       const count = counts[stage] ?? 0;
@@ -856,6 +867,8 @@ export async function followUp(input, api, log) {
       summary.push(`Chaining is off; orchestrate was not dispatched after #${issueNumber}.`);
     } else if (!milestone) {
       summary.push(`No milestone found; orchestrate was not dispatched after #${issueNumber}.`);
+    } else if (parsePause(milestone.description)) {
+      summary.push(pausedLine(milestone, `orchestrate was not dispatched after #${issueNumber}`));
     } else if (marker && comments.some((comment) => (comment.body ?? '').includes(marker))) {
       summary.push(`Orchestrate was already dispatched after #${issueNumber} for this run.`);
     } else {
@@ -1076,6 +1089,15 @@ export async function resume(ctx, api, log, event) {
   }
   const errors = checkFields(fields);
   if (errors.length > 0) return reject(`cannot resume ${fields.stage || 'this stage'}: ${errors.join('; ')}.`);
+  if (PAUSED_STAGES.includes(fields.stage) && (fields.milestone || number(fields.issue))) {
+    // An issue-scoped resume has no milestone field: the stage's pause check reads the issue's milestone, so does this.
+    const title = fields.milestone
+      || (await api.request('GET', `/repos/${repo}/issues/${fields.issue}`)).data?.milestone?.title;
+    const milestone = await findMilestone(api, repo, title);
+    if (parsePause(milestone?.description)) {
+      return reject(`${pausedLine(milestone, `${fields.stage} does not start while it is paused`)} Resume the milestone first (remove the \`<!-- ai-delivery paused ... -->\` line from its description), then reply \`/ai-resume\` again.`);
+    }
+  }
 
   // Mark the handoff resumed before dispatching, so a second command finds it closed.
   // A parent handoff resumed from one of its sub-issues only drops that sub-issue and stays open for the others. Its
@@ -1206,6 +1228,33 @@ export async function requestReview(ctx, api, log = null) {
   return summary;
 }
 
+// Whether a stage run should skip its milestone: only the stages that start new work (PAUSED_STAGES) honor the pause
+// marker. Fails open: a GitHub error is retried once, then the run goes on with a warning.
+export async function pauseCheck(ctx, api, log) {
+  const { repo } = ctx;
+  if (!PAUSED_STAGES.includes(ctx.task)) return { paused: false, milestone: '', summary: [`${ctx.task || 'This task'} does not honor the milestone pause.`] };
+  let lastError = null;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      const scopeIssue = number(ctx.issue) ? (await api.request('GET', `/repos/${repo}/issues/${ctx.issue}`)).data : null;
+      const title = ctx.milestone || scopeIssue?.milestone?.title || milestoneFromKey(jiraKeyOf(ctx.source), ctx['milestone-template']);
+      const milestone = await findMilestone(api, repo, title);
+      if (!milestone) return { paused: false, milestone: title ?? '', summary: [`No milestone found${title ? ` for ${title}` : ''}; ${ctx.task} runs.`] };
+      if (!parsePause(milestone.description)) return { paused: false, milestone: milestone.title, summary: [`Milestone ${milestone.title} is not paused; ${ctx.task} runs.`] };
+      const pause = parsePause(milestone.description);
+      return {
+        paused: true,
+        milestone: milestone.title,
+        summary: [pausedLine(milestone, `${ctx.task} is skipped`) + (pause.reason ? ` Reason: ${pause.reason}` : '')]
+      };
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  log.warning(`Could not check whether the milestone is paused (${lastError.message}); ${ctx.task} runs.`);
+  return { paused: false, milestone: ctx.milestone, summary: [`Pause check failed; ${ctx.task} runs.`] };
+}
+
 export const log = {
   info: (message) => console.log(message),
   notice: (message) => console.log(`::notice::${message}`),
@@ -1219,11 +1268,17 @@ export async function main(env = process.env, api = null) {
   if (ctx.command === 'follow-up') summary = await followUp(ctx, client, log);
   else if (ctx.command === 'handoff') summary = await handoff(ctx, client, log);
   else if (ctx.command === 'request-review') summary = await requestReview(ctx, client, log);
+  else if (ctx.command === 'pause-check') {
+    const result = await pauseCheck(ctx, client, log);
+    if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `paused=${result.paused}\nmilestone=${result.milestone.replace(/[\r\n]/g, ' ')}\n`);
+    if (result.paused) log.notice(result.summary[0]);
+    summary = result.summary;
+  }
   else if (ctx.command === 'resume') {
     const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
     summary = await resume(ctx, client, log, event);
   } else {
-    throw new Error(`Unsupported command '${ctx.command}'. Use follow-up, handoff, resume, or request-review.`);
+    throw new Error(`Unsupported command '${ctx.command}'. Use follow-up, handoff, resume, request-review, or pause-check.`);
   }
   for (const line of summary) log.info(line);
   writeSummary(env, summary.join('\n\n'));

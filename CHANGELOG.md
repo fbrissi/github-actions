@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.46.0
+
+- **ai-task, ai-delivery:** per-milestone pause. A milestone whose description has
+  `<!-- ai-delivery paused since=<time> by=<login> reason=<text> -->` starts no new AI work: `ai-task.yml` runs of
+  `business-refinement`, `technical-refinement`, `readiness-review`, and `orchestrate` for it skip the task and its
+  follow-up after a new pause check job (new `pause-check` command of `ai-delivery`, with `paused` and `milestone`
+  outputs), the follow-up of any stage does not dispatch those stages for it (nor count the dispatch), and
+  `/ai-resume` of those stages is refused with a reply. Implement, code review, QA, PR Fix, merge decision, and other
+  milestones keep running. The check fails open after one retry. Callers need no change; the pause check job uses the
+  agent App token with `issues: read`. See [Pause a milestone](README.md#pause-a-milestone).
+
 ## v1.45.1
 
 - **pr-gate, ai-delivery:** `/ai-resume pr-fix` now always gives the pull request `max-rounds` new fix rounds. The

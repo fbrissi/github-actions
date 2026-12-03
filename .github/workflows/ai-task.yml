@@ -297,8 +297,46 @@ concurrency:
 permissions: {}
 
 jobs:
+  # Stages that start new work skip a milestone whose description has the `<!-- ai-delivery paused ... -->` marker, while
+  # implement, review, QA, PR Fix, and merge decision runs keep finishing the work in flight. Fails open.
+  gate:
+    name: AI Task / ${{ inputs.task }} pause check
+    if: ${{ contains(fromJSON('["business-refinement","technical-refinement","readiness-review","orchestrate"]'), inputs.task) }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions: {}
+    timeout-minutes: 5
+    environment:
+      name: ${{ inputs.environment }}
+    outputs:
+      paused: ${{ steps.check.outputs.paused }}
+    steps:
+      - name: Generate GitHub App token
+        id: app-token
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-issues: read
+
+      - name: Check the milestone pause
+        id: check
+        if: ${{ steps.app-token.outcome == 'success' }}
+        continue-on-error: true
+        uses: fbrissi/github-actions/actions/ai-delivery@v1
+        with:
+          command: pause-check
+          github-token: ${{ steps.app-token.outputs.token }}
+          task: ${{ inputs.task }}
+          milestone: ${{ inputs.milestone }}
+          issue: ${{ inputs.issue }}
+          source: ${{ inputs.source }}
+          milestone-template: ${{ inputs.milestone-template }}
+
   task:
     name: AI Task / ${{ inputs.task }}
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.paused != 'true' }}
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -467,9 +505,10 @@ jobs:
 
   follow-up:
     name: AI Task / ${{ inputs.task }} follow-up
-    needs: task
-    # Runs after success, failure, timeout, and cancellation, with a fresh token: the task token may have expired.
-    if: ${{ always() }}
+    needs: [gate, task]
+    # Runs after success, failure, timeout, and cancellation, with a fresh token: the task token may have expired. A run
+    # skipped by the pause check has nothing to follow up.
+    if: ${{ always() && needs.gate.outputs.paused != 'true' }}
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions: {}
     timeout-minutes: 10

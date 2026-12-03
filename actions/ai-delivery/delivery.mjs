@@ -205,6 +205,18 @@ export function upsertRequestedBy(description = '', login) {
   return text ? `${text.replace(/\s+$/, '')}\n\n${marker}` : marker;
 }
 
+// <!-- ai-delivery paused since=<ISO time> by=<login> reason=<text> --> in the milestone description: no new work starts
+// for the milestone (the stages below skip it, and the follow-up does not dispatch them), while runs in flight finish.
+export const PAUSED_STAGES = ['business-refinement', 'technical-refinement', 'readiness-review', 'orchestrate'];
+const PAUSED = /<!-- ai-delivery paused\b(.*?)-->/s;
+export function parsePause(description = '') {
+  const match = PAUSED.exec(description ?? '');
+  if (!match) return null;
+  const text = match[1].trim();
+  const field = (name) => new RegExp(`(?:^|\\s)${name}=(\\S+)`).exec(text)?.[1] ?? '';
+  return { since: field('since'), by: field('by'), reason: /(?:^|\s)reason=(.*)$/s.exec(text)?.[1].trim() ?? '' };
+}
+
 // Refinement stages in flow order: a dispatch to an earlier one than the finished task is a send-back.
 const REFINEMENT_ORDER = ['business-refinement', 'technical-refinement', 'readiness-review'];
 export const SEND_BACKS = 'send-backs';

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  parsePause,
   parseProfileProject,
   parseProject,
   parseProjectStatusOptions,
@@ -409,5 +410,19 @@ describe('profile project', () => {
   it('ignores template placeholders', () => {
     assert.deepEqual(parseProfileProject('- Project: <owner/number | none>\n- Project status field: <Status>\n- Project status options: <state=Option name lines>'),
       { project: '', field: '', options: '' });
+  });
+});
+
+describe('parsePause', () => {
+  it('reads who paused the milestone, when, and why', () => {
+    assert.deepEqual(parsePause('Goal.\n\n<!-- ai-delivery paused since=2026-12-03T10:00:00Z by=alice reason=release freeze: QA env down -->'),
+      { since: '2026-12-03T10:00:00Z', by: 'alice', reason: 'release freeze: QA env down' });
+    assert.deepEqual(parsePause('<!-- ai-delivery paused -->'), { since: '', by: '', reason: '' });
+  });
+
+  it('ignores milestones without the marker', () => {
+    assert.equal(parsePause('Goal.\n<!-- ai-delivery requested-by=alice -->'), null);
+    assert.equal(parsePause('<!-- ai-delivery pausedx -->'), null);
+    assert.equal(parsePause(null), null);
   });
 });

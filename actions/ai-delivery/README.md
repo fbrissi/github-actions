@@ -11,6 +11,7 @@ directly only to build your own variant of them.
 | `handoff` | `pr-fix.yml`, `merge-decision.yml` | Posts one handoff comment for `task` on `pr` (or `issue`), unless an open one for the same stage with the same markers is already there; an open one with other markers is superseded. |
 | `resume` | `ai-resume.yml` | On an `issue_comment` `created` event whose first line is `/ai-resume [stage] [instructions]`, written by a person with write permission, resumes the named stage or the newest open handoff (on a sub-issue without one, its parent's handoff that lists it, scoped to that sub-issue; on a parent, all its listed sub-issues): marks it `state=resumed`, dispatches the stage with the instructions, replaces the reply line with `Resumed by @<login> -> <run link>`, reacts, and replies. |
 | `request-review` | `merge-decision.yml` | Requests a review on `pr` from the requester and mentions them once. |
+| `pause-check` | `ai-task.yml` | For `business-refinement`, `technical-refinement`, `readiness-review`, and `orchestrate`, finds the milestone (from `milestone`, the milestone of `issue`, or `source` through `milestone-template`) and sets the `paused` output to `true` when its description has the pause marker. Other tasks get `false`. Fails open: a GitHub error is retried once, then `false` with a warning. |
 
 ## Markers
 
@@ -19,6 +20,7 @@ directly only to build your own variant of them.
 | `<!-- ai-delivery requested-by=<login> -->` | milestone description | Person who started the flow; never a bot. |
 | `<!-- ai-delivery-dispatches <stage>=<n> ... send-backs=<n> -->` | milestone description | Automatic dispatches per stage and send-backs to an earlier refinement stage (loop guards); a resume removes it. |
 | `<!-- ai-resume stage=... milestone=... issue=... pr=... requested-by=... branch=... base=... jira=... label=... workflow=... issues=... state=open -->` | handoff comment, after the ``Reply `/ai-resume` ...`` line | What to dispatch on resume; `state` turns `resumed` when a command resumes it, and `resolved` when its refinement stage ran again and left the issue unblocked. `issues` lists the blocked sub-issues of a parent's handoff. Values are percent-encoded. |
+| `<!-- ai-delivery paused since=<time> by=<login> reason=<text> -->` | milestone description | No new work starts for the milestone: `pause-check` skips the refinement, readiness, and orchestrate runs, `follow-up` does not dispatch them (nor count them), and `resume` refuses them. Remove the line to resume. |
 | `<!-- ai-delivery delivered run=<id> -->` | issue comment | The follow-up of this implement run already dispatched orchestrate after the issue was found delivered. |
 | `<!-- merge-decision review-requested=<login> -->` | pull request comment | Deduplicates the review request. |
 
@@ -63,7 +65,7 @@ A handoff for the stage of the running workflow names that caller's own file (fr
 
 | Input | Default | Description |
 |---|---|---|
-| `command` | – (required) | `follow-up`, `handoff`, `resume`, or `request-review`. |
+| `command` | – (required) | `follow-up`, `handoff`, `resume`, `request-review`, or `pause-check`. |
 | `github-token` | – (required) | GitHub App token. `follow-up`: `actions` and `issues` write, `contents` and `pull-requests` read (`contents` reads the delivery profile and compares an `implement` task branch with its base; `issues` also reads the parent of a sub-issue). `handoff` and `request-review`: `pull-requests` write. `resume`: `actions`, `issues`, and `pull-requests` write. |
 | `task` | `""` | Stage of `follow-up` (an `ai-task` task) or `handoff` (any stage, including `pr-fix`). |
 | `result` | `success` | `follow-up`: result of the stage job, `success`, `failure`, or `cancelled`. |

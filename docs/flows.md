@@ -113,6 +113,9 @@ sequenceDiagram
   chain on.
 - Guards: `max-auto-dispatches` per stage and `max-send-backs` to an earlier refinement (both default `3`) hand off
   instead of looping; `chain: false` keeps only the handoffs.
+- A milestone with the `<!-- ai-delivery paused ... -->` marker in its description starts no new work: refinement,
+  readiness, and orchestrate runs for it skip, and the follow-up does not dispatch them, while implement, review, QA,
+  PR Fix, and merge decision finish ([Pause a milestone](../README.md#pause-a-milestone)).
 - A failed, timed-out, or cancelled run hands off with the run link and resumes the same stage (`pr-fix` when the
   implement PR already exists).
 - When a refinement runs again and an issue is no longer blocked, its open handoff is marked `state=resolved`.
