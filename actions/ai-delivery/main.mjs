@@ -1089,8 +1089,11 @@ export async function resume(ctx, api, log, event) {
   }
   const errors = checkFields(fields);
   if (errors.length > 0) return reject(`cannot resume ${fields.stage || 'this stage'}: ${errors.join('; ')}.`);
-  if (PAUSED_STAGES.includes(fields.stage) && fields.milestone) {
-    const milestone = await findMilestone(api, repo, fields.milestone);
+  if (PAUSED_STAGES.includes(fields.stage) && (fields.milestone || number(fields.issue))) {
+    // An issue-scoped resume has no milestone field: the stage's pause check reads the issue's milestone, so does this.
+    const title = fields.milestone
+      || (await api.request('GET', `/repos/${repo}/issues/${fields.issue}`)).data?.milestone?.title;
+    const milestone = await findMilestone(api, repo, title);
     if (parsePause(milestone?.description)) {
       return reject(`${pausedLine(milestone, `${fields.stage} does not start while it is paused`)} Resume the milestone first (remove the \`<!-- ai-delivery paused ... -->\` line from its description), then reply \`/ai-resume\` again.`);
     }

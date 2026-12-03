@@ -1542,6 +1542,31 @@ describe('milestone pause', () => {
     assert.equal(readFileSync(output, 'utf8'), 'paused=true\nmilestone=JIRA:DEV-1\n');
   });
 
+  it('refuses an issue-scoped resume whose issue is in a paused milestone', async () => {
+    const body = buildHandoff({ stage: 'technical-refinement', issue: 7, requestedBy: 'alice', workflow: 'ai-technical-refinement.yml' });
+    const handoff = { id: 50, user: { login: 'agent[bot]', type: 'Bot' }, body };
+    const api = fakeApi([
+      ['POST', /issues\/comments\/99\/reactions$/, {}],
+      ['GET', /collaborators\/bob\/permission$/, { permission: 'write', role_name: 'write' }],
+      ['GET', /issues\/7\/comments$/, [handoff]],
+      ['POST', /issues\/7\/comments$/, {}],
+      ['GET', /issues\/7$/, { number: 7, milestone: { title: 'M1' } }],
+      ['PATCH', /issues\/comments\/50$/, {}],
+      ['GET', /milestones\?state=all$/, [{ number: 1, title: 'M1', description: PAUSED }]],
+      ['POST', /dispatches$/, {}]
+    ]);
+    const event = {
+      action: 'created',
+      comment: { id: 99, user: { login: 'bob', type: 'User' }, body: '/ai-resume' },
+      issue: { number: 7 },
+      repository: { default_branch: 'main' }
+    };
+    const summary = await resume(ctxFor({ 'bot-login': 'agent[bot]' }), api, silent, event);
+    assert.equal(posts(api, /dispatches$/).length, 0);
+    assert.equal(api.calls.filter((call) => call.method === 'PATCH').length, 0);
+    assert.match(summary[0], /Milestone M1 is paused/);
+  });
+
   it('refuses to resume a work-starting stage of a paused milestone', async () => {
     const api = fakeApi([
       ['POST', /issues\/comments\/99\/reactions$/, {}],
