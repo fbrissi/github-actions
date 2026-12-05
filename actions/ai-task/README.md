@@ -102,7 +102,7 @@ Run settings and credentials:
 | `claude-model` | `""` | Claude Code model. |
 | `claude-effort` | `""` | Claude Code effort level. |
 | `rtk` | `true` | Passed to `ai-harness` `rtk`; `false` runs the agent without [rtk](../ai-harness/README.md#rtk). |
-| `ai-skills-ref` | `v0.24.0` | `fbrissi/ai-skills` tag or SHA the skills and agents come from. |
+| `ai-skills-ref` | `v0.25.0` | `fbrissi/ai-skills` tag or SHA the skills and agents come from. |
 | `timeout-minutes` | `50` | Harness run timeout. GitHub App installation tokens expire after one hour. |
 | `github-token` | – (required) | GitHub App token used for `gh` and `git push`. |
 | `openai-api-key` | `""` | OpenAI API key. Required by `opencode` with an `openai/` model. |
