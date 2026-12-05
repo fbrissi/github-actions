@@ -12,7 +12,7 @@ const NAMES = [
   'head-sha', 'result', 'check-run-id', 'merge-workflow', 'fix-workflow', 'ignore-authors', 'ignore-reply-authors',
   'merge-check-name', 'output-file', 'qa-check-name', 'review-check-name', 'qa-workflow', 'review-workflow', 'base-ref',
   'infrastructure-steps', 'ignore-jobs', 'run-paths', 'skip-synced-from-default', 'human-approval-min-risk',
-  'max-conflict-rounds', 'kind', 'conflict-files'
+  'max-conflict-rounds', 'kind', 'conflict-files', 'max-rounds-hard', 'mode'
 ];
 
 export const envName = (name) => `PR_GATE_${name.toUpperCase().replaceAll('-', '_')}`;
@@ -77,8 +77,19 @@ function fixStanding(ctx, pr, comments, prefixes) {
   const markers = botComments.filter((comment) => FIX_MARKER.test(comment.body ?? '') && inWindow(comment));
   const conflictMarkers = botComments.filter((comment) => CONFLICT_MARKER.test(comment.body ?? '') && inWindow(comment));
   if (boundary?.body.includes(FIX_ESCALATED) && !escalationLabel) return { reason: `PR #${number} was already escalated to a human.` };
-  return { markers, rounds: markers.length, conflictMarkers, conflictRounds: conflictMarkers.length };
+  const progress = botComments.filter((comment) => PROGRESS_MARKER.test(comment.body ?? '') && inWindow(comment))
+    .map((comment) => {
+      const [, round, start, end, mode, open] = PROGRESS_MARKER.exec(comment.body);
+      const question = /^pr-fix-question: (.+)$/m.exec(comment.body)?.[1]?.trim() ?? '';
+      return { round: Number(round), start, end, diagnostic: mode === 'diagnostic', open: open ? open.split(',') : [], question };
+    })
+    .sort((a, b) => a.round - b.round);
+  return { markers, rounds: markers.length, conflictMarkers, conflictRounds: conflictMarkers.length, progress };
 }
+
+// What a fix round left behind, written by `fix-record` from the agent's report: the head before and after, the mode,
+// and the ids of the findings still open. The gate reads it to spend extra rounds only on progress.
+const PROGRESS_MARKER = /<!-- pr-fix progress round=(\d+) start=([0-9a-f]{40}) end=([0-9a-f]{40}) mode=(normal|diagnostic) open=([^ >]*) -->/;
 
 const markerHead = (comment) => (FIX_MARKER.exec(comment.body) ?? CONFLICT_MARKER.exec(comment.body))[2];
 const markerRound = (comment) => (FIX_MARKER.exec(comment.body) ?? CONFLICT_MARKER.exec(comment.body))[1];
@@ -95,6 +106,36 @@ async function readMergeable(api, repo, number, sleep, attempts = 5) {
 }
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Whether every check of the head is complete and green (the review and QA check runs included, the fix pass itself
+// aside) and no review thread is open: nothing left for a fix pass, so the merge decision should decide instead.
+async function headIsClean(ctx, api, pr) {
+  const { repo } = ctx;
+  const sha = pr.head.sha;
+  const fixName = ctx['check-name'] || 'PR Fix';
+  const runs = await paginateKey(api, `/repos/${repo}/actions/runs?head_sha=${sha}`, 'workflow_runs');
+  const ignoredSuites = new Set(runs.filter((run) => DISPATCHER_EVENTS.has(run.event)).map((run) => run.check_suite_id));
+  const checks = newestPerWorkflow((await paginateKey(api, `/repos/${repo}/commits/${sha}/check-runs?filter=latest`, 'check_runs'))
+    .filter((check) => !ignoredSuites.has(check.check_suite?.id) && check.name !== fixName), runs);
+  if (checks.length === 0 || checks.some((check) => check.status !== 'completed' || !['success', 'neutral', 'skipped'].includes(check.conclusion))) return false;
+  return (await unresolvedThreads(api, repo, pr.number)) === 0;
+}
+
+// Past `max-rounds`, an extra round needs a reason: the first one is the diagnostic round (it classifies why the pass
+// does not converge), later ones need progress. A finding that stays open in two rounds in a row stops them at once.
+function extraRound(progress, rounds, maxRounds, hard) {
+  const last = progress.at(-1);
+  const before = progress.at(-2);
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  const repeated = Boolean(last && before && last.open.some((id) => before.open.some((other) => same(id, other))));
+  const diagnosed = progress.some((item) => item.diagnostic);
+  if (rounds >= hard) return { allowed: false, reason: `the ${hard} rounds of max-rounds-hard are used up` };
+  if (!diagnosed) return { allowed: true, mode: 'diagnostic', reason: repeated ? 'a finding stayed open in two rounds in a row' : `the ${maxRounds} normal rounds are used up` };
+  if (repeated) return { allowed: false, reason: `finding ${last.open.find((id) => before.open.some((other) => same(id, other)))} stayed open in two rounds in a row` };
+  const progressed = Boolean(last) && (last.end !== last.start || (before ? last.open.length < before.open.length : false));
+  if (!progressed) return { allowed: false, reason: 'the last round neither changed the head nor reduced the open findings' };
+  return { allowed: true, mode: 'diagnostic', reason: 'the last round made progress' };
+}
 
 export async function fixGate(ctx, api, sleep = pause) {
   const { repo, runUrl } = ctx;
@@ -140,9 +181,31 @@ export async function fixGate(ctx, api, sleep = pause) {
     kind,
     round: String(used + 1)
   };
-  if (used >= limit) {
-    const reason = `PR #${number} reached ${limit} ${conflicting ? 'conflict ' : ''}fix rounds; escalating.`;
-    return { outputs: { ...outputs, action: 'escalate' }, summary: [reason], notice: reason };
+  let mode = 'normal';
+  let stop = used >= limit ? `PR #${number} reached ${limit} ${conflicting ? 'conflict ' : ''}fix rounds` : '';
+  if (!conflicting) {
+    // Past `max-rounds` (or when a finding repeats), an extra round needs a reason: see extraRound. Before escalating,
+    // a head whose checks, review, and QA are all green goes to the merge decision instead.
+    const hard = Number(ctx['max-rounds-hard'] || 6);
+    const repeated = standing.progress.length >= 2 && standing.progress.at(-1).open.some((id) => standing.progress.at(-2).open.some((other) => other.toLowerCase() === id.toLowerCase()));
+    if (rounds >= maxRounds || repeated) {
+      if (ctx['merge-workflow'] && await headIsClean(ctx, api, pr)) {
+        const reason = `PR #${number} is clean on ${pr.head.sha} (checks, code review, and QA); dispatching the merge decision instead of escalating.`;
+        return { outputs: { ...outputs, action: 'merge', head_sha: pr.head.sha }, summary: [reason], notice: reason };
+      }
+      const extra = hard > maxRounds || repeated ? extraRound(standing.progress, rounds, maxRounds, hard) : { allowed: false, reason: `${maxRounds} rounds used` };
+      if (extra.allowed) {
+        stop = '';
+        mode = extra.mode;
+      } else {
+        stop = `PR #${number} stops fixing (${extra.reason})`;
+      }
+    }
+  }
+  outputs.mode = mode;
+  if (stop) {
+    const question = standing.progress.map((item) => item.question).filter(Boolean).at(-1) ?? '';
+    return { outputs: { ...outputs, action: 'escalate', question: question.replace(/\s+/g, ' ').slice(0, 800) }, summary: [`${stop}; escalating.`], notice: `${stop}; escalating.` };
   }
 
   const checkName = ctx['check-name'] || 'PR Fix';
@@ -152,9 +215,9 @@ export async function fixGate(ctx, api, sleep = pause) {
     status: 'in_progress',
     started_at: new Date().toISOString(),
     ...(runUrl ? { details_url: runUrl } : {}),
-    output: { title: `${checkName} in progress`, summary: `${conflicting ? 'Conflict round' : 'Fix round'} ${used + 1} of ${limit} for PR #${number}.` }
+    output: { title: `${checkName} in progress`, summary: `${conflicting ? 'Conflict round' : 'Fix round'} ${used + 1} of ${limit} for PR #${number}${mode === 'diagnostic' ? ' (diagnostic)' : ''}.` }
   });
-  return { outputs: { ...outputs, action: 'fix', check_run_id: String(checkRun.id) }, summary: [`${conflicting ? 'Conflict round' : 'Fix round'} ${used + 1} of ${limit} for PR #${number}.`] };
+  return { outputs: { ...outputs, action: 'fix', check_run_id: String(checkRun.id) }, summary: [`${conflicting ? 'Conflict round' : 'Fix round'} ${used + 1} of ${limit} for PR #${number}${mode === 'diagnostic' ? ' (diagnostic)' : ''}.`] };
 }
 
 export async function fixRecord(ctx, api) {
@@ -167,8 +230,47 @@ export async function fixRecord(ctx, api) {
   const body = conflict
     ? `<!-- pr-fix conflict-round=${round} head=${startSha} -->\nAutomatic conflict round ${round} of ${ctx['max-conflict-rounds'] || 2} on ${startSha}: ${ctx.outcome || 'unknown'}.${files ? ` Conflicted files: ${files}.` : ''}`
     : `<!-- pr-fix round=${round} head=${startSha} -->\nAutomatic fix round ${round} of ${ctx['max-rounds'] || 3} on ${startSha}: ${ctx.outcome || 'unknown'}.`;
-  await api.request('POST', `/repos/${ctx.repo}/issues/${number}/comments`, { body });
+  const lines = [body];
+  if (!conflict) {
+    // The ledger of the round (what the pass fixed and left open, and the head it ended on), for the progress budget
+    // and for the diagnostic round.
+    const report = parseAgentReport(readReport(ctx));
+    let end = startSha;
+    try {
+      end = (await api.request('GET', `/repos/${ctx.repo}/pulls/${number}`)).data?.head?.sha ?? startSha;
+    } catch {
+      // Without the head after the pass, the round counts as unchanged.
+    }
+    const mode = ctx.mode === 'diagnostic' ? 'diagnostic' : 'normal';
+    lines.push(`<!-- pr-fix progress round=${round} start=${startSha} end=${SHA.test(end) ? end : startSha} mode=${mode} open=${report.unfixed.map((item) => item.id).join(',')} -->`);
+    for (const item of report.fixed.slice(0, 30)) lines.push(`- fixed ${item.id}: ${item.text}`);
+    for (const item of report.unfixed.slice(0, 30)) lines.push(`- open (${item.kind}) ${item.id}: ${item.text}`);
+    if (report.diagnosis) lines.push(`pr-fix-diagnosis: ${report.diagnosis}`);
+    if (report.question) lines.push(`pr-fix-question: ${report.question}`);
+  }
+  await api.request('POST', `/repos/${ctx.repo}/issues/${number}/comments`, { body: lines.join('\n') });
   return { outputs: {}, summary: [`Recorded ${conflict ? 'conflict' : 'fix'} round ${round} on PR #${number}.`] };
+}
+
+function readReport(ctx) {
+  try {
+    return readFileSync(ctx['output-file'] || `${process.env.RUNNER_TEMP ?? ''}/ai-harness-output`, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+// What the agent reports at the end of a pass, one line each: `pr-fix-unfixed: environment|defect: <id>: <reason>`,
+// `pr-fix-fixed: <id>: <what>`, and in the diagnostic round `pr-fix-diagnosis: <class>` and `pr-fix-question: <closed
+// question with options A and B and a recommendation>`.
+export function parseAgentReport(text = '') {
+  const clean = (value, length = 200) => plain(value, length);
+  const idOf = (value) => (/^([A-Za-z0-9][\w.#-]{0,39})\s*:/.exec(value.trim())?.[1] ?? clean(value, 30).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')) || 'finding';
+  const split = (value) => { const id = idOf(value); return { id, text: clean(value.replace(/^[^:]{1,40}:\s*/, (head) => (head.trim().replace(/:$/, '') === id ? '' : head))) }; };
+  const unfixed = [...text.matchAll(UNFIXED_LINE)].map((match) => ({ kind: match[1].toLowerCase(), ...split(match[2]) }));
+  const fixed = [...text.matchAll(/^[\s>*`_-]*pr-fix-fixed:[\s*`_]*(.+)$/gim)].map((match) => split(match[1]));
+  const last = (name) => [...text.matchAll(new RegExp(`^[\\s>*\`_-]*${name}:[\\s*\`_]*(.+)$`, 'gim'))].at(-1)?.[1]?.trim() ?? '';
+  return { unfixed, fixed, diagnosis: clean(last('pr-fix-diagnosis'), 60), question: clean(last('pr-fix-question'), 800) };
 }
 
 // The agent reports what it did not fix, one line each: `pr-fix-unfixed: environment|defect: <id>: <reason>`.
@@ -194,13 +296,7 @@ export async function fixNoChange(ctx, api) {
     .map((check) => `${plain(check.name)} (${check.conclusion})`);
   if (red.length === 0) return { outputs: { 'no-change': 'false' }, summary: ['The pass pushed nothing, but no check is red; no no-change marker.'] };
 
-  let text = '';
-  try {
-    text = readFileSync(ctx['output-file'] || `${process.env.RUNNER_TEMP ?? ''}/ai-harness-output`, 'utf8');
-  } catch {
-    // No agent output: the findings stay unclassified.
-  }
-  const unfixed = [...text.matchAll(UNFIXED_LINE)].map((match) => ({ kind: match[1].toLowerCase(), text: plain(match[2], 200) }));
+  const unfixed = parseAgentReport(readReport(ctx)).unfixed.map((item) => ({ kind: item.kind, text: `${item.id}${item.text ? `: ${item.text}` : ''}` }));
   const kinds = new Set(unfixed.map((item) => item.kind));
   const classification = kinds.size === 0 ? 'unclassified' : kinds.size > 1 ? 'mixed' : [...kinds][0];
   const body = [

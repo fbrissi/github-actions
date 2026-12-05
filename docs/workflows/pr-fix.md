@@ -34,6 +34,33 @@
    `merge-workflow` (for example `merge-decision.yml`) in the caller and `Actions: Read and write` on the fixer App;
    without them a pass that pushes nothing leaves the pull request waiting for the next event.
 
+### Extra rounds and diagnostic mode
+
+`max-rounds` is no longer a wall. When the rounds are used up (or a finding stays open in two rounds in a row), the gate
+decides before it escalates:
+
+1. **Clean head**: when every check of the head (the code review and QA included) is green, nothing is pending, and no
+   review thread is open, it outputs `merge` and the **Dispatch Merge Decision** job dispatches `merge-workflow`
+   instead of escalating (needs `merge-workflow`).
+2. **Diagnostic round**: otherwise one extra round runs with `fix-escalation-model` and `fix-escalation-effort` (Claude
+   Code only). It does not start by fixing: it reads the ledger (`<!-- ai-pr-fix-ledger v1 -->`, one comment edited in
+   place by the fixer, a table of finding, attempts, and status) and the `<!-- pr-fix progress ... -->` round comments,
+   classifies why the pull request does not converge (environment, false positive, conflicting review requirements, or
+   a scope too large), and acts: refuses a finding with a reasoned reply, asks for a new review of only the open
+   findings, proposes splitting or reverting, or fixes a real defect. It ends with `pr-fix-diagnosis: <class>` and,
+   when still stuck, `pr-fix-question: <closed question with options A and B and a recommendation>`.
+3. **More rounds** need progress: the previous round changed the head or left fewer open findings than the one
+   before. A finding open in two consecutive rounds, or `max-rounds-hard` (default `6`, counting every round), stops
+   them. Escalation then shows the `pr-fix-question` of the last diagnostic round in its handoff, not just "read the
+   threads". `max-rounds-hard` equal to `max-rounds` keeps the old fixed budget.
+
+Each round comment ends with `<!-- pr-fix progress round=N start=<sha> end=<sha> mode=normal|diagnostic open=<ids> -->`
+and `- fixed <id>: ...` / `- open (environment|defect) <id>: ...` lines, written from the report lines
+`pr-fix-fixed: <id>: <what>` and `pr-fix-unfixed: environment|defect: <id>: <reason>`; ids are compared without case.
+Conflict passes keep their own rounds and never take part in this budget. Before pushing, the fixer runs what failed on
+the head (a single scenario with its own filter, the coverage command on the touched files) and says what it could not
+run; the default `timeout-minutes` is `40`.
+
 ### Conflict rounds
 
 A pass on a pull request that conflicts with its base is a **conflict pass**: it merges the base into the head
@@ -92,6 +119,8 @@ The fixer GitHub App needs `Contents: Read and write`, `Pull requests: Read and 
 | `opt-in-label` | `ai:auto-fix` | Label that opts a pull request in. |
 | `branch-prefixes` | `""` | Head branch prefixes that also opt a pull request in (`startsWith`), for example `feature/ release/ hotfix/ bugfix/`. |
 | `max-rounds` | `3` | Review, QA, and CI fix passes before escalation. |
+| `max-rounds-hard` | `6` | Hard cap of rounds, the extra ones past `max-rounds` included (see [Extra rounds](#extra-rounds-and-diagnostic-mode)). |
+| `fix-escalation-model`, `fix-escalation-effort` | `""` | Claude Code model and effort of the diagnostic rounds; empty uses the normal ones. |
 | `max-conflict-rounds` | `2` | Conflict passes (on a pull request that conflicts with its base) before escalation; counted apart from `max-rounds`. |
 | `escalation-label` | `ai:needs-human` | Added at `max-rounds`; blocks further passes while present. |
 | `skills` | `pr-fix pr-checks` | Skills installed for the harness. |
@@ -109,7 +138,7 @@ The fixer GitHub App needs `Contents: Read and write`, `Pull requests: Read and 
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the fixer GitHub App. |
 
 `harness`, `opencode-plugins` (default `""`), `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort`,
-`runs-on`, `timeout-minutes` (`25`), `job-timeout-minutes` (`30`), `node-version`, `node-cache`, `install-command`,
+`runs-on`, `timeout-minutes` (`40`), `job-timeout-minutes` (`45`), `node-version`, `node-cache`, `install-command`,
 `dependency-cache-path`, `dependency-cache-prefix` (`pr-fix-deps-v1`), `dependency-cache-files`, and
 `save-dependency-cache` work as in [Code Review](code-review.md#inputs). Secrets are the same as [Code Review](code-review.md#secrets), plus the
 optional [`RUNTIME_ENV`](../delivery/runtime-environment.md). Output: `result` (`fix`, `escalate`, or `skip`).

@@ -60,6 +60,14 @@ inputs:
     description: "`merge-gate`: integer 1-5. Empty keeps the approval gate before the decision. With a value, a pull request into a `human-approval-exempt-base-prefixes` base (whoever its author is) needs no approval before the decision: the decision rates the risk first and asks for the human approval only at or above this rating. Other bases keep `required-human-approvals`."
     required: false
     default: ""
+  max-rounds-hard:
+    description: "`fix-gate`: hard cap of fix rounds, counting the extra ones past `max-rounds` (a diagnostic round, then rounds that made progress). Empty uses 6; a value not above `max-rounds` allows no extra round."
+    required: false
+    default: "6"
+  mode:
+    description: "`fix-record`: `diagnostic` when the round ran in diagnostic mode (`mode` output of `fix-gate`)."
+    required: false
+    default: ""
   max-conflict-rounds:
     description: "`fix-gate`, `fix-record`, and `merge-gate`: conflict passes allowed before escalation, counted apart from `max-rounds` (a pass on a conflicting pull request is a conflict pass)."
     required: false
@@ -163,7 +171,7 @@ inputs:
 
 outputs:
   action:
-    description: "`fix-gate`: `fix`, `escalate`, or `skip`. `merge-gate`: `decide` or `skip`. `quality-failure`: `fix` (dispatched), `handoff`, or `skip`. `qa-scope`: `run` or `skip`."
+    description: "`fix-gate`: `fix`, `escalate`, `merge` (the head is clean: dispatch the merge decision instead of escalating), or `skip`. `merge-gate`: `decide` or `skip`. `quality-failure`: `fix` (dispatched), `handoff`, or `skip`. `qa-scope`: `run` or `skip`."
     value: ${{ steps.run.outputs.action }}
   pr_number:
     description: Pull request number, when a gate got that far.
@@ -171,6 +179,12 @@ outputs:
   kind:
     description: "`fix-gate`: `conflict` when this pass (or the escalation) counts against `max-conflict-rounds`, else `fix`."
     value: ${{ steps.run.outputs.kind }}
+  mode:
+    description: "`fix-gate`: `diagnostic` for a round past `max-rounds` (or after a finding stayed open in two rounds in a row), else `normal`."
+    value: ${{ steps.run.outputs.mode }}
+  question:
+    description: "`fix-gate`: with `action` `escalate`, the closed question the last diagnostic round asked (options and a recommendation), single line; empty otherwise."
+    value: ${{ steps.run.outputs.question }}
   human_approval:
     description: "`merge-outcome`: `required` when a held decision needs a human approval of the head commit because its risk rating reached `human-approval-min-risk`; otherwise empty."
     value: ${{ steps.run.outputs.human_approval }}
@@ -267,6 +281,8 @@ runs:
         PR_GATE_HUMAN_APPROVAL_MIN_RISK: ${{ inputs.human-approval-min-risk }}
         PR_GATE_MAX_CONFLICT_ROUNDS: ${{ inputs.max-conflict-rounds }}
         PR_GATE_KIND: ${{ inputs.kind }}
+        PR_GATE_MAX_ROUNDS_HARD: ${{ inputs.max-rounds-hard }}
+        PR_GATE_MODE: ${{ inputs.mode }}
         PR_GATE_CONFLICT_FILES: ${{ inputs.conflict-files }}
         PR_GATE_APPROVAL_LABELS: ${{ inputs.approval-labels }}
         PR_GATE_HOLD_LABELS: ${{ inputs.hold-labels }}

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createClient } from '../ai-delivery/github.mjs';
-import { envName, feedbackDispatch, globToRegExp, pathMatcher, qaScope, qualityJoinCommand, reviewOutcome, fixFinish, fixGate, fixRecord, isCleanGrade, mergeDispatch, mergeGate, mergeOutcome, mergeRecord, parseMergeOutcome, parseHumanApproval, fixNoChange, qualityFailure, readContext, siblingConflicts } from './main.mjs';
+import { envName, feedbackDispatch, globToRegExp, pathMatcher, qaScope, qualityJoinCommand, reviewOutcome, fixFinish, fixGate, fixRecord, isCleanGrade, mergeDispatch, mergeGate, mergeOutcome, mergeRecord, parseMergeOutcome, parseHumanApproval, parseAgentReport, fixNoChange, qualityFailure, readContext, siblingConflicts } from './main.mjs';
 
 const REPO = 'octo/app';
 const HEAD = 'a'.repeat(40);
@@ -68,7 +68,7 @@ function fixRepo({ pr = pull(), comments = [], reviews = [], reviewComments = []
 }
 
 describe('fix-gate', () => {
-  const base = { 'pr-number': '7', 'branch-prefixes': 'feat/', 'max-rounds': '3', 'escalation-label': 'ai:needs-human', 'opt-in-label': 'ai:auto-fix' };
+  const base = { 'pr-number': '7', 'branch-prefixes': 'feat/', 'max-rounds': '3', 'max-rounds-hard': '3', 'escalation-label': 'ai:needs-human', 'opt-in-label': 'ai:auto-fix' };
 
   it('starts a pass and a check run on an opted-in pull request', async () => {
     const api = fixRepo();
@@ -1258,7 +1258,7 @@ describe('risk-based human approval', () => {
 });
 
 describe('conflict rounds', () => {
-  const base = { 'pr-number': '7', 'branch-prefixes': 'feat/', 'max-rounds': '3', 'max-conflict-rounds': '2', 'escalation-label': 'ai:needs-human', 'opt-in-label': 'ai:auto-fix' };
+  const base = { 'pr-number': '7', 'branch-prefixes': 'feat/', 'max-rounds': '3', 'max-rounds-hard': '3', 'max-conflict-rounds': '2', 'escalation-label': 'ai:needs-human', 'opt-in-label': 'ai:auto-fix' };
   const conflicted = pull({ mergeable: false, mergeable_state: 'dirty' });
   const round = (n, at = '2026-01-02T00:00:00Z', head = OLD) => bot(`<!-- pr-fix round=${n} head=${head} -->`, at);
   const conflictRound = (n, at = '2026-01-02T00:00:00Z', head = OLD) => bot(`<!-- pr-fix conflict-round=${n} head=${head} -->`, at);
@@ -1362,5 +1362,102 @@ describe('fix-no-change', () => {
     const green = repo({ checks: [check('AI QA', 'success')] });
     assert.equal((await fixNoChange(ctxFor(values), green)).outputs['no-change'], 'false');
     assert.equal(green.calls.some((call) => call.method === 'POST'), false);
+  });
+});
+
+describe('rounds with a progress budget', () => {
+  const base = { 'pr-number': '7', 'branch-prefixes': 'feat/', 'max-rounds': '3', 'max-rounds-hard': '6', 'escalation-label': 'ai:needs-human', 'opt-in-label': 'ai:auto-fix', 'merge-workflow': 'merge-decision.yml' };
+  const NEW = 'c'.repeat(40);
+  const check = (name, conclusion, status = 'completed') => ({ name, status, conclusion, app: { id: 1 }, check_suite: { id: 9 } });
+  const round = (n) => bot(`<!-- pr-fix round=${n} head=${OLD} -->`, `2026-01-0${n}T00:00:00Z`);
+  const progress = (n, { start = OLD, end = NEW, mode = 'normal', open = [], question = '' } = {}) =>
+    bot(`<!-- pr-fix progress round=${n} start=${start} end=${end} mode=${mode} open=${open.join(',')} -->${question ? `\npr-fix-question: ${question}` : ''}`, `2026-01-0${n}T00:00:01Z`);
+  const repo = ({ comments = [], checks = [], threads = [] } = {}) => {
+    const api = fakeApi([
+      ['GET', /^\/repos\/octo\/app\/pulls\/7$/, pull({ labels: [{ name: 'ai:auto-fix' }] })],
+      ['GET', /^\/repos\/octo\/app\/issues\/7\/comments$/, comments],
+      ['GET', /^\/repos\/octo\/app\/pulls\/7\/reviews$/, []],
+      ['GET', /^\/repos\/octo\/app\/pulls\/7\/comments$/, []],
+      ['GET', /^\/repos\/octo\/app\/actions\/runs\?head_sha=/, { workflow_runs: [] }],
+      ['GET', /^\/repos\/octo\/app\/commits\/[0-9a-f]+\/check-runs/, { check_runs: checks }],
+      ['POST', /^\/repos\/octo\/app\/check-runs$/, { id: 99 }]
+    ], threads);
+    return api;
+  };
+  const gate = (values, options) => fixGate(ctxFor({ ...base, ...values }), repo(options), async () => {});
+  const used = [round(1), round(2), round(3)];
+
+  it('dispatches the merge decision instead of escalating when the head is clean', async () => {
+    const clean = await gate({}, { comments: used, checks: [check('Quality Checks', 'success'), check('Code Review', 'success'), check('AI QA', 'success')] });
+    assert.deepEqual([clean.outputs.action, clean.outputs.head_sha], ['merge', HEAD]);
+    for (const options of [{ checks: [check('AI QA', 'failure')] }, { checks: [check('AI QA', 'success', 'in_progress')] }, { checks: [] }, { checks: [check('AI QA', 'success')], threads: [{ isResolved: false }] }]) {
+      assert.notEqual((await gate({}, { comments: used, ...options })).outputs.action, 'merge');
+    }
+    assert.notEqual((await gate({ 'merge-workflow': '' }, { comments: used, checks: [check('AI QA', 'success')] })).outputs.action, 'merge');
+  });
+
+  it('runs a diagnostic round after the normal ones, then needs progress', async () => {
+    const red = [check('AI QA', 'failure')];
+    const first = await gate({}, { comments: [...used, progress(3, { open: ['a', 'b'] })], checks: red });
+    assert.deepEqual([first.outputs.action, first.outputs.mode, first.outputs.round], ['fix', 'diagnostic', '4']);
+    const diagnosed = [...used, progress(3, { open: ['a', 'b'] }), progress(4, { mode: 'diagnostic', open: ['c'] }), bot(`<!-- pr-fix round=4 head=${OLD} -->`, '2026-01-04T00:00:00Z')];
+    const more = await gate({}, { comments: diagnosed, checks: red });
+    assert.deepEqual([more.outputs.action, more.outputs.mode], ['fix', 'diagnostic']);
+    const stuck = [...used, progress(3, { open: ['a', 'b'] }), progress(4, { mode: 'diagnostic', start: OLD, end: OLD, open: ['b', 'c'] }), bot(`<!-- pr-fix round=4 head=${OLD} -->`, '2026-01-04T00:00:00Z')];
+    const repeated = await gate({}, { comments: stuck, checks: red });
+    assert.equal(repeated.outputs.action, 'escalate');
+    assert.match(repeated.summary[0], /stayed open in two rounds in a row/);
+  });
+
+  it('stops at once when the diagnostic round did not change the head or reduce the findings', async () => {
+    const red = [check('AI QA', 'failure')];
+    const flat = [...used, progress(3, { open: ['a'] }), progress(4, { mode: 'diagnostic', start: OLD, end: OLD, open: ['x', 'y'] }), bot(`<!-- pr-fix round=4 head=${OLD} -->`, '2026-01-04T00:00:00Z')];
+    const result = await gate({}, { comments: flat, checks: red });
+    assert.equal(result.outputs.action, 'escalate');
+    assert.match(result.summary[0], /neither changed the head nor reduced/);
+  });
+
+  it('caps the rounds at max-rounds-hard, and keeps max-rounds when the cap equals it', async () => {
+    const red = [check('AI QA', 'failure')];
+    const six = [1, 2, 3, 4, 5, 6].map(round);
+    const cap = await gate({}, { comments: [...six, progress(6, { mode: 'diagnostic', open: [] })], checks: red });
+    assert.equal(cap.outputs.action, 'escalate');
+    assert.equal((await gate({ 'max-rounds-hard': '3' }, { comments: used, checks: red })).outputs.action, 'escalate');
+  });
+
+  it('turns a repeated finding into the diagnostic round before the normal rounds are used up', async () => {
+    const twice = [round(1), round(2), progress(1, { open: ['ENV-1'] }), progress(2, { open: ['env-1'] })];
+    const result = await gate({}, { comments: twice, checks: [check('AI QA', 'failure')] });
+    assert.deepEqual([result.outputs.action, result.outputs.mode], ['fix', 'diagnostic']);
+  });
+
+  it('escalates with the closed question the diagnostic round asked', async () => {
+    const asked = [...used, progress(4, { mode: 'diagnostic', start: OLD, end: OLD, open: ['a'], question: 'A) accept the gap, B) split the scenario. I recommend A.' }), progress(3, { open: ['a'] })];
+    const result = await gate({ 'max-rounds-hard': '4' }, { comments: asked, checks: [check('AI QA', 'failure')] });
+    assert.equal(result.outputs.action, 'escalate');
+    assert.match(result.outputs.question, /^A\) accept the gap, B\) split the scenario\. I recommend A\.$/);
+  });
+
+  it('records the ledger of a round from the agent report', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pr-gate-'));
+    try {
+      const file = join(dir, 'out.txt');
+      writeFileSync(file, 'pr-fix-fixed: F-1: added the test\npr-fix-unfixed: environment: ENV-1: no Lambda here\npr-fix-diagnosis: environment\npr-fix-question: A) accept B) split. Recommend A.\n');
+      const api = fixRepo();
+      await fixRecord(ctxFor({ 'pr-number': '7', round: '4', mode: 'diagnostic', 'start-sha': OLD, outcome: 'success', 'output-file': file }), api);
+      const body = api.calls.at(-1).body.body;
+      assert.match(body, new RegExp(`<!-- pr-fix progress round=4 start=${OLD} end=${HEAD} mode=diagnostic open=ENV-1 -->`));
+      assert.match(body, /- fixed F-1: added the test/);
+      assert.match(body, /- open \(environment\) ENV-1: no Lambda here/);
+      assert.match(body, /pr-fix-diagnosis: environment/);
+      assert.match(body, /pr-fix-question: A\) accept B\) split\. Recommend A\./);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('parses ids with or without a colon', () => {
+    const report = parseAgentReport('pr-fix-unfixed: defect: QA-3: still failing\npr-fix-unfixed: environment: the lambda is missing\n');
+    assert.deepEqual(report.unfixed.map((item) => item.id), ['QA-3', 'the-lambda-is-missing']);
   });
 });

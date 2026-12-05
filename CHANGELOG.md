@@ -10,6 +10,19 @@ merging a pull request that adds one tags the release and moves the major tag.
 
 All new inputs are optional and keep today's behavior when absent, so callers on `@v1` need no change.
 
+- **pr-fix, pr-gate:** rounds with a progress budget. New `max-rounds-hard` (default 6), `fix-escalation-model`, and
+  `fix-escalation-effort`. Past `max-rounds` a pull request is no longer escalated at once: a head whose checks, code
+  review, and QA are all green and with no open thread gets the merge decision dispatched instead (new gate `action`
+  `merge`, needs `merge-workflow`); otherwise a first extra round runs in diagnostic mode (stronger model and effort,
+  reads the round ledger, classifies why it does not converge, may refuse a finding with a reason or propose a split,
+  and ends with a closed question with options and a recommendation, which the escalation handoff then shows), and
+  each further round needs the previous one to have changed the head or reduced the open findings. A finding open in
+  two rounds in a row stops them (it triggers the diagnostic round first). Each round comment now carries
+  `<!-- pr-fix progress round=N start=<sha> end=<sha> mode=<mode> open=<ids> -->` plus the fixed and open findings,
+  from the `pr-fix-fixed:` and `pr-fix-unfixed:` lines of the report. The prompt asks the fixer to run what failed
+  (the scenario with its own filter, the coverage command on touched files) before pushing and to say what it could
+  not run, and to keep an `<!-- ai-pr-fix-ledger v1 -->` comment. Default `timeout-minutes` 25 -> 40 and
+  `job-timeout-minutes` 30 -> 45 (two runs exited 124). Set `max-rounds-hard` equal to `max-rounds` for the old budget.
 - **merge-decision, pr-gate, ai-delivery:** risk-based human approval. New `human-approval-min-risk` (1-5). With it, a
   pull request into a `human-approval-exempt-base-prefixes` base is decided with no approval first, whoever its author
   is (a person's pull request is treated like the agent App's); the agent rates the risk and the human approval of the
