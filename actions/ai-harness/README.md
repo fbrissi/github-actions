@@ -25,7 +25,7 @@ narrowest tokens that work.
     claude-model: ${{ vars.CLAUDE_MODEL }}
     claude-effort: ${{ vars.CLAUDE_EFFORT }}
     skills: nfse-technical-note-analysis
-    skills-ref: v0.22.0
+    skills-ref: v0.24.0
     openai-api-key: ${{ secrets.OPEN_AI_TOKEN }}
     anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
     claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -49,7 +49,7 @@ narrowest tokens that work.
 | `claude-effort` | `""` | Claude Code effort level. |
 | `skills` | `""` | Whitespace-separated skill names to install. Empty installs none. |
 | `skills-repository` | `fbrissi/ai-skills` | Repository the skills are downloaded from. |
-| `skills-ref` | `v0.22.0` | Tag or commit SHA of `skills-repository`. Pin it; never use a branch. |
+| `skills-ref` | `v0.24.0` | Tag or commit SHA of `skills-repository`. Pin it; never use a branch. |
 | `skills-path` | `.rulesync/skills` | Directory in `skills-repository` with one folder per skill. |
 | `skills-local-dir` | `""` | Local directory with one folder per skill; replaces the download when set. |
 | `agents` | `""` | Whitespace-separated agent names to install at `skills-ref`: from `agents-path` for Claude Code, from `opencode-agents-path` for OpenCode. |
@@ -81,7 +81,7 @@ name the orchestrator in `agent`:
     agent: nfse-compliance
     agents: nfse-compliance developer code-reviewer qa-tester ci-investigator pr-shepherd
     skills: nfse-technical-note-analysis merge-risk quality-cycle review-changes dev pr-create pr-fix pr-checks ticket-create
-    skills-ref: v0.22.0
+    skills-ref: v0.24.0
     prompt: scan
     openai-api-key: ${{ secrets.OPEN_AI_TOKEN }}
     anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
