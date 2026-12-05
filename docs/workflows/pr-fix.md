@@ -1,0 +1,94 @@
+# PR Fix
+
+`.github/workflows/pr-fix.yml` runs one pass of the `pr-fix` skill in auto mode on one pull request:
+
+1. **Check PR Fix Gates** skips (successfully, with `skipped: <reason>` in the step summary) unless the pull request
+   is open, not a draft, from this repository, opted in (`opt-in-label` or a `branch-prefixes` match), and without
+   `escalation-label`. Each pass leaves a `<!-- pr-fix round=N head=<sha> -->` comment; a pass is skipped when one
+   exists for the current head and nobody but the fixer has commented or reviewed since. After `max-rounds` passes it
+   adds `escalation-label` and posts one [handoff](../delivery/stages.md) that mentions the person who started the flow
+   (the `requested-by` marker of the PR's milestone, or of the issues it closes), explains the blocker, and offers a
+   `pr-fix` resume; replying `/ai-resume` (with the [resume caller](../delivery/pause-resume.md#resume)) allows `max-rounds` more: it removes the
+   label and posts a `<!-- pr-fix resumed -->` comment, and only rounds after the newest bot escalation or resume
+   comment count. Removing the label by hand allows `max-rounds` more only after an escalation comment. Otherwise it creates a `PR Fix` check run on the head commit.
+2. **Run PR Fix** checks out the head branch with the App token, commits as the App bot, installs dependencies, and
+   runs the harness. It never watches CI or waits for comments: the next review dispatches the next pass. It then
+   records the round and fails if the branch was rewritten. When the pull request conflicts with its base (GitHub runs
+   no `pull_request` checks on a conflicting head), the prompt asks the pass to merge the base first, and the pass
+   fails, so Follow Up hands it off with a merge-the-base blocker, when the pushed head does not contain the base
+   commit. A merge decision on a conflicting head leaves it to a `PR Fix` pass already running there.
+3. **Finish PR Fix** completes the check run.
+4. **Follow Up PR Fix** (in `environment`, for the App key; after the check run is complete) posts a `pr-fix`
+   [handoff](../delivery/stages.md) when the pass failed (for example a runner or credential problem), mentioning the
+   requester and linking the run, so the pull request does not wait silently; `/ai-resume` runs the pass again. A
+   later escalation supersedes that handoff, so the escalation is still posted. After a successful pass with
+   `merge-workflow` set, it dispatches that workflow, so a merge decision skipped while the pass was running
+   (`checks still running: PR Fix`) is decided again. Each pass dispatches it at most once, so `max-rounds` bounds
+   it, and a merge decision never dispatches a fix.
+
+```yaml
+# .github/workflows/pr-fix.yml
+name: PR Fix
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to fix
+        required: true
+        type: string
+      instructions:
+        description: Extra instructions for this run only
+        required: false
+        type: string
+
+permissions: {}
+
+jobs:
+  pr-fix:
+    name: PR Fix
+    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v1
+    permissions:
+      checks: write
+      issues: read
+      pull-requests: read
+    with:
+      pr-number: ${{ inputs.pr_number }}
+      branch-prefixes: ai/
+      instructions: ${{ inputs.instructions }}
+      node-version: "24"
+      install-command: npm ci
+    secrets: inherit
+```
+
+The fixer GitHub App needs `Contents: Read and write`, `Pull requests: Read and write`, `Issues: Read`,
+`Actions: Read` (`Read and write` with `merge-workflow`), and `Checks: Read`. When it is not the agent App, add its bot to `trusted-bots` of the
+[resume caller](../delivery/pause-resume.md#resume) so its handoffs can be resumed. Do not grant it `Workflows`: GitHub then rejects any push that changes
+`.github/workflows/**`.
+
+| Input | Default | Description |
+|---|---|---|
+| `pr-number` | – (required) | Pull request to fix. |
+| `opt-in-label` | `ai:auto-fix` | Label that opts a pull request in. |
+| `branch-prefixes` | `""` | Head branch prefixes that also opt a pull request in (`startsWith`), for example `feature/ release/ hotfix/ bugfix/`. |
+| `max-rounds` | `3` | Passes before escalation. |
+| `escalation-label` | `ai:needs-human` | Added at `max-rounds`; blocks further passes while present. |
+| `skills` | `pr-fix pr-checks` | Skills installed for the harness. |
+| `agents` | `""` | Agents installed for the harness (Claude Code or OpenCode agents of the same name). |
+| `prompt` | `""` | Overrides the generated prompt. |
+| `instructions` | `""` | Per-run instructions appended to the prompt under `Additional instructions for this run:`. |
+| `prompt-append` | `""` | Deprecated, use `instructions`. Appended to the prompt. |
+| `skill-source` | `ai-skills` | `ai-skills` (pinned `ai-skills-ref`), `base` (the PR base commit), or `none`. |
+| `ai-skills-ref` | `v0.22.0` | `fbrissi/ai-skills` tag or SHA used with `ai-skills`. |
+| `base-skills-path` | `.rulesync/skills` | Skills directory read from the base commit with `base`. |
+| `check-name` | `PR Fix` | Check run name. |
+| `merge-workflow` | `""` | Workflow dispatched with `pr_number` after a successful pass, for example `merge-decision.yml`. Needs `Actions: Read and write` on the fixer App. Empty disables it. |
+| `qa-check-name` | `""` | QA check run of [`qa.yml`](review-and-qa.md): the pass also fixes the findings in the report of its newest failing run on the head commit and answers them in one pull request comment. Empty fixes review feedback only. |
+| `environment` | `pr-fix` | Environment of the fix and follow-up jobs; its secrets are visible to them. |
+| `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the fixer GitHub App. |
+
+`harness`, `opencode-plugins` (default `""`), `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort`,
+`runs-on`, `timeout-minutes` (`25`), `job-timeout-minutes` (`30`), `node-version`, `node-cache`, `install-command`,
+`dependency-cache-path`, `dependency-cache-prefix` (`pr-fix-deps-v1`), `dependency-cache-files`, and
+`save-dependency-cache` work as in [Code Review](code-review.md#inputs). Secrets are the same as [Code Review](code-review.md#secrets), plus the
+optional [`RUNTIME_ENV`](../delivery/runtime-environment.md). Output: `result` (`fix`, `escalate`, or `skip`).

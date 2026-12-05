@@ -11,8 +11,8 @@ project-specific behavior in the calling repository.
 
 ## Conventions
 
-- Document every input, secret, output, and required permission in the README of the component, and in the root
-  README for reusable workflows.
+- Document every input, secret, output, and required permission in the README of the component, and in
+  `docs/workflows/` for reusable workflows.
 - Pass inputs and event data to scripts through `env`, never by interpolating `${{ }}` inside `run`.
 - Keep `permissions: {}` at the workflow level and grant the minimum per job.
 - Pin third-party tools to an exact version (and checksum for downloaded binaries).

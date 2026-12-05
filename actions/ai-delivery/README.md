@@ -1,8 +1,8 @@
 # ai-delivery
 
 Deterministic steps of the AI task delivery flow, with no AI involved. The reusable workflows
-[`ai-task.yml`](../../README.md#how-stages-chain), [`ai-resume.yml`](../../README.md#resume),
-[`pr-fix.yml`](../../README.md#pr-fix), and [`merge-decision.yml`](../../README.md#merge-decision) run it; call it
+[`ai-task.yml`](../../docs/delivery/stages.md), [`ai-resume.yml`](../../docs/delivery/pause-resume.md#resume),
+[`pr-fix.yml`](../../docs/workflows/pr-fix.md), and [`merge-decision.yml`](../../docs/workflows/merge-decision.md) run it; call it
 directly only to build your own variant of them.
 
 | Command | Used by | What it does |
@@ -82,7 +82,7 @@ A handoff for the stage of the running workflow names that caller's own file (fr
 | `stage-workflows` | `""` | `stage=file` overrides of the stage callers. |
 | `max-auto-dispatches` | `3` | Automatic dispatches of one stage per milestone before `follow-up` hands off instead. |
 | `max-send-backs` | `3` | Send-backs per milestone to an earlier refinement stage (readiness review or technical refinement back to a refinement) before `follow-up` hands off to the requester instead. |
-| `project` | `""` | Project (`owner/number`) to which `follow-up` adds the issues the run created and whose status field it sets from each issue's final status label (or, without one, its lifecycle: see [Created issues on the Project](../../README.md#how-stages-chain)). Empty uses the profile's `Project` line, else skips it. |
+| `project` | `""` | Project (`owner/number`) to which `follow-up` adds the issues the run created and whose status field it sets from each issue's final status label (or, without one, its lifecycle: see [Created issues on the Project](../../docs/delivery/stages.md)). Empty uses the profile's `Project` line, else skips it. |
 | `project-status-field` | `Status` | Single-select status field; empty uses the profile's `Project status field`. |
 | `project-status-options` | `""` | `state=Option name` lines; empty uses the profile's `Project status options`, else the state in sentence case. |
 | `profile` | `docs/ai/delivery.md` | Delivery profile on the default branch read for the Project lines. |

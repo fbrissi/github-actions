@@ -6,7 +6,7 @@ values with `=`, quotes, or JSON stay intact. Values are never printed: the step
 errors name the line number only. Empty or blank input does nothing.
 
 `ai-task.yml`, `qa.yml`, and `pr-fix.yml` run it with their optional `RUNTIME_ENV` secret right before `setup-command`
-or the agent; see [Runtime environment](../../README.md#runtime-environment) for the caller contract. Pass it only from
+or the agent; see [Runtime environment](../../docs/delivery/runtime-environment.md) for the caller contract. Pass it only from
 development and task-QA callers, never from full test suites or other mass, automated runs: provider sandboxes may
 block an account that floods them.
 

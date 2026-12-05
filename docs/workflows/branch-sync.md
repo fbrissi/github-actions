@@ -1,0 +1,67 @@
+# Branch Sync
+
+`.github/workflows/branch-sync.yml` keeps a branch as a fast-forward copy of another, for example `develop` as a
+backup of `main` that keeps driving sandbox deploys. On each run it fast-forwards `target` to the head of `source`
+(creating `target` when it does not exist) and never force-pushes. When `target` has commits that `source` does not,
+it opens one issue (`Branch sync: <target> cannot fast-forward to <source>`, found again by a
+`<!-- branch-sync source=... target=... -->` marker) that mentions the person who pushed and `mention`, or comments on
+it when it is already open; the next successful sync closes it.
+
+```mermaid
+flowchart TD
+  push["Push to source<br/>for example main"] --> sync["branch-sync.yml"]
+  sync --> exists{"Target exists?"}
+  exists -- "no" --> create["Create target at the source head<br/>created"]
+  exists -- "yes" --> ff{"Can target<br/>fast-forward?"}
+  ff -- "already at source" --> up["up-to-date"]
+  ff -- "yes" --> upd["Fast-forward with the App token<br/>updated"]
+  ff -- "no, target has<br/>its own commits" --> div["diverged"]
+  upd -- "update refused" --> blk["blocked"]
+  div --> issue["Open or comment on one issue<br/>mention the pusher and mention"]
+  blk --> issue
+  create --> close["Close the open<br/>sync issue, if any"]
+  up --> close
+  upd --> close
+```
+
+```yaml
+# .github/workflows/branch-sync.yml
+name: Branch Sync
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  sync:
+    uses: fbrissi/github-actions/.github/workflows/branch-sync.yml@v1
+    permissions:
+      contents: write
+      issues: write
+    with:
+      source: main
+      target: develop
+    secrets:
+      AGENT_APP_PRIVATE_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+```
+
+With a GitHub App (`AGENT_APP_CLIENT_ID` and `AGENT_APP_PRIVATE_KEY`, with `Contents` and `Issues` read and write and
+allowed to push to `target`), the update triggers the workflows of `target`, such as its deploy; without one it
+falls back to `GITHUB_TOKEN`, whose pushes trigger no workflows.
+
+| Input | Default | Description |
+|---|---|---|
+| `source` | `main` | Branch the target follows. |
+| `target` | `develop` | Branch fast-forwarded to `source`. |
+| `mention` | `""` | Logins also mentioned on divergence (bots are never mentioned). |
+| `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the App that updates the target. |
+| `apply-client-id` | `APPLY_APP_CLIENT_ID` | Client ID of a dedicated App used only by `apply` (with `APPLY_APP_PRIVATE_KEY`), for example the bypass actor of the `release/*` rulesets; empty uses the agent App. |
+| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
+| `app-token-permission-workflows` | `""` | Set to `write` when the App has `Workflows: Read and write`, so commits that change `.github/workflows/**` are fast-forwarded. Empty does not request it. |
+
+Secret: `AGENT_APP_PRIVATE_KEY` (optional). Output: `result` (`updated`, `created`, `up-to-date`, `diverged`, or
+`blocked`). `blocked` means GitHub refused the update, usually a commit that changes `.github/workflows/**` without
+the `Workflows` permission, or a branch rule the App cannot bypass; it is reported in the same issue.
+Runs are serialized per target branch.

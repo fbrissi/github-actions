@@ -15,7 +15,7 @@ The action runs two checks:
   list, and emits one `::error::` per missing group, naming the group, the scope, the dashboard path, the secret, and
   the resource types that need it. A step summary table lists every group.
 
-Prefer the [`terraform-permissions.yml`](../../README.md#terraform-permissions) reusable workflow, which checks out
+Prefer the [`terraform-permissions.yml`](../../docs/workflows/terraform-permissions.md) reusable workflow, which checks out
 the repository with the history this action needs.
 
 ## Usage

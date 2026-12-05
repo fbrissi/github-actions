@@ -1,8 +1,8 @@
 # branch-update
 
 Brings one branch up to date with another, on demand. The reusable workflow
-[`branch-update.yml`](../../README.md#branch-update) runs it, and [`branch-update-suggest.yml`](../../README.md#suggestion-and-branch-update-command)
-and [`branch-update-command.yml`](../../README.md#suggestion-and-branch-update-command) use it to suggest an update on
+[`branch-update.yml`](../../docs/workflows/branch-update.md) runs it, and [`branch-update-suggest.yml`](../../docs/workflows/branch-update.md#suggestion-and-branch-update-command)
+and [`branch-update-command.yml`](../../docs/workflows/branch-update.md#suggestion-and-branch-update-command) use it to suggest an update on
 a failing pull request and to run one when someone comments `/branch-update`. Call it directly to build your own
 variant, for example a wrapper that loads the App key and the AI keys at run time from a secret store instead of GitHub
 secrets.

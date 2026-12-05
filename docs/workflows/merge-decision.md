@@ -1,0 +1,138 @@
+# Merge Decision
+
+`.github/workflows/merge-decision.yml` decides on one pull request:
+
+1. **Check Merge Gates** skips (successfully, with `skipped: <reason>`) unless the pull request is open, not a draft,
+   on a head branch matching `branch-prefixes` (when set), without `hold-labels`, free of conflicts, with every check
+   run and commit status on the head commit completed and
+   successful (`neutral` and `skipped` count; runs started by review or check events, such as the dispatcher, are
+   ignored), with no standing `CHANGES_REQUESTED`, at least `required-human-approvals` approvals on the head commit by
+   users (not bots or Apps; none when the base branch matches `human-approval-exempt-base-prefixes` and the author
+   matches `human-approval-exempt-authors`, unless the pull request has one of the `approval-labels`), no unresolved review threads, and no decision recorded for the head
+   commit yet. Of several check runs with one name from the same App and workflow file (for example a cancelled run
+   and the newer run that replaced it), only the newest counts; same-named jobs of different workflows stay separate. When only unresolved threads remain and no `fix-workflow` run is queued that this pull request could get (opted in, not
+   escalated, rounds left, review feedback newer than its last fix round), **Hand Off
+   Unresolved Threads** posts one `merge-decision` [handoff](../delivery/stages.md) to the requester
+   (`<!-- merge-decision unresolved-threads -->`, kept while it is open) instead of waiting silently; resume after
+   resolving them. A queued fix run only skips, since its follow-up dispatches the decision again.
+   A blocked pull request that nothing else moves gets **Unblock Pull Request** instead of a silent skip. Conflicts,
+   failed CI checks, and failed commit statuses get a `fix-workflow` pass (which merges the base and repairs CI) when
+   one could run on the head (opted in, not escalated, rounds left, no pass on this head yet): the job dispatches it
+   with the App token (which needs Actions write) and records a `repair-dispatched` marker of the head, so later
+   decisions on that head wait for the pass. A failed AI check (Code Review, AI QA, PR Fix), a person's standing
+   request for changes, a pass that cannot run, or a failed dispatch posts one `merge-decision` handoff to the
+   requester instead. A request for changes by a bot counts only on the head it reviewed. A decision that holds the
+   pull request (merge-risk above the base's maximum or a path floor) also hands off, and so do a failed code review
+   (stage `code-review`) and QA without a verdict (stage `qa`); `/ai-resume` reruns those stages. For `/ai-resume` to
+   find the review and QA handoffs, list their App in the resume caller's `trusted-bots`.
+2. **Request Human Review** runs only when the approvals are missing (and `request-human-review` is on): it requests
+   a review from the person who started the flow (the `requested-by` marker of the PR's milestone, or of the issues
+   it closes) and mentions them once per pull request (`<!-- merge-decision review-requested=<login> -->`). Their
+   approval dispatches the decision again through [PR Feedback Dispatch](pr-feedback-dispatch.md).
+3. **Run Merge Decision** checks out the current tip of the base branch (never the pull request, and not the pull
+   request's `base.sha`, which only moves when the head is pushed) so the `merge-risk` profile cannot be changed by the
+   change it rates and a profile change on the base applies to pull requests opened before it, runs the skill in decide mode with the base branch, the required approvals, and
+   the approval rule (with 0 required approvals an empty `reviewDecision` passes and only `CHANGES_REQUESTED`, or
+   `REVIEW_REQUIRED` from branch protection, fails; otherwise it counts human approvals on the head commit from the
+   reviews, never `reviewDecision` alone). It reads the skill's last line, `merge-risk-result: merged | held |
+   not-evaluated` (older skills: the `PR #<n>: MERGE | HOLD` line). A real decision (`merged`, or `held` for a gate or
+   the rating) records a `<!-- merge-decision head=<sha> -->` comment, so each head commit is decided once. When the
+   skill could not evaluate the pull request (for example `gh` failed or the API errored) or the harness failed
+   without a result, it records nothing and posts a `merge-decision` [handoff](../delivery/stages.md) that mentions the
+   requester with the run link. Push a commit, or reply `/ai-resume merge-decision` (it leaves a `<!-- merge-decision
+   redecide -->` comment that allows one new decision on the current head), to decide again. `instructions` (for example
+   from `/ai-resume merge-decision <text>`) can only make the decision stricter: the prompt says they never raise the
+   max risk, add base branches, lower approvals, remove hold labels, or turn auto-merge on. Agents get `gh` from
+   [`setup-gh`](../../actions/setup-gh/README.md) when the runner lacks it.
+
+```mermaid
+flowchart TD
+  start["merge-decision.yml<br/>pr_number"] --> g1{"Open, not a draft,<br/>branch-prefixes match,<br/>no hold label, no conflicts?"}
+  g1 -- "no" --> skip["Skip with the reason"]
+  g1 -- "conflicts" --> conf["Unblock Pull Request<br/>fix pass, or handoff"]
+  g1 -- "yes" --> g2{"Every check green,<br/>no changes requested,<br/>no unresolved thread?"}
+  g2 -- "no" --> skip
+  g2 -- "yes" --> ex{"Base matches exempt base prefixes<br/>AND author is an exempt author?"}
+  ex -- "yes" --> g4{"Head commit<br/>already decided?"}
+  ex -- "no" --> appr{"Enough human approvals<br/>on the head commit?"}
+  appr -- "no" --> req["Request Human Review<br/>review request and one mention<br/>for the requested-by login"]
+  req -. "approval dispatches again" .-> start
+  appr -- "yes" --> g4
+  g4 -- "yes" --> skip
+  g4 -- "no" --> risk["Run merge-risk on a<br/>checkout of the base branch tip"]
+  risk -- "auto-merge true<br/>and rating allows" --> merged["Merge with the App token"]
+  risk -- "otherwise" --> hold["Hold"]
+  merged --> rec["Record the head decision marker"]
+  hold --> rec
+```
+
+The App token only gets `contents: write` with `auto-merge: true`, so with the default the harness cannot merge. A
+merge made with the App token, unlike one made with `GITHUB_TOKEN`, triggers the release workflows of the merged
+commit.
+
+```yaml
+# .github/workflows/merge-decision.yml
+name: Merge Decision
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to decide on
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  merge-decision:
+    name: Merge Decision
+    uses: fbrissi/github-actions/.github/workflows/merge-decision.yml@v1
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: read
+      pull-requests: read
+      statuses: read
+    with:
+      pr-number: ${{ inputs.pr_number }}
+      auto-merge: false
+    secrets: inherit
+```
+
+The merge GitHub App needs `Contents: Read and write` (`Read` is enough while `auto-merge` is off),
+`Pull requests: Read and write`, `Issues: Read`, `Checks: Read`, and `Commit statuses: Read`, and must be allowed to
+merge by the branch rules. Without `Workflows`, it cannot merge a pull request that changes `.github/workflows/**`.
+The review request uses the same App with `pull-requests: write`.
+
+| Input | Default | Description |
+|---|---|---|
+| `pr-number` | – (required) | Pull request to decide on. |
+| `auto-merge` | `false` | Let the AI merge; when false it only rates the risk and holds. |
+| `required-human-approvals` | `1` | Human approvals required on the head commit. |
+| `human-approval-exempt-base-prefixes` | `""` | Base branch prefixes whose pull requests need no human approval when the author is exempt too, for example `release/` for task PRs into release branches. |
+| `human-approval-exempt-authors` | `""` (any GitHub App bot) | Authors that may skip human approval into an exempt base, for example the agent App bot `my-agent[bot]`. Pull requests by people always need `required-human-approvals`. |
+| `request-human-review` | `true` | Request a review from the flow's requester and mention them once while approvals are missing. |
+| `approval-labels` | `ai:needs-approval` | Labels that cancel the exemption: the pull request needs a human approval of its head commit (at least one) before a decision, for example a sign-off on legal text. Unlike the PR Fix `escalation-label`, they never stop a fix pass, so review findings keep being fixed while the sign-off is pending. |
+| `hold-labels` | `do-not-merge hold` | Labels that block a decision. |
+| `fix-workflow` | `pr-fix.yml` | PR Fix caller; while a run of it is queued, the pull request could get a pass, and it has review feedback newer than its last fix round, unresolved threads only skip, otherwise they hand off to the requester. Empty always hands off. |
+| `fix-opt-in-label`, `fix-branch-prefixes`, `fix-max-rounds`, `fix-escalation-label` | `ai:auto-fix`, `""`, `3`, `ai:needs-human` | Set them as the `opt-in-label`, `branch-prefixes`, `max-rounds`, and `escalation-label` of the PR Fix caller, so the gate only waits for a pass the pull request could get. |
+| `fix-ignore-authors` | `""` | The `ignore-authors` of the PR Feedback Dispatch caller; their feedback never waits for a queued fix run. |
+| `branch-prefixes` | `""` | Head branch prefixes a pull request must match (`startsWith`), for example `feature/ release/ hotfix/ bugfix/`; empty decides on every pull request. |
+| `skills` | `merge-risk` | Skills installed for the harness. |
+| `agents` | `""` | Agents installed for the harness (Claude Code or OpenCode agents of the same name). |
+| `prompt` | `""` | Overrides the generated prompt. |
+| `instructions` | `""` | Per-run instructions appended to the prompt under `Additional instructions for this run:`. |
+| `prompt-append` | `""` | Deprecated, use `instructions`. Appended to the prompt. |
+| `skill-source` | `ai-skills` | `ai-skills` (pinned `ai-skills-ref`), `base` (the base branch tip), or `none`. |
+| `ai-skills-ref` | `v0.22.0` | `fbrissi/ai-skills` tag or SHA used with `ai-skills`. |
+| `base-skills-path` | `.rulesync/skills` | Skills directory read from the base branch tip with `base`. |
+| `environment` | `merge-decision` | Environment of the decision job; its secrets are visible to the job. |
+| `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the merge GitHub App. |
+| `timeout-minutes` | `15` | Harness run timeout. |
+| `job-timeout-minutes` | `20` | Decision job timeout. |
+
+`harness`, `opencode-plugins` (default `""`), `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort`,
+and `runs-on` work as in [Code Review](code-review.md#inputs). Secrets are the same as [Code Review](code-review.md#secrets). Output: `result`
+(`decide` or `skip`).
