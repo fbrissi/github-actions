@@ -42,6 +42,10 @@ All new inputs are optional and keep today's behavior when absent, so callers on
 - **ai-task:** the `orchestrate` prompt tells the run that a parent issue counts as `done` once all of its sub-issues
   are, and to set it `status:done`, so parent issues without a status stop holding the milestone pull request in draft.
 
+## v1.46.2
+
+- **Chore:** the default `ai-skills-ref` of the reusable workflows and the `ai-task`, `ai-harness`, and `social-content` actions (and the pinned examples in the docs and action READMEs) moves from `v0.22.0` to `v0.24.0`, which adds the milestone pause, resume, watch, and report skills; the other skills are unchanged.
+
 ## v1.46.1
 
 - **Docs:** the README is now a short entry point (catalog, comment commands, and links). The per-workflow reference,
