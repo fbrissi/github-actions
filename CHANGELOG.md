@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.46.2
+
+- **Chore:** the default `ai-skills-ref` of the reusable workflows (and the pinned examples in the docs and action READMEs) moves from `v0.22.0` to `v0.24.0`, which adds the milestone pause, resume, watch, and report skills; the other skills are unchanged.
+
 ## v1.46.1
 
 - **Docs:** the README is now a short entry point (catalog, comment commands, and links). The per-workflow reference,
