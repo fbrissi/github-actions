@@ -170,7 +170,7 @@ jobs:
 
       - name: Inspect the update
         id: inspect
-        uses: fbrissi/github-actions/actions/branch-update@v1
+        uses: fbrissi/github-actions/actions/branch-update@v2
         with:
           command: inspect
           source: ${{ inputs.source }}
@@ -180,7 +180,7 @@ jobs:
       - name: Run the safety review
         id: review
         if: ${{ steps.inspect.outputs.status == 'fast-forward' || steps.inspect.outputs.status == 'merge' }}
-        uses: fbrissi/github-actions/actions/ai-harness@v1
+        uses: fbrissi/github-actions/actions/ai-harness@v2
         with:
           harness: ${{ inputs.harness || vars.AI_HARNESS || 'claude' }}
           prompt: ${{ steps.inspect.outputs.prompt }}
@@ -200,7 +200,7 @@ jobs:
       - name: Read the verdict
         id: decide
         if: ${{ steps.review.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/branch-update@v1
+        uses: fbrissi/github-actions/actions/branch-update@v2
         with:
           command: decide
           output-file: ${{ steps.review.outputs.output-file }}
@@ -256,7 +256,7 @@ jobs:
       - name: Apply the update
         id: apply
         continue-on-error: ${{ inputs.resolve-conflicts && !inputs.dry-run }}
-        uses: fbrissi/github-actions/actions/branch-update@v1
+        uses: fbrissi/github-actions/actions/branch-update@v2
         with:
           command: apply
           github-token: ${{ steps.app-token.outputs.token || github.token }}
@@ -329,7 +329,7 @@ jobs:
 
       - name: Build the resolution prompt
         id: prompt
-        uses: fbrissi/github-actions/actions/branch-update@v1
+        uses: fbrissi/github-actions/actions/branch-update@v2
         with:
           command: resolve-prompt
           source: ${{ inputs.source }}
@@ -341,7 +341,7 @@ jobs:
       - name: Resolve the update
         id: agent
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/ai-harness@v1
+        uses: fbrissi/github-actions/actions/ai-harness@v2
         with:
           harness: ${{ inputs.harness || vars.AI_HARNESS || 'claude' }}
           prompt: ${{ steps.prompt.outputs.prompt }}
@@ -361,7 +361,7 @@ jobs:
       - name: Read the resolution
         id: decide
         if: ${{ steps.agent.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/branch-update@v1
+        uses: fbrissi/github-actions/actions/branch-update@v2
         with:
           command: resolve-decide
           output-file: ${{ steps.agent.outputs.output-file }}
@@ -391,7 +391,7 @@ jobs:
       - name: Push the resolution
         id: push
         if: ${{ steps.decide.outputs.resolution == 'resolved' }}
-        uses: fbrissi/github-actions/actions/branch-update@v1
+        uses: fbrissi/github-actions/actions/branch-update@v2
         with:
           command: resolve-push
           github-token: ${{ steps.app-token.outputs.token }}

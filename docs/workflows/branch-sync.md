@@ -36,7 +36,7 @@ permissions: {}
 
 jobs:
   sync:
-    uses: fbrissi/github-actions/.github/workflows/branch-sync.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/branch-sync.yml@v2
     permissions:
       contents: write
       issues: write

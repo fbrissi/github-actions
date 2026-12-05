@@ -80,7 +80,7 @@ permissions: {}
 
 jobs:
   generate:
-    uses: fbrissi/github-actions/.github/workflows/social-content-generate.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/social-content-generate.yml@v2
     permissions:
       contents: read
       issues: write
@@ -142,7 +142,7 @@ jobs:
       && contains(github.event.issue.labels.*.name, 'marketing-content')
       && github.event.comment.user.type != 'Bot'
       && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) }}
-    uses: fbrissi/github-actions/.github/workflows/social-content-adjust.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/social-content-adjust.yml@v2
     permissions:
       contents: read
       issues: write
@@ -213,7 +213,7 @@ jobs:
       && contains(github.event.issue.labels.*.name, 'marketing-content')
       && github.event.comment.user.type != 'Bot'
       && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) }}
-    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v2
     permissions:
       contents: read
       issues: write
@@ -277,7 +277,7 @@ on:
     - cron: "0 12 * * 2,4" # LinkedIn: Tuesday and Thursday, 9:00 in America/Sao_Paulo
 jobs:
   publish:
-    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v2
     permissions:
       contents: read
       issues: write

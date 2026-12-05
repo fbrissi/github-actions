@@ -94,7 +94,7 @@ permissions: {}
 jobs:
   pr-fix:
     name: PR Fix
-    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v2
     permissions:
       checks: write
       issues: read

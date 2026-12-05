@@ -181,7 +181,7 @@ jobs:
 
       - name: Read the command
         id: command
-        uses: fbrissi/github-actions/actions/branch-update@v1
+        uses: fbrissi/github-actions/actions/branch-update@v2
         with:
           command: command
           github-token: ${{ steps.app-token.outputs.token || github.token }}
@@ -195,7 +195,7 @@ jobs:
     name: Update Base
     needs: command
     if: ${{ needs.command.outputs.run == 'true' && needs.command.outputs.base-update == 'true' }}
-    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v2
     permissions:
       contents: write
       pull-requests: write
@@ -271,7 +271,7 @@ jobs:
 
       - name: Decide step 2
         id: handoff
-        uses: fbrissi/github-actions/actions/branch-update@v1
+        uses: fbrissi/github-actions/actions/branch-update@v2
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token || github.token }}
@@ -288,7 +288,7 @@ jobs:
     name: Update Head
     needs: [command, handoff]
     if: ${{ !cancelled() && needs.handoff.result == 'success' && needs.handoff.outputs.run-head == 'true' }}
-    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v2
     permissions:
       contents: write
       pull-requests: write

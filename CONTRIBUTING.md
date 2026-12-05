@@ -40,4 +40,4 @@ Every pull request to `main` adds a `## vX.Y.Z` section at the top of [CHANGELOG
 to inputs, secrets, outputs, or behavior; the minor version for new features; the patch version for fixes.
 
 Merging runs the release orchestrator, which tags `vX.Y.Z`, creates the GitHub release, and moves the major tag
-(`v1`). A release can also be run manually from the **Release Orchestrator** workflow.
+(`v2`). A release can also be run manually from the **Release Orchestrator** workflow.

@@ -275,7 +275,7 @@ runs:
     # ai-harness at the same major tag, like the reusable workflows do.
     - name: Run task agent
       id: harness
-      uses: fbrissi/github-actions/actions/ai-harness@v1
+      uses: fbrissi/github-actions/actions/ai-harness@v2
       # Only the tasks that use Jira or Sentry see their credentials (resolve-task.mjs, JIRA_TASKS and SENTRY_TASKS).
       env:
         JIRA_BASE_URL: ${{ contains(steps.resolve.outputs.credentials, 'jira') && inputs.jira-base-url || '' }}

@@ -91,7 +91,7 @@ jobs:
 
       - name: Suggest the update
         id: suggest
-        uses: fbrissi/github-actions/actions/branch-update@v1
+        uses: fbrissi/github-actions/actions/branch-update@v2
         with:
           command: suggest
           github-token: ${{ steps.app-token.outputs.token || github.token }}

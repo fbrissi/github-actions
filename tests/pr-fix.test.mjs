@@ -30,7 +30,7 @@ describe('pr-fix pass without a push', () => {
     assert.ok(record < text.indexOf('  finish:'));
     assert.match(text, /name: Record a pass without a push\n\s+if: \$\{\{ always\(\) && steps\.fix\.outcome == 'success' \}\}/);
     assert.match(text, /command: merge-dispatch/);
-    assert.match(text, /if: \$\{\{ needs\.fix\.result == 'success' \}\}\n\s+uses: fbrissi\/github-actions\/actions\/pr-gate@v1/);
+    assert.match(text, /if: \$\{\{ needs\.fix\.result == 'success' \}\}\n\s+uses: fbrissi\/github-actions\/actions\/pr-gate@v2/);
   });
 
   it('asks the agent to classify what it leaves unfixed', () => {

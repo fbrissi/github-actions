@@ -52,7 +52,7 @@ A handoff for the stage of the running workflow names that caller's own file (fr
 ## Usage
 
 ```yaml
-- uses: fbrissi/github-actions/actions/ai-delivery@v1
+- uses: fbrissi/github-actions/actions/ai-delivery@v2
   with:
     command: handoff
     github-token: ${{ steps.app-token.outputs.token }}

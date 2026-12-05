@@ -9,7 +9,7 @@ CI) and adds no heading passes with an empty `version`; one that adds a heading 
   release-note:
     name: Quality / release-note
     if: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' }}
-    uses: fbrissi/github-actions/.github/workflows/release-note.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/release-note.yml@v2
     permissions:
       contents: read
     with:

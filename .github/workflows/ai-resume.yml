@@ -95,7 +95,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Resume stage
-        uses: fbrissi/github-actions/actions/ai-delivery@v1
+        uses: fbrissi/github-actions/actions/ai-delivery@v2
         with:
           command: resume
           github-token: ${{ steps.app-token.outputs.token }}

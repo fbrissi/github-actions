@@ -16,7 +16,7 @@ narrowest tokens that work.
 ## Usage
 
 ```yaml
-- uses: fbrissi/github-actions/actions/ai-harness@v1
+- uses: fbrissi/github-actions/actions/ai-harness@v2
   id: harness
   with:
     harness: ${{ vars.AI_HARNESS }}
@@ -74,7 +74,7 @@ works when the orchestrator is the main agent. Install the orchestrator, its wor
 name the orchestrator in `agent`:
 
 ```yaml
-- uses: fbrissi/github-actions/actions/ai-harness@v1
+- uses: fbrissi/github-actions/actions/ai-harness@v2
   with:
     harness: ${{ vars.AI_HARNESS }}
     opencode-model: ${{ vars.OPENCODE_MODEL }}

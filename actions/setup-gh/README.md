@@ -12,7 +12,7 @@ The [`ai-harness`](../ai-harness/README.md) action runs it whenever it gets a `g
 
 ```yaml
 steps:
-  - uses: fbrissi/github-actions/actions/setup-gh@v1
+  - uses: fbrissi/github-actions/actions/setup-gh@v2
   - run: gh api user
     env:
       GH_TOKEN: ${{ github.token }}

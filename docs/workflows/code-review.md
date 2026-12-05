@@ -37,7 +37,7 @@ permissions: {}
 jobs:
   code-review:
     name: Code Review
-    uses: fbrissi/github-actions/.github/workflows/code-review.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/code-review.yml@v2
     permissions:
       checks: write
       contents: read

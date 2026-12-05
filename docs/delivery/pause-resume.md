@@ -112,7 +112,7 @@ permissions: {}
 jobs:
   resume:
     if: ${{ startsWith(github.event.comment.body, '/ai-resume') }}
-    uses: fbrissi/github-actions/.github/workflows/ai-resume.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/ai-resume.yml@v2
     with:
       trusted-bots: my-fixer-app[bot] # the PR Fix App, when it is not the agent App
     secrets:

@@ -29,7 +29,7 @@ on:
         type: string
         default: ""
       update-major-tag:
-        description: Force-move the major tag (`v1`) to stable releases. Meant for action and reusable-workflow repositories.
+        description: Force-move the major tag (`v2` for 2.x) to stable releases. Meant for action and reusable-workflow repositories.
         required: false
         type: boolean
         default: false
@@ -245,7 +245,7 @@ jobs:
             exit 1
           fi
 
-      - uses: fbrissi/github-actions/actions/terraform-cloud-wait@v1
+      - uses: fbrissi/github-actions/actions/terraform-cloud-wait@v2
         with:
           organization: ${{ inputs.tfc-organization }}
           workspace: ${{ inputs.tfc-workspace }}

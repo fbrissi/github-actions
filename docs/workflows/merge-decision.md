@@ -112,7 +112,7 @@ permissions: {}
 jobs:
   merge-decision:
     name: Merge Decision
-    uses: fbrissi/github-actions/.github/workflows/merge-decision.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/merge-decision.yml@v2
     permissions:
       actions: read
       checks: read

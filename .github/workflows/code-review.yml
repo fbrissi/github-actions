@@ -441,7 +441,7 @@ jobs:
 
       # The published-review check below uses `gh api --slurp`.
       - name: Setup GitHub CLI
-        uses: fbrissi/github-actions/actions/setup-gh@v1
+        uses: fbrissi/github-actions/actions/setup-gh@v2
         with:
           min-version: 2.48.0
 
@@ -451,7 +451,7 @@ jobs:
 
       - name: Run AI review
         id: review
-        uses: fbrissi/github-actions/actions/ai-harness@v1
+        uses: fbrissi/github-actions/actions/ai-harness@v2
         with:
           harness: ${{ steps.settings.outputs.harness }}
           prompt: ${{ steps.settings.outputs.prompt }}
@@ -557,7 +557,7 @@ jobs:
       - name: Hand off a failed review
         if: ${{ needs.review.result != 'success' && steps.app-token.outcome == 'success' }}
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/ai-delivery@v1
+        uses: fbrissi/github-actions/actions/ai-delivery@v2
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}

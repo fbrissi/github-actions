@@ -55,7 +55,7 @@ permissions: {}
 
 jobs:
   refine:
-    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v2
     permissions:
       contents: read
     with:
@@ -107,7 +107,7 @@ permissions: {}
 
 jobs:
   task:
-    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v2
     permissions:
       contents: read
     with:
@@ -160,7 +160,7 @@ permissions: {}
 
 jobs:
   implement:
-    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v2
     permissions:
       contents: read
     with:
@@ -245,7 +245,7 @@ jobs:
       # checks on a conflicting head: each one gets a merge decision, whose gate sends it to a fix pass.
       - name: Re-decide conflicting sibling pull requests
         if: ${{ !cancelled() && (startsWith(github.event.pull_request.base.ref, 'release/')) }}
-        uses: fbrissi/github-actions/actions/pr-gate@v1
+        uses: fbrissi/github-actions/actions/pr-gate@v2
         with:
           command: sibling-conflicts
           github-token: ${{ github.token }}

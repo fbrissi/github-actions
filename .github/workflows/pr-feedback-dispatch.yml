@@ -55,7 +55,7 @@ jobs:
     steps:
       # Dispatches on the default branch, so a pull request can never change its own fixer or merger.
       - name: Dispatch from the review or check run
-        uses: fbrissi/github-actions/actions/pr-gate@v1
+        uses: fbrissi/github-actions/actions/pr-gate@v2
         with:
           command: feedback-dispatch
           fix-workflow: ${{ inputs.fix-workflow }}

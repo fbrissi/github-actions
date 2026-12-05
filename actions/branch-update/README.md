@@ -64,20 +64,20 @@ jobs:
         with:
           fetch-depth: 0
       - id: inspect
-        uses: fbrissi/github-actions/actions/branch-update@v1
+        uses: fbrissi/github-actions/actions/branch-update@v2
         with:
           command: inspect
           source: main
           target: release/x
       - id: review
         if: ${{ steps.inspect.outputs.status == 'fast-forward' || steps.inspect.outputs.status == 'merge' }}
-        uses: fbrissi/github-actions/actions/ai-harness@v1
+        uses: fbrissi/github-actions/actions/ai-harness@v2
         with:
           prompt: ${{ steps.inspect.outputs.prompt }}
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
       - id: decide
         if: ${{ steps.review.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/branch-update@v1
+        uses: fbrissi/github-actions/actions/branch-update@v2
         with:
           command: decide
           output-file: ${{ steps.review.outputs.output-file }}
@@ -89,7 +89,7 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: fbrissi/github-actions/actions/branch-update@v1
+      - uses: fbrissi/github-actions/actions/branch-update@v2
         with:
           command: apply
           source: main
@@ -123,7 +123,7 @@ jobs:
       head-target: ${{ steps.command.outputs.head-target }}
     steps:
       - id: command
-        uses: fbrissi/github-actions/actions/branch-update@v1
+        uses: fbrissi/github-actions/actions/branch-update@v2
         with:
           command: command
           base-source: main

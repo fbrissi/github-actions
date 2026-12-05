@@ -57,7 +57,7 @@ permissions: {}
 
 jobs:
   dependency-update:
-    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v2
     permissions:
       contents: read
     with:

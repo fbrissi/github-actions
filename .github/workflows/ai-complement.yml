@@ -227,7 +227,7 @@ jobs:
 
       - name: Check the command
         id: start
-        uses: fbrissi/github-actions/actions/ai-complement@v1
+        uses: fbrissi/github-actions/actions/ai-complement@v2
         with:
           command: start
           github-token: ${{ steps.app-token.outputs.token }}
@@ -266,7 +266,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Setup GitHub CLI
-        uses: fbrissi/github-actions/actions/setup-gh@v1
+        uses: fbrissi/github-actions/actions/setup-gh@v2
 
       - uses: actions/checkout@v7
         with:
@@ -336,7 +336,7 @@ jobs:
 
       - name: Run AI complement
         id: agent
-        uses: fbrissi/github-actions/actions/ai-harness@v1
+        uses: fbrissi/github-actions/actions/ai-harness@v2
         env:
           AI_COMPLEMENT_RESULT_FILE: ${{ steps.git.outputs.result_file }}
         with:
@@ -506,7 +506,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Dispatch and report
-        uses: fbrissi/github-actions/actions/ai-complement@v1
+        uses: fbrissi/github-actions/actions/ai-complement@v2
         with:
           command: finish
           github-token: ${{ steps.app-token.outputs.token }}

@@ -208,7 +208,7 @@ jobs:
 
       - name: Check command
         id: gate
-        uses: fbrissi/github-actions/actions/social-content@v1
+        uses: fbrissi/github-actions/actions/social-content@v2
         with:
           command: gate
           github-token: ${{ steps.app-token.outputs.token || github.token }}
@@ -255,7 +255,7 @@ jobs:
       - name: Build agent prompt
         id: prompt
         if: ${{ steps.gate.outputs.allowed == 'true' }}
-        uses: fbrissi/github-actions/actions/social-content@v1
+        uses: fbrissi/github-actions/actions/social-content@v2
         with:
           command: prompt
           mode: adjust
@@ -268,7 +268,7 @@ jobs:
 
       - name: Install media tools
         if: ${{ steps.gate.outputs.allowed == 'true' && steps.agent-settings.outputs.video == 'true' }}
-        uses: fbrissi/github-actions/actions/social-content@v1
+        uses: fbrissi/github-actions/actions/social-content@v2
         with:
           command: setup-media-tools
 
@@ -286,7 +286,7 @@ jobs:
         id: agent
         if: ${{ steps.gate.outputs.allowed == 'true' }}
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/ai-harness@v1
+        uses: fbrissi/github-actions/actions/ai-harness@v2
         env:
           GOOGLE_DRIVE_CLIENT_ID: ${{ inputs.google-drive-client-id || vars.GOOGLE_DRIVE_CLIENT_ID || secrets.GOOGLE_DRIVE_CLIENT_ID }}
           GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
@@ -324,7 +324,7 @@ jobs:
 
       - name: Report adjust
         if: ${{ !cancelled() && steps.gate.outputs.allowed == 'true' }}
-        uses: fbrissi/github-actions/actions/social-content@v1
+        uses: fbrissi/github-actions/actions/social-content@v2
         with:
           command: adjust-report
           github-token: ${{ steps.app-token.outputs.token || github.token }}

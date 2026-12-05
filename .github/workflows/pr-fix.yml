@@ -258,7 +258,7 @@ jobs:
     steps:
       - name: Check gates
         id: gate
-        uses: fbrissi/github-actions/actions/pr-gate@v1
+        uses: fbrissi/github-actions/actions/pr-gate@v2
         with:
           command: fix-gate
           pr-number: ${{ inputs.pr-number }}
@@ -291,7 +291,7 @@ jobs:
           permission-actions: write
 
       - name: Dispatch the merge decision
-        uses: fbrissi/github-actions/actions/pr-gate@v1
+        uses: fbrissi/github-actions/actions/pr-gate@v2
         with:
           command: merge-dispatch
           github-token: ${{ steps.app-token.outputs.token }}
@@ -413,7 +413,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Setup GitHub CLI
-        uses: fbrissi/github-actions/actions/setup-gh@v1
+        uses: fbrissi/github-actions/actions/setup-gh@v2
 
       # A conflict escalation lists the conflicted files, so it needs the checkout too.
       - uses: actions/checkout@v7
@@ -460,7 +460,7 @@ jobs:
       # Mentions the requester from the milestone marker and offers the `/ai-resume` command (handled by ai-resume.yml).
       - name: Hand off to a human
         if: ${{ needs.gate.outputs.action == 'escalate' }}
-        uses: fbrissi/github-actions/actions/ai-delivery@v1
+        uses: fbrissi/github-actions/actions/ai-delivery@v2
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}
@@ -553,14 +553,14 @@ jobs:
 
       - name: Load runtime environment
         if: ${{ needs.gate.outputs.action == 'fix' }}
-        uses: fbrissi/github-actions/actions/runtime-env@v1
+        uses: fbrissi/github-actions/actions/runtime-env@v2
         with:
           env: ${{ secrets.RUNTIME_ENV }}
 
       - name: Run AI fix
         id: fix
         if: ${{ needs.gate.outputs.action == 'fix' }}
-        uses: fbrissi/github-actions/actions/ai-harness@v1
+        uses: fbrissi/github-actions/actions/ai-harness@v2
         with:
           harness: ${{ steps.settings.outputs.harness }}
           prompt: ${{ steps.settings.outputs.prompt }}
@@ -584,7 +584,7 @@ jobs:
 
       - name: Record fix round
         if: ${{ always() && (steps.fix.outcome == 'success' || steps.fix.outcome == 'failure') }}
-        uses: fbrissi/github-actions/actions/pr-gate@v1
+        uses: fbrissi/github-actions/actions/pr-gate@v2
         with:
           command: fix-record
           github-token: ${{ steps.app-token.outputs.token }}
@@ -605,7 +605,7 @@ jobs:
       - name: Record a pass without a push
         if: ${{ always() && steps.fix.outcome == 'success' }}
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/pr-gate@v1
+        uses: fbrissi/github-actions/actions/pr-gate@v2
         with:
           command: fix-no-change
           github-token: ${{ steps.app-token.outputs.token }}
@@ -653,7 +653,7 @@ jobs:
       checks: write
     steps:
       - name: Complete check run
-        uses: fbrissi/github-actions/actions/pr-gate@v1
+        uses: fbrissi/github-actions/actions/pr-gate@v2
         with:
           command: fix-finish
           result: ${{ needs.fix.result }}
@@ -685,7 +685,7 @@ jobs:
       # One dispatch per pass, so max-rounds bounds it; a merge decision never dispatches a fix.
       - name: Dispatch the merge decision
         if: ${{ needs.fix.result == 'success' }}
-        uses: fbrissi/github-actions/actions/pr-gate@v1
+        uses: fbrissi/github-actions/actions/pr-gate@v2
         with:
           command: merge-dispatch
           github-token: ${{ steps.app-token.outputs.token }}
@@ -695,7 +695,7 @@ jobs:
       # A failed pass would otherwise leave the pull request waiting with no sign of it.
       - name: Hand off a failed pass
         if: ${{ needs.fix.result != 'success' }}
-        uses: fbrissi/github-actions/actions/ai-delivery@v1
+        uses: fbrissi/github-actions/actions/ai-delivery@v2
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}
