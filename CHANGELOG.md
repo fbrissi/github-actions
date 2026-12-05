@@ -8,7 +8,7 @@ merging a pull request that adds one tags the release and moves the major tag.
 
 ## v1.46.2
 
-- **Chore:** the default `ai-skills-ref` of the reusable workflows (and the pinned examples in the docs and action READMEs) moves from `v0.22.0` to `v0.24.0`, which adds the milestone pause, resume, watch, and report skills; the other skills are unchanged.
+- **Chore:** the default `ai-skills-ref` of the reusable workflows and the `ai-task`, `ai-harness`, and `social-content` actions (and the pinned examples in the docs and action READMEs) moves from `v0.22.0` to `v0.24.0`, which adds the milestone pause, resume, watch, and report skills; the other skills are unchanged.
 
 ## v1.46.1
 
