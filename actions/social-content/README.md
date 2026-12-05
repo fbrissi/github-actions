@@ -1,7 +1,7 @@
 # social-content
 
 Deterministic steps of the social content workflows, with no AI involved. The reusable workflows
-[`social-content-generate.yml`](../../README.md#social-content), `social-content-adjust.yml`, and
+[`social-content-generate.yml`](../../docs/workflows/social-content.md), `social-content-adjust.yml`, and
 `social-content-publish.yml` run it; call it directly only to build your own variant of them. The batch contract
 (manifest, issue markers, state) belongs to the `fbrissi/ai-skills` social skills (`docs/social-content.md` there).
 
@@ -37,5 +37,5 @@ Deterministic steps of the social content workflows, with no AI involved. The re
 `gate`, `publish`, `save-state`, `report`, `adjust-report`, and `open-review` need a token with `issues` write;
 `target` and `pending` need `issues` read. The collaborator permission endpoint needs only `metadata` read, which every
 token has. `publish` and `open-review` read the Drive, Facebook, Instagram, R2, YouTube, and LinkedIn variables listed in the
-[root README](../../README.md#social-content) from the step environment; empty optional values are unset so the
+[root README](../../docs/workflows/social-content.md) from the step environment; empty optional values are unset so the
 publishers use their defaults. Every script needs Node.js 22 or newer (installed when missing).

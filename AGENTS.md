@@ -10,7 +10,7 @@ Reusable GitHub Actions workflows (`.github/workflows/*.yml` with `on: workflow_
 
 ## Rules
 
-- Document every input, secret, output, and required permission in the component's README and, for reusable workflows, the root README.
+- Document every input, secret, output, and required permission in the component's README and, for reusable workflows, `docs/workflows/`.
 - Pass inputs to scripts through `env`, never `${{ }}` inside `run`; keep `permissions: {}` at the workflow level.
 - Commits: `feat|fix|chore|docs|refactor|test|style: short lowercase summary`.
 - Every PR into `main` adds one new `## vX.Y.Z` section at the top of `CHANGELOG.md` (major for breaking input, secret, output, or behavior changes; minor for features; patch for fixes). Merging tags the release; never move tags by hand.

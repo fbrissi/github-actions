@@ -3,7 +3,7 @@
 How the reusable workflows of this repository chain into end-to-end flows. Each workflow is a "worker": it does one
 job, records its state on GitHub (labels, markers in comments and descriptions, check runs), and starts the next
 worker with a `workflow_dispatch` on the default branch, or leaves the next move to an event (a push, a review, a
-label, a merge) or to a person's [comment command](../README.md#comment-commands). The [README](../README.md) is the
+label, a merge) or to a person's [comment command](../README.md#comment-commands). The [documentation index](README.md) lists the
 reference for every input, secret, and permission; this page is the map.
 
 - [Building blocks](#building-blocks)
@@ -65,7 +65,7 @@ flowchart TD
 
 Labels can be renamed with `status-labels`; with `project` set, the follow-up mirrors each issue's final status on the
 Project's `Status` field and adds every work issue the run created (intake issues included) to the Project. See
-[How stages chain](../README.md#how-stages-chain).
+[How stages chain](delivery/stages.md).
 
 ## Stage chaining and handoffs
 
@@ -115,7 +115,7 @@ sequenceDiagram
   instead of looping; `chain: false` keeps only the handoffs.
 - A milestone with the `<!-- ai-delivery paused ... -->` marker in its description starts no new work: refinement,
   readiness, and orchestrate runs for it skip, and the follow-up does not dispatch them, while implement, review, QA,
-  PR Fix, and merge decision finish ([Pause a milestone](../README.md#pause-a-milestone)).
+  PR Fix, and merge decision finish ([Pause a milestone](delivery/pause-resume.md#pause-a-milestone)).
 - A failed, timed-out, or cancelled run hands off with the run link and resumes the same stage (`pr-fix` when the
   implement PR already exists).
 - When a refinement runs again and an issue is no longer blocked, its open handoff is marked `state=resolved`.
@@ -180,7 +180,7 @@ flowchart TD
 - `/ai-resume pr-fix` posts `<!-- pr-fix resumed -->`, so the fix rounds start again even when the last round ended
   without an escalation.
 
-Details: [PR Feedback Loop](../README.md#pr-feedback-loop).
+Details: [PR Feedback Loop](workflows/pr-feedback-loop.md).
 
 ## Issue intake and resolve
 
@@ -203,7 +203,7 @@ flowchart LR
 
 The `ai:resolve` label added with the App token starts the resolve caller (App events trigger workflows). With no open
 release branch, `issue-resolve` opens one (milestone, `release/*` branch). Details:
-[Issue intake and resolve](../README.md#issue-intake-and-resolve).
+[Issue intake and resolve](delivery/issue-intake-resolve.md).
 
 ## Dependency updates
 
@@ -221,7 +221,7 @@ flowchart LR
 ```
 
 The bot pull requests are never touched; they close once the updates reach the base branch. Details:
-[Dependency updates](../README.md#dependency-updates).
+[Dependency updates](delivery/dependency-updates.md).
 
 ## Complement
 
@@ -248,7 +248,7 @@ sequenceDiagram
   Fi->>GH: Edit the reply with summary, commit, and runs
 ```
 
-The push starts the pull request loop like any other push. Details: [Complement](../README.md#complement).
+The push starts the pull request loop like any other push. Details: [Complement](delivery/complement.md).
 
 ## Branch update
 
@@ -282,7 +282,7 @@ sequenceDiagram
   end
 ```
 
-Details: [Suggestion and branch update command](../README.md#suggestion-and-branch-update-command).
+Details: [Suggestion and branch update command](workflows/branch-update.md#suggestion-and-branch-update-command).
 
 ## Social content
 
@@ -300,7 +300,7 @@ flowchart LR
 ```
 
 The review issue body is the batch's durable state; adjust and approve runs of one issue share a concurrency group, and
-an approved or partly published batch can no longer be adjusted. Details: [Social Content](../README.md#social-content).
+an approved or partly published batch can no longer be adjusted. Details: [Social Content](workflows/social-content.md).
 
 ## Release
 
@@ -320,8 +320,8 @@ flowchart TD
 ```
 
 This repository releases itself the same way: [`release-orchestrator.yml`](../.github/workflows/release-orchestrator.yml)
-calls `release.yml` with `update-major-tag: true`. Details: [Release Note](../README.md#release-note),
-[Release](../README.md#release), and [Branch Sync](../README.md#branch-sync).
+calls `release.yml` with `update-major-tag: true`. Details: [Release Note](workflows/release-note.md),
+[Release](workflows/release.md), and [Branch Sync](workflows/branch-sync.md).
 
 ## State on GitHub
 

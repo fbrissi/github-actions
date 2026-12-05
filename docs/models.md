@@ -1,7 +1,7 @@
 # Model and effort per stage
 
 Every AI stage reads `CLAUDE_MODEL_<STAGE>` and `CLAUDE_EFFORT_<STAGE>` before `CLAUDE_MODEL` and `CLAUDE_EFFORT`
-(see [Model per stage](../README.md#model-per-stage)). This page records the recommended values and why. Revisit them
+(see [Model per stage](configuration.md#model-per-stage)). This page records the recommended values and why. Revisit them
 with the `rtk gain` job summaries and the run durations once the values have run for a few weeks.
 
 ## Recommendation

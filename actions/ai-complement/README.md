@@ -1,7 +1,7 @@
 # ai-complement
 
 Deterministic steps of the `/ai-complement <request>` command, with no AI involved. The reusable workflow
-[`ai-complement.yml`](../../README.md#complement) runs it; call it directly only to build your own variant of it.
+[`ai-complement.yml`](../../docs/delivery/complement.md) runs it; call it directly only to build your own variant of it.
 
 | Command | What it does |
 |---|---|
