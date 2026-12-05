@@ -24,7 +24,7 @@ steps:
     with:
       name: qa-evidence-${{ inputs.pr-number }}-${{ needs.start-qa.outputs.head_sha }}
       path: ${{ runner.temp }}/qa-evidence
-  - uses: fbrissi/github-actions/actions/qa-evidence@v1
+  - uses: fbrissi/github-actions/actions/qa-evidence@v2
     with:
       github-token: ${{ steps.app-token.outputs.token }}
       dir: ${{ runner.temp }}/qa-evidence

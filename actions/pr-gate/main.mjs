@@ -11,12 +11,16 @@ const NAMES = [
   'required-human-approvals', 'human-approval-exempt-base-prefixes', 'human-approval-exempt-authors', 'approval-labels', 'hold-labels', 'round', 'start-sha', 'outcome',
   'head-sha', 'result', 'check-run-id', 'merge-workflow', 'fix-workflow', 'ignore-authors', 'ignore-reply-authors',
   'merge-check-name', 'output-file', 'qa-check-name', 'review-check-name', 'qa-workflow', 'review-workflow', 'base-ref',
-  'infrastructure-steps', 'ignore-jobs', 'run-paths', 'skip-synced-from-default'
+  'infrastructure-steps', 'ignore-jobs', 'run-paths', 'skip-synced-from-default', 'human-approval-min-risk',
+  'max-conflict-rounds', 'kind', 'conflict-files', 'max-rounds-hard', 'mode'
 ];
 
 export const envName = (name) => `PR_GATE_${name.toUpperCase().replaceAll('-', '_')}`;
 const words = (value = '') => value.split(/\s+/).filter(Boolean);
 const FIX_MARKER = /<!-- pr-fix round=(\d+) head=([0-9a-f]{40}) -->/;
+// Conflict passes have their own rounds, so a conflict never uses up the rounds of the review, QA, and CI fixes.
+const CONFLICT_MARKER = /<!-- pr-fix conflict-round=(\d+) head=([0-9a-f]{40}) -->/;
+const NO_CHANGE_MARKER = '<!-- pr-fix no-change -->';
 const FIX_ESCALATED = '<!-- pr-fix escalated -->';
 const FIX_RESUMED = '<!-- pr-fix resumed -->';
 const SHA = /^[0-9a-f]{40}$/;
@@ -69,11 +73,26 @@ function fixStanding(ctx, pr, comments, prefixes) {
   const botComments = comments.filter((comment) => comment.user?.type === 'Bot');
   // A resume restarts the rounds even when the last round ended without an escalation comment.
   const boundary = botComments.filter((comment) => comment.body?.includes(FIX_ESCALATED) || comment.body?.includes(FIX_RESUMED)).at(-1);
-  const markers = botComments.filter((comment) => FIX_MARKER.test(comment.body ?? '')
-    && (!boundary || new Date(comment.created_at) > new Date(boundary.created_at)));
+  const inWindow = (comment) => !boundary || new Date(comment.created_at) > new Date(boundary.created_at);
+  const markers = botComments.filter((comment) => FIX_MARKER.test(comment.body ?? '') && inWindow(comment));
+  const conflictMarkers = botComments.filter((comment) => CONFLICT_MARKER.test(comment.body ?? '') && inWindow(comment));
   if (boundary?.body.includes(FIX_ESCALATED) && !escalationLabel) return { reason: `PR #${number} was already escalated to a human.` };
-  return { markers, rounds: markers.length };
+  const progress = botComments.filter((comment) => PROGRESS_MARKER.test(comment.body ?? '') && inWindow(comment))
+    .map((comment) => {
+      const [, round, start, end, mode, open] = PROGRESS_MARKER.exec(comment.body);
+      const question = /^pr-fix-question: (.+)$/m.exec(comment.body)?.[1]?.trim() ?? '';
+      return { round: Number(round), start, end, diagnostic: mode === 'diagnostic', open: open ? open.split(',') : [], question };
+    })
+    .sort((a, b) => a.round - b.round);
+  return { markers, rounds: markers.length, conflictMarkers, conflictRounds: conflictMarkers.length, progress };
 }
+
+// What a fix round left behind, written by `fix-record` from the agent's report: the head before and after, the mode,
+// and the ids of the findings still open. The gate reads it to spend extra rounds only on progress.
+const PROGRESS_MARKER = /<!-- pr-fix progress round=(\d+) start=([0-9a-f]{40}) end=([0-9a-f]{40}) mode=(normal|diagnostic) open=([^ >]*) -->/;
+
+const markerHead = (comment) => (FIX_MARKER.exec(comment.body) ?? CONFLICT_MARKER.exec(comment.body))[2];
+const markerRound = (comment) => (FIX_MARKER.exec(comment.body) ?? CONFLICT_MARKER.exec(comment.body))[1];
 
 // The pull request once GitHub has computed whether it merges (it does so lazily, after the first read).
 async function readMergeable(api, repo, number, sleep, attempts = 5) {
@@ -88,6 +107,36 @@ async function readMergeable(api, repo, number, sleep, attempts = 5) {
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Whether every check of the head is complete and green (the review and QA check runs included, the fix pass itself
+// aside) and no review thread is open: nothing left for a fix pass, so the merge decision should decide instead.
+async function headIsClean(ctx, api, pr) {
+  const { repo } = ctx;
+  const sha = pr.head.sha;
+  const fixName = ctx['check-name'] || 'PR Fix';
+  const runs = await paginateKey(api, `/repos/${repo}/actions/runs?head_sha=${sha}`, 'workflow_runs');
+  const ignoredSuites = new Set(runs.filter((run) => DISPATCHER_EVENTS.has(run.event)).map((run) => run.check_suite_id));
+  const checks = newestPerWorkflow((await paginateKey(api, `/repos/${repo}/commits/${sha}/check-runs?filter=latest`, 'check_runs'))
+    .filter((check) => !ignoredSuites.has(check.check_suite?.id) && check.name !== fixName), runs);
+  if (checks.length === 0 || checks.some((check) => check.status !== 'completed' || !['success', 'neutral', 'skipped'].includes(check.conclusion))) return false;
+  return (await unresolvedThreads(api, repo, pr.number)) === 0;
+}
+
+// Past `max-rounds`, an extra round needs a reason: the first one is the diagnostic round (it classifies why the pass
+// does not converge), later ones need progress. A finding that stays open in two rounds in a row stops them at once.
+function extraRound(progress, rounds, maxRounds, hard) {
+  const last = progress.at(-1);
+  const before = progress.at(-2);
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  const repeated = Boolean(last && before && last.open.some((id) => before.open.some((other) => same(id, other))));
+  const diagnosed = progress.some((item) => item.diagnostic);
+  if (rounds >= hard) return { allowed: false, reason: `the ${hard} rounds of max-rounds-hard are used up` };
+  if (!diagnosed) return { allowed: true, mode: 'diagnostic', reason: repeated ? 'a finding stayed open in two rounds in a row' : `the ${maxRounds} normal rounds are used up` };
+  if (repeated) return { allowed: false, reason: `finding ${last.open.find((id) => before.open.some((other) => same(id, other)))} stayed open in two rounds in a row` };
+  const progressed = Boolean(last) && (last.end !== last.start || (before ? last.open.length < before.open.length : false));
+  if (!progressed) return { allowed: false, reason: 'the last round neither changed the head nor reduced the open findings' };
+  return { allowed: true, mode: 'diagnostic', reason: 'the last round made progress' };
+}
+
 export async function fixGate(ctx, api, sleep = pause) {
   const { repo, runUrl } = ctx;
   const number = prNumber(ctx);
@@ -96,9 +145,18 @@ export async function fixGate(ctx, api, sleep = pause) {
   const comments = await api.paginate(`/repos/${repo}/issues/${number}/comments`);
   const standing = fixStanding(ctx, pr, comments, words(ctx['branch-prefixes']));
   if (standing.reason) return skip(standing.reason);
-  const { markers, rounds } = standing;
+  const { markers, rounds, conflictMarkers, conflictRounds } = standing;
+  // A conflicting pull request is fixed by a conflict pass with its own rounds (`max-conflict-rounds`); every other
+  // pass spends `max-rounds`.
+  const conflicting = pr.mergeable === false;
+  const maxConflictRounds = Number(ctx['max-conflict-rounds'] || 2);
+  const used = conflicting ? conflictRounds : rounds;
+  const limit = conflicting ? maxConflictRounds : maxRounds;
+  const kind = conflicting ? 'conflict' : 'fix';
 
-  const sameHead = markers.filter((comment) => comment.body.match(FIX_MARKER)[2] === pr.head.sha).at(-1);
+  const sameHead = [...markers, ...(conflicting ? conflictMarkers : [])]
+    .filter((comment) => markerHead(comment) === pr.head.sha)
+    .sort((a, b) => new Date(a.created_at) - new Date(b.created_at)).at(-1);
   if (sameHead) {
     const since = new Date(sameHead.created_at);
     const fixer = sameHead.user.login;
@@ -109,7 +167,7 @@ export async function fixGate(ctx, api, sleep = pause) {
       ...reviewComments.map((item) => ({ login: item.user?.login, at: item.created_at })),
       ...comments.map((item) => ({ login: item.user?.login, at: item.created_at }))
     ].filter((item) => item.login && item.login !== fixer && item.at && new Date(item.at) > since);
-    if (feedback.length === 0) return skip(`no new feedback since fix round ${sameHead.body.match(FIX_MARKER)[1]} on ${pr.head.sha}.`);
+    if (feedback.length === 0) return skip(`no new feedback since fix round ${markerRound(sameHead)} on ${pr.head.sha}.`);
   }
 
   const outputs = {
@@ -119,11 +177,35 @@ export async function fixGate(ctx, api, sleep = pause) {
     base_ref: pr.base.ref,
     base_sha: pr.base.sha,
     // GitHub runs no pull_request checks on a conflicting head, so the pass must merge the base for its push to be tested.
-    conflicting: String(pr.mergeable === false),
-    round: String(rounds + 1)
+    conflicting: String(conflicting),
+    kind,
+    round: String(used + 1)
   };
-  if (rounds >= maxRounds) {
-    return { outputs: { ...outputs, action: 'escalate' }, summary: [`PR #${number} reached ${maxRounds} fix rounds; escalating.`], notice: `PR #${number} reached ${maxRounds} fix rounds; escalating.` };
+  let mode = 'normal';
+  let stop = used >= limit ? `PR #${number} reached ${limit} ${conflicting ? 'conflict ' : ''}fix rounds` : '';
+  if (!conflicting) {
+    // Past `max-rounds` (or when a finding repeats), an extra round needs a reason: see extraRound. Before escalating,
+    // a head whose checks, review, and QA are all green goes to the merge decision instead.
+    const hard = Number(ctx['max-rounds-hard'] || 6);
+    const repeated = standing.progress.length >= 2 && standing.progress.at(-1).open.some((id) => standing.progress.at(-2).open.some((other) => other.toLowerCase() === id.toLowerCase()));
+    if (rounds >= maxRounds || repeated) {
+      if (ctx['merge-workflow'] && await headIsClean(ctx, api, pr)) {
+        const reason = `PR #${number} is clean on ${pr.head.sha} (checks, code review, and QA); dispatching the merge decision instead of escalating.`;
+        return { outputs: { ...outputs, action: 'merge', head_sha: pr.head.sha }, summary: [reason], notice: reason };
+      }
+      const extra = hard > maxRounds || repeated ? extraRound(standing.progress, rounds, maxRounds, hard) : { allowed: false, reason: `${maxRounds} rounds used` };
+      if (extra.allowed) {
+        stop = '';
+        mode = extra.mode;
+      } else {
+        stop = `PR #${number} stops fixing (${extra.reason})`;
+      }
+    }
+  }
+  outputs.mode = mode;
+  if (stop) {
+    const question = standing.progress.map((item) => item.question).filter(Boolean).at(-1) ?? '';
+    return { outputs: { ...outputs, action: 'escalate', question: question.replace(/\s+/g, ' ').slice(0, 800) }, summary: [`${stop}; escalating.`], notice: `${stop}; escalating.` };
   }
 
   const checkName = ctx['check-name'] || 'PR Fix';
@@ -133,9 +215,9 @@ export async function fixGate(ctx, api, sleep = pause) {
     status: 'in_progress',
     started_at: new Date().toISOString(),
     ...(runUrl ? { details_url: runUrl } : {}),
-    output: { title: `${checkName} in progress`, summary: `Fix round ${rounds + 1} of ${maxRounds} for PR #${number}.` }
+    output: { title: `${checkName} in progress`, summary: `${conflicting ? 'Conflict round' : 'Fix round'} ${used + 1} of ${limit} for PR #${number}${mode === 'diagnostic' ? ' (diagnostic)' : ''}.` }
   });
-  return { outputs: { ...outputs, action: 'fix', check_run_id: String(checkRun.id) }, summary: [`Fix round ${rounds + 1} of ${maxRounds} for PR #${number}.`] };
+  return { outputs: { ...outputs, action: 'fix', check_run_id: String(checkRun.id) }, summary: [`${conflicting ? 'Conflict round' : 'Fix round'} ${used + 1} of ${limit} for PR #${number}${mode === 'diagnostic' ? ' (diagnostic)' : ''}.`] };
 }
 
 export async function fixRecord(ctx, api) {
@@ -143,9 +225,89 @@ export async function fixRecord(ctx, api) {
   const startSha = ctx['start-sha'];
   if (!SHA.test(startSha)) throw new Error(`'start-sha' must be a full commit SHA, got '${startSha}'.`);
   const round = ctx.round || '1';
-  const body = `<!-- pr-fix round=${round} head=${startSha} -->\nAutomatic fix round ${round} of ${ctx['max-rounds'] || 3} on ${startSha}: ${ctx.outcome || 'unknown'}.`;
-  await api.request('POST', `/repos/${ctx.repo}/issues/${number}/comments`, { body });
-  return { outputs: {}, summary: [`Recorded fix round ${round} on PR #${number}.`] };
+  const conflict = ctx.kind === 'conflict';
+  const files = words(ctx['conflict-files']).slice(0, 50).map((file) => `\`${file.replace(/`/g, '')}\``).join(', ');
+  const body = conflict
+    ? `<!-- pr-fix conflict-round=${round} head=${startSha} -->\nAutomatic conflict round ${round} of ${ctx['max-conflict-rounds'] || 2} on ${startSha}: ${ctx.outcome || 'unknown'}.${files ? ` Conflicted files: ${files}.` : ''}`
+    : `<!-- pr-fix round=${round} head=${startSha} -->\nAutomatic fix round ${round} of ${ctx['max-rounds'] || 3} on ${startSha}: ${ctx.outcome || 'unknown'}.`;
+  const lines = [body];
+  if (!conflict) {
+    // The ledger of the round (what the pass fixed and left open, and the head it ended on), for the progress budget
+    // and for the diagnostic round.
+    const report = parseAgentReport(readReport(ctx));
+    let end = startSha;
+    try {
+      end = (await api.request('GET', `/repos/${ctx.repo}/pulls/${number}`)).data?.head?.sha ?? startSha;
+    } catch {
+      // Without the head after the pass, the round counts as unchanged.
+    }
+    const mode = ctx.mode === 'diagnostic' ? 'diagnostic' : 'normal';
+    lines.push(`<!-- pr-fix progress round=${round} start=${startSha} end=${SHA.test(end) ? end : startSha} mode=${mode} open=${report.unfixed.map((item) => item.id).join(',')} -->`);
+    for (const item of report.fixed.slice(0, 30)) lines.push(`- fixed ${item.id}: ${item.text}`);
+    for (const item of report.unfixed.slice(0, 30)) lines.push(`- open (${item.kind}) ${item.id}: ${item.text}`);
+    if (report.diagnosis) lines.push(`pr-fix-diagnosis: ${report.diagnosis}`);
+    if (report.question) lines.push(`pr-fix-question: ${report.question}`);
+  }
+  await api.request('POST', `/repos/${ctx.repo}/issues/${number}/comments`, { body: lines.join('\n') });
+  return { outputs: {}, summary: [`Recorded ${conflict ? 'conflict' : 'fix'} round ${round} on PR #${number}.`] };
+}
+
+function readReport(ctx) {
+  try {
+    return readFileSync(ctx['output-file'] || `${process.env.RUNNER_TEMP ?? ''}/ai-harness-output`, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+// What the agent reports at the end of a pass, one line each: `pr-fix-unfixed: environment|defect: <id>: <reason>`,
+// `pr-fix-fixed: <id>: <what>`, and in the diagnostic round `pr-fix-diagnosis: <class>` and `pr-fix-question: <closed
+// question with options A and B and a recommendation>`.
+export function parseAgentReport(text = '') {
+  const clean = (value, length = 200) => plain(value, length);
+  const idOf = (value) => (/^([A-Za-z0-9][\w.#-]{0,39})\s*:/.exec(value.trim())?.[1] ?? clean(value, 30).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')) || 'finding';
+  const split = (value) => { const id = idOf(value); return { id, text: clean(value.replace(/^[^:]{1,40}:\s*/, (head) => (head.trim().replace(/:$/, '') === id ? '' : head))) }; };
+  const unfixed = [...text.matchAll(UNFIXED_LINE)].map((match) => ({ kind: match[1].toLowerCase(), ...split(match[2]) }));
+  const fixed = [...text.matchAll(/^[\s>*`_-]*pr-fix-fixed:[\s*`_]*(.+)$/gim)].map((match) => split(match[1]));
+  const last = (name) => [...text.matchAll(new RegExp(`^[\\s>*\`_-]*${name}:[\\s*\`_]*(.+)$`, 'gim'))].at(-1)?.[1]?.trim() ?? '';
+  return { unfixed, fixed, diagnosis: clean(last('pr-fix-diagnosis'), 60), question: clean(last('pr-fix-question'), 800) };
+}
+
+// The agent reports what it did not fix, one line each: `pr-fix-unfixed: environment|defect: <id>: <reason>`.
+const UNFIXED_LINE = /^[\s>*`_-]*pr-fix-unfixed:[\s*`_]*(environment|defect)\b[\s*`_:]*(.*)$/gim;
+
+// A pass that ended `success` without a push leaves the pull request exactly as it was: when a required check is still
+// red, nothing else would say why. This posts the `<!-- pr-fix no-change -->` marker with the failing checks and the
+// agent's classification of what it left unfixed (an environment limit, or a defect it could not fix), so the merge
+// decision that follows can decide or hand off with the facts. Nothing is posted when the pass pushed or no check is red.
+export async function fixNoChange(ctx, api) {
+  const { repo } = ctx;
+  const number = prNumber(ctx);
+  const startSha = ctx['start-sha'];
+  if (!SHA.test(startSha)) throw new Error(`'start-sha' must be a full commit SHA, got '${startSha}'.`);
+  const { data: pr } = await api.request('GET', `/repos/${repo}/pulls/${number}`);
+  if (pr.head.sha !== startSha) return { outputs: { 'no-change': 'false' }, summary: [`The pass pushed ${pr.head.sha}; no no-change marker.`] };
+  const fixName = ctx['check-name'] || 'PR Fix';
+  const runs = await paginateKey(api, `/repos/${repo}/actions/runs?head_sha=${startSha}`, 'workflow_runs');
+  const ignoredSuites = new Set(runs.filter((run) => DISPATCHER_EVENTS.has(run.event)).map((run) => run.check_suite_id));
+  const checkRuns = newestPerWorkflow((await paginateKey(api, `/repos/${repo}/commits/${startSha}/check-runs?filter=latest`, 'check_runs'))
+    .filter((check) => !ignoredSuites.has(check.check_suite?.id) && check.name !== fixName), runs);
+  const red = checkRuns.filter((check) => check.status === 'completed' && !['success', 'neutral', 'skipped'].includes(check.conclusion))
+    .map((check) => `${plain(check.name)} (${check.conclusion})`);
+  if (red.length === 0) return { outputs: { 'no-change': 'false' }, summary: ['The pass pushed nothing, but no check is red; no no-change marker.'] };
+
+  const unfixed = parseAgentReport(readReport(ctx)).unfixed.map((item) => ({ kind: item.kind, text: `${item.id}${item.text ? `: ${item.text}` : ''}` }));
+  const kinds = new Set(unfixed.map((item) => item.kind));
+  const classification = kinds.size === 0 ? 'unclassified' : kinds.size > 1 ? 'mixed' : [...kinds][0];
+  const body = [
+    NO_CHANGE_MARKER,
+    `Automatic fix pass on ${startSha.slice(0, 7)} finished without a push, and these checks are still red: ${red.join(', ')}.`,
+    `Classification of what it left unfixed: **${classification}**${classification === 'environment' ? ' (a limit outside the repository, such as a test environment that cannot run the scenario)' : classification === 'defect' ? ' (a defect in the pull request the pass could not fix)' : ''}.`,
+    ...unfixed.slice(0, 20).map((item) => `- ${item.kind}: ${item.text || 'no detail'}`),
+    'The merge decision runs next: it decides on the checks, or hands the pull request to a person.'
+  ].join('\n');
+  await api.request('POST', `/repos/${repo}/issues/${number}/comments`, { body });
+  return { outputs: { 'no-change': 'true', classification }, summary: [`Posted the no-change marker on PR #${number} (${classification}); red checks: ${red.join(', ')}.`] };
 }
 
 export async function fixFinish(ctx, api) {
@@ -281,13 +443,18 @@ const REPAIR_DISPATCHED = (head) => [
   `<!-- merge-decision conflicts-dispatched head=${head} -->`,
   `<!-- quality-failure dispatched head=${head} -->`
 ];
-async function repairRoute(ctx, pr, comments) {
+async function repairRoute(ctx, pr, comments, kind = 'fix') {
   const workflow = ctx['fix-workflow'];
   if (!workflow) return 'handoff';
   if (!WORKFLOW_FILE.test(workflow)) throw new Error(`'fix-workflow' must be a workflow file name, got '${workflow}'.`);
   const standing = fixStanding(ctx, pr, comments, words(ctx['fix-branch-prefixes']));
-  if (standing.reason || standing.rounds >= Number(ctx['max-rounds'] || 3)) return 'handoff';
-  if (standing.markers.some((comment) => comment.body.match(FIX_MARKER)[2] === pr.head.sha)) return 'handoff';
+  // Conflict passes have their own rounds: a conflict is repaired while `max-conflict-rounds` are left, whatever the
+  // other fix rounds used.
+  const conflict = kind === 'conflict';
+  const used = conflict ? standing.conflictRounds : standing.rounds;
+  const limit = conflict ? Number(ctx['max-conflict-rounds'] || 2) : Number(ctx['max-rounds'] || 3);
+  if (standing.reason || used >= limit) return 'handoff';
+  if ([...standing.markers, ...(conflict ? standing.conflictMarkers : [])].some((comment) => markerHead(comment) === pr.head.sha)) return 'handoff';
   const markers = REPAIR_DISPATCHED(pr.head.sha);
   if (comments.some((comment) => comment.user?.type === 'Bot' && markers.some((marker) => comment.body?.includes(marker)))) return 'queued';
   return 'fix';
@@ -319,9 +486,9 @@ export async function mergeGate(ctx, api, sleep = (ms) => new Promise((resolve) 
   // A blocked pull request that nothing else moves (conflicts, red checks, a standing request for changes) is sent to a
   // fix pass or to a person, never left waiting silently.
   let issueComments;
-  const repair = async (reason, fixable) => {
+  const repair = async (reason, fixable, kind = 'fix') => {
     issueComments ??= await api.paginate(`/repos/${repo}/issues/${number}/comments`);
-    const route = fixable ? await repairRoute(ctx, pr, issueComments) : 'handoff';
+    const route = fixable ? await repairRoute(ctx, pr, issueComments, kind) : 'handoff';
     const outputs = { action: 'skip', pr_number: String(pr.number), head_sha: headSha };
     if (route === 'queued') return { ...skip(`${reason}; the ${ctx['fix-workflow']} pass dispatched for ${headSha} handles it.`), outputs };
     if (route === 'fix') return { outputs: { ...outputs, repair: 'fix', repair_reason: reason }, summary: [`skipped: ${reason}; dispatching ${ctx['fix-workflow']}.`] };
@@ -335,7 +502,7 @@ export async function mergeGate(ctx, api, sleep = (ms) => new Promise((resolve) 
     if (fixRuns.some((check) => check.status !== 'completed')) {
       return skip(`PR #${number} has merge conflicts; the ${fixName} pass running on ${headSha} merges the base.`);
     }
-    return repair(`PR #${number} has merge conflicts`, true);
+    return repair(`PR #${number} has merge conflicts`, true, 'conflict');
   }
 
   const runs = await paginateKey(api, `/repos/${repo}/actions/runs?head_sha=${headSha}`, 'workflow_runs');
@@ -395,8 +562,18 @@ export async function mergeGate(ctx, api, sleep = (ms) => new Promise((resolve) 
   const approvalLabels = words(ctx['approval-labels']);
   const approvalLabel = pr.labels.map((label) => label.name).find((name) => approvalLabels.includes(name));
   const configured = Number(ctx['required-human-approvals'] || 1);
-  const required = approvalLabel ? Math.max(1, configured) : exemptBase && exemptAuthor ? 0 : configured;
-  const outputs = { action: 'skip', pr_number: String(pr.number), required_approvals: String(required) };
+  // With `human-approval-min-risk`, an exempt base needs no approval before the decision whoever the author is: the
+  // decision rates the risk first and asks for the approval only at or above that rating.
+  const minRisk = ctx['human-approval-min-risk'];
+  if (minRisk && !/^[1-5]$/.test(minRisk)) throw new Error(`'human-approval-min-risk' must be an integer from 1 to 5, got '${minRisk}'.`);
+  const riskGate = Boolean(minRisk) && exemptBase && !approvalLabel;
+  const required = approvalLabel ? Math.max(1, configured) : riskGate ? 0 : exemptBase && exemptAuthor ? 0 : configured;
+  const outputs = {
+    action: 'skip',
+    pr_number: String(pr.number),
+    required_approvals: String(required),
+    ...(riskGate ? { risk_min: minRisk, risk_approvals: String(Math.max(1, configured)) } : {})
+  };
   if (approvals < required) {
     const reason = `${approvals} of ${required} human approvals on ${headSha}${approvalLabel ? ` (the ${approvalLabel} label needs one)` : ''}.`;
     return { outputs: { ...outputs, request_review: 'true' }, summary: [`skipped: ${reason}`], notice: reason };
@@ -443,6 +620,14 @@ export function parseMergeOutcome(text = '', harnessOutcome = 'success') {
   return 'not-evaluated';
 }
 
+// With `human-approval-min-risk`, a held decision ends with `merge-risk-human-approval: required` when its rating needs
+// a person's approval of the head. Only a held decision can need one.
+export function parseHumanApproval(text = '', result = '') {
+  if (result !== 'held') return '';
+  const lines = [...text.matchAll(/^[\s>*`_]*merge-risk-human-approval:[\s*`_]*(required|not-required|satisfied)\b/gim)];
+  return lines.at(-1)?.[1].toLowerCase() ?? '';
+}
+
 export async function mergeOutcome(ctx) {
   const file = ctx['output-file'] || `${process.env.RUNNER_TEMP ?? ''}/ai-harness-output`;
   let text = '';
@@ -452,12 +637,14 @@ export async function mergeOutcome(ctx) {
     // No output: the harness did not run far enough to decide.
   }
   const result = parseMergeOutcome(text, ctx.outcome || 'success');
+  const humanApproval = parseHumanApproval(text, result);
   const summary = [`Merge decision result: ${result}.`];
   if (result === 'not-evaluated') {
     const reason = 'the merge decision could not be evaluated; it is handed to a person and the head is not marked as decided.';
     return { outputs: { result }, summary, notice: reason };
   }
-  return { outputs: { result }, summary };
+  if (humanApproval === 'required') summary.push('The risk rating needs a human approval of the head commit before the merge.');
+  return { outputs: { result, human_approval: humanApproval }, summary };
 }
 
 export async function mergeRecord(ctx, api) {
@@ -1005,6 +1192,7 @@ const COMMANDS = {
   'feedback-dispatch': feedbackDispatch,
   'quality-join': qualityJoinCommand,
   'fix-finish': fixFinish,
+  'fix-no-change': fixNoChange,
   'merge-dispatch': mergeDispatch,
   'merge-outcome': mergeOutcome,
   'merge-gate': mergeGate,

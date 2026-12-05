@@ -150,7 +150,7 @@ jobs:
     steps:
       - name: Build platform matrix
         id: matrix
-        uses: fbrissi/github-actions/actions/social-content@v1
+        uses: fbrissi/github-actions/actions/social-content@v2
         with:
           command: matrix
           platforms: ${{ inputs.platforms }}
@@ -250,7 +250,7 @@ jobs:
 
       - name: Build agent prompt
         id: prompt
-        uses: fbrissi/github-actions/actions/social-content@v1
+        uses: fbrissi/github-actions/actions/social-content@v2
         with:
           command: prompt
           mode: generate
@@ -263,7 +263,7 @@ jobs:
 
       - name: Install media tools
         if: ${{ steps.settings.outputs.video == 'true' }}
-        uses: fbrissi/github-actions/actions/social-content@v1
+        uses: fbrissi/github-actions/actions/social-content@v2
         with:
           command: setup-media-tools
 
@@ -285,7 +285,7 @@ jobs:
       - name: Run ${{ matrix.platform }}-content agent
         id: agent
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/ai-harness@v1
+        uses: fbrissi/github-actions/actions/ai-harness@v2
         env:
           GOOGLE_DRIVE_CLIENT_ID: ${{ inputs.google-drive-client-id || vars.GOOGLE_DRIVE_CLIENT_ID || secrets.GOOGLE_DRIVE_CLIENT_ID }}
           GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
@@ -324,7 +324,7 @@ jobs:
       - name: Fetch review scripts
         id: skills
         if: ${{ !cancelled() }}
-        uses: fbrissi/github-actions/actions/social-content@v1
+        uses: fbrissi/github-actions/actions/social-content@v2
         with:
           command: fetch-skills
           skills: social-review copy-guard
@@ -332,7 +332,7 @@ jobs:
 
       - name: Open missing review issue
         if: ${{ !cancelled() && steps.skills.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/social-content@v1
+        uses: fbrissi/github-actions/actions/social-content@v2
         env:
           GOOGLE_DRIVE_CLIENT_ID: ${{ inputs.google-drive-client-id || vars.GOOGLE_DRIVE_CLIENT_ID || secrets.GOOGLE_DRIVE_CLIENT_ID }}
           GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}

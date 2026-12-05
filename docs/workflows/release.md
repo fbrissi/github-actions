@@ -31,7 +31,7 @@ jobs:
   release:
     name: Release
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true }}
-    uses: fbrissi/github-actions/.github/workflows/release.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/release.yml@v2
     permissions:
       actions: write
       contents: write

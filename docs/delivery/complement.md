@@ -66,7 +66,7 @@ permissions: {}
 jobs:
   complement:
     if: ${{ startsWith(github.event.comment.body, '/ai-complement') }}
-    uses: fbrissi/github-actions/.github/workflows/ai-complement.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/ai-complement.yml@v2
     with:
       node-version: 24
       install-command: npm ci

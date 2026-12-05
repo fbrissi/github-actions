@@ -6,13 +6,13 @@ Versioning, the variables every workflow reads from the calling repository, the 
 
 Releases follow [Semantic Versioning](https://semver.org/) and are cut from [CHANGELOG.md](../CHANGELOG.md): every
 pull request adds a `## vX.Y.Z` heading, and merging it creates the `vX.Y.Z` tag and GitHub release and moves the
-major tag (`v1`) to it.
+major tag (`v2` for 2.x) to it.
 
-- `@v1` follows every compatible release. This is what the examples use.
-- `@v1.2.3` or a full commit SHA freezes the version; Dependabot (`github-actions` ecosystem) can bump it.
+- `@v2` follows every compatible release. This is what the examples use; `@v1` stays on the last v1 release.
+- `@v2.0.0` or a full commit SHA freezes the version; Dependabot (`github-actions` ecosystem) can bump it.
 
 Breaking input, secret, or behavior changes only ship in a new major version. The reusable workflows (which also
-run `ai-delivery`), and the `ai-task` action (which runs `ai-harness`), call this repository's own actions at the same major tag (`@v1`): a
+run `ai-delivery`), and the `ai-task` action (which runs `ai-harness`), call this repository's own actions at the same major tag (`@v2`): a
 composite action cannot reference a sibling action by a relative path once it is called from a remote ref.
 
 

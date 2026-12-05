@@ -8,7 +8,8 @@
    successful (`neutral` and `skipped` count; runs started by review or check events, such as the dispatcher, are
    ignored), with no standing `CHANGES_REQUESTED`, at least `required-human-approvals` approvals on the head commit by
    users (not bots or Apps; none when the base branch matches `human-approval-exempt-base-prefixes` and the author
-   matches `human-approval-exempt-authors`, unless the pull request has one of the `approval-labels`), no unresolved review threads, and no decision recorded for the head
+   matches `human-approval-exempt-authors`, unless the pull request has one of the `approval-labels`; with
+   `human-approval-min-risk`, see [Risk-based human approval](#risk-based-human-approval) below), no unresolved review threads, and no decision recorded for the head
    commit yet. Of several check runs with one name from the same App and workflow file (for example a cancelled run
    and the newer run that replaced it), only the newest counts; same-named jobs of different workflows stay separate. When only unresolved threads remain and no `fix-workflow` run is queued that this pull request could get (opted in, not
    escalated, rounds left, review feedback newer than its last fix round), **Hand Off
@@ -44,6 +45,30 @@
    from `/ai-resume merge-decision <text>`) can only make the decision stricter: the prompt says they never raise the
    max risk, add base branches, lower approvals, remove hold labels, or turn auto-merge on. Agents get `gh` from
    [`setup-gh`](../../actions/setup-gh/README.md) when the runner lacks it.
+
+### Risk-based human approval
+
+By default the approval gate runs before the decision: a pull request that needs a human approval waits for it, and
+only then does the agent rate the risk. With `human-approval-min-risk` (an integer 1-5) the order is reversed for the
+bases in `human-approval-exempt-base-prefixes`, such as `release/`:
+
+- The gate lets the decision run with no approval, **whoever the author is**: a pull request opened by a person is
+  treated like one opened by the agent App (so a task pull request recreated by a person no longer waits for an
+  approval its own author cannot give). `human-approval-exempt-authors` does not apply to such a base.
+- The agent rates the risk first. A human approval of the head commit (`required-human-approvals`, at least one) is
+  needed only when the rating is `human-approval-min-risk` or higher. Then it holds, and the decision ends with
+  `merge-risk-human-approval: required`: the **Request Human Review For Risk** job asks the requester once, and the
+  decision is not recorded, so the approval (dispatched through [PR Feedback Dispatch](pr-feedback-dispatch.md)) decides
+  the same head again and merges when the rating is within the profile limit. Below the limit the agent decides as
+  usual and never asks for an approval.
+- Any other base, such as `main`, keeps `required-human-approvals` before the decision: a human always approves it.
+- `approval-labels` (a human approval before the decision) and `hold-labels` keep working on every base.
+- Empty `human-approval-min-risk` (the default) keeps today's behavior.
+
+A pull request whose conflicts a [PR Fix](pr-fix.md#conflict-rounds) conflict pass resolved is rated with the
+resolution: the prompt asks the agent to weigh the conflicted files listed in the `<!-- pr-fix conflict-round=N ... -->`
+comments, the size of the diff the resolution added, and the path floors of the `merge-risk` profile. Only a rating at
+or above `human-approval-min-risk` (always, on `main`) asks for a human.
 
 ```mermaid
 flowchart TD
@@ -87,7 +112,7 @@ permissions: {}
 jobs:
   merge-decision:
     name: Merge Decision
-    uses: fbrissi/github-actions/.github/workflows/merge-decision.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/merge-decision.yml@v2
     permissions:
       actions: read
       checks: read
@@ -113,11 +138,13 @@ The review request uses the same App with `pull-requests: write`.
 | `required-human-approvals` | `1` | Human approvals required on the head commit. |
 | `human-approval-exempt-base-prefixes` | `""` | Base branch prefixes whose pull requests need no human approval when the author is exempt too, for example `release/` for task PRs into release branches. |
 | `human-approval-exempt-authors` | `""` (any GitHub App bot) | Authors that may skip human approval into an exempt base, for example the agent App bot `my-agent[bot]`. Pull requests by people always need `required-human-approvals`. |
+| `human-approval-min-risk` | `""` | Integer 1-5. Empty keeps the approval gate before the decision. With a value, a pull request into a `human-approval-exempt-base-prefixes` base (for example `release/`) needs no human approval before the decision, whoever its author is; the decision rates the risk first and asks for the approval only at that rating or higher. Other bases (`main`) keep `required-human-approvals` before the decision. See [Risk-based human approval](#risk-based-human-approval). |
 | `request-human-review` | `true` | Request a review from the flow's requester and mention them once while approvals are missing. |
 | `approval-labels` | `ai:needs-approval` | Labels that cancel the exemption: the pull request needs a human approval of its head commit (at least one) before a decision, for example a sign-off on legal text. Unlike the PR Fix `escalation-label`, they never stop a fix pass, so review findings keep being fixed while the sign-off is pending. |
 | `hold-labels` | `do-not-merge hold` | Labels that block a decision. |
 | `fix-workflow` | `pr-fix.yml` | PR Fix caller; while a run of it is queued, the pull request could get a pass, and it has review feedback newer than its last fix round, unresolved threads only skip, otherwise they hand off to the requester. Empty always hands off. |
 | `fix-opt-in-label`, `fix-branch-prefixes`, `fix-max-rounds`, `fix-escalation-label` | `ai:auto-fix`, `""`, `3`, `ai:needs-human` | Set them as the `opt-in-label`, `branch-prefixes`, `max-rounds`, and `escalation-label` of the PR Fix caller, so the gate only waits for a pass the pull request could get. |
+| `fix-max-conflict-rounds` | `2` | The `max-conflict-rounds` of the PR Fix caller. A conflict is sent to a conflict pass while it has rounds left, whatever the other fix rounds used; after them, a person gets the handoff. |
 | `fix-ignore-authors` | `""` | The `ignore-authors` of the PR Feedback Dispatch caller; their feedback never waits for a queued fix run. |
 | `branch-prefixes` | `""` | Head branch prefixes a pull request must match (`startsWith`), for example `feature/ release/ hotfix/ bugfix/`; empty decides on every pull request. |
 | `skills` | `merge-risk` | Skills installed for the harness. |

@@ -8,7 +8,7 @@ the manifest format, the checks, and their limits.
 ```yaml
   terraform-permissions:
     name: Terraform / Cloudflare token permissions
-    uses: fbrissi/github-actions/.github/workflows/terraform-permissions.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/terraform-permissions.yml@v2
     permissions:
       contents: read
     with:

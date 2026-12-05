@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const workflows = join(dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows');
 const CASES = {
-  'ai-task.yml': { before: ['- name: Set up test environment', 'uses: fbrissi/github-actions/actions/ai-task@v1'] },
+  'ai-task.yml': { before: ['- name: Set up test environment', 'uses: fbrissi/github-actions/actions/ai-task@v2'] },
   'qa.yml': { before: ['- name: Set up test environment', '- name: Run AI QA'] },
   'pr-fix.yml': { before: ['- name: Run AI fix'] }
 };
@@ -28,7 +28,7 @@ describe('runtime environment wiring', () => {
       const load = text.indexOf('- name: Load runtime environment');
       assert.ok(load > 0, 'load step');
       assert.equal(text.indexOf('- name: Load runtime environment', load + 1), -1, 'one load step');
-      assert.match(text.slice(load, load + 400), /uses: fbrissi\/github-actions\/actions\/runtime-env@v1/);
+      assert.match(text.slice(load, load + 400), /uses: fbrissi\/github-actions\/actions\/runtime-env@v2/);
       assert.match(text.slice(load, load + 400), /secrets\.RUNTIME_ENV/);
       assert.ok(text.indexOf('- name: Install dependencies') < load, 'after install');
       for (const step of before) assert.ok(load < text.indexOf(step), `before ${step}`);

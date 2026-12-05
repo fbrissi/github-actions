@@ -43,7 +43,7 @@ The [`ai-task.yml`](../../docs/workflows/ai-task.md) reusable workflow does all 
 ## Usage
 
 ```yaml
-- uses: fbrissi/github-actions/actions/ai-task@v1
+- uses: fbrissi/github-actions/actions/ai-task@v2
   with:
     task: implement
     issue: ${{ inputs.issue }}
@@ -144,8 +144,8 @@ prompt says the environment is already running, so QA uses it instead. The `impl
 ## Notes
 
 - **Nested action.** A composite action cannot use a relative `./` path to a sibling action once it is called from a
-  remote ref, so this action calls `fbrissi/github-actions/actions/ai-harness@v1`, the same major tag the reusable
-  workflows use. Pinning `ai-task` to `@v1.2.3` or a SHA therefore still runs the latest `v1` `ai-harness`.
+  remote ref, so this action calls `fbrissi/github-actions/actions/ai-harness@v2`, the same major tag the reusable
+  workflows use. Pinning `ai-task` to `@v2.0.0` or a SHA therefore still runs the latest `v2` `ai-harness`.
 - **Token lifetime.** GitHub App installation tokens expire after one hour, so keep `timeout-minutes` under that, or
   the agent's last `git push` and `gh` calls fail.
 - **Workflow files.** The token pattern above cannot push changes under `.github/workflows/`; that needs the

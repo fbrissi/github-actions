@@ -47,7 +47,7 @@ on:
 permissions: {}
 jobs:
   join:
-    uses: fbrissi/github-actions/.github/workflows/quality-join.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/quality-join.yml@v2
     permissions:
       actions: write
       checks: read
@@ -68,7 +68,7 @@ on:
 permissions: {}
 jobs:
   qa:
-    uses: fbrissi/github-actions/.github/workflows/qa.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/qa.yml@v2
     permissions:
       actions: write
       checks: write
@@ -105,7 +105,7 @@ jobs:
       group: quality-join-${{ github.repository }}-${{ inputs.pr_number }}
       cancel-in-progress: false
     steps:
-      - uses: fbrissi/github-actions/actions/pr-gate@v1
+      - uses: fbrissi/github-actions/actions/pr-gate@v2
         with:
           command: quality-join
           pr-number: ${{ inputs.pr_number }}

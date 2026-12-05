@@ -6,7 +6,7 @@ author: Filipe Bojikian Rissi
 
 inputs:
   command:
-    description: "`feedback-dispatch`, `quality-join`, `quality-failure`, `fix-gate`, `fix-record`, `fix-finish`, `merge-dispatch`, `merge-gate`, `merge-outcome`, `merge-record`, `qa-scope`, or `sibling-conflicts`."
+    description: "`feedback-dispatch`, `quality-join`, `quality-failure`, `fix-gate`, `fix-record`, `fix-no-change`, `fix-finish`, `merge-dispatch`, `merge-gate`, `merge-outcome`, `merge-record`, `qa-scope`, or `sibling-conflicts`."
     required: true
   github-token:
     description: Token for the GitHub API. `feedback-dispatch` needs `actions` write and `pull-requests` read; `fix-gate` needs `checks` write and `issues` and `pull-requests` read; `fix-finish` needs `checks` write; `quality-failure` needs `actions` write, `checks` read, and `pull-requests` write; `merge-dispatch` needs `actions` write; `sibling-conflicts` needs `actions` write and `pull-requests` read; `quality-join`, and `feedback-dispatch` with `qa-check-name`, need `actions` write, `checks` read, and `pull-requests` write; `merge-gate` needs `actions`, `checks`, `issues`, `pull-requests`, and `statuses` read; `qa-scope` needs `contents` and `pull-requests` read; the record commands need a GitHub App token with `pull-requests` write, because only bot comments count as markers.
@@ -54,6 +54,30 @@ inputs:
     default: ""
   human-approval-exempt-authors:
     description: "`merge-gate`: pull request authors that may skip human approval when the base also matches `human-approval-exempt-base-prefixes`. Empty means any GitHub App bot (never a person)."
+    required: false
+    default: ""
+  human-approval-min-risk:
+    description: "`merge-gate`: integer 1-5. Empty keeps the approval gate before the decision. With a value, a pull request into a `human-approval-exempt-base-prefixes` base (whoever its author is) needs no approval before the decision: the decision rates the risk first and asks for the human approval only at or above this rating. Other bases keep `required-human-approvals`."
+    required: false
+    default: ""
+  max-rounds-hard:
+    description: "`fix-gate`: hard cap of fix rounds, counting the extra ones past `max-rounds` (a diagnostic round, then rounds that made progress). Empty uses 6; a value not above `max-rounds` allows no extra round."
+    required: false
+    default: "6"
+  mode:
+    description: "`fix-record`: `diagnostic` when the round ran in diagnostic mode (`mode` output of `fix-gate`)."
+    required: false
+    default: ""
+  max-conflict-rounds:
+    description: "`fix-gate`, `fix-record`, and `merge-gate`: conflict passes allowed before escalation, counted apart from `max-rounds` (a pass on a conflicting pull request is a conflict pass)."
+    required: false
+    default: "2"
+  kind:
+    description: "`fix-record`: `conflict` records a conflict round (`<!-- pr-fix conflict-round=N head=<sha> -->`); anything else records a fix round."
+    required: false
+    default: ""
+  conflict-files:
+    description: "`fix-record`: whitespace-separated paths the conflict pass had to resolve, listed in the conflict round comment."
     required: false
     default: ""
   approval-labels:
@@ -147,11 +171,35 @@ inputs:
 
 outputs:
   action:
-    description: "`fix-gate`: `fix`, `escalate`, or `skip`. `merge-gate`: `decide` or `skip`. `quality-failure`: `fix` (dispatched), `handoff`, or `skip`. `qa-scope`: `run` or `skip`."
+    description: "`fix-gate`: `fix`, `escalate`, `merge` (the head is clean: dispatch the merge decision instead of escalating), or `skip`. `merge-gate`: `decide` or `skip`. `quality-failure`: `fix` (dispatched), `handoff`, or `skip`. `qa-scope`: `run` or `skip`."
     value: ${{ steps.run.outputs.action }}
   pr_number:
     description: Pull request number, when a gate got that far.
     value: ${{ steps.run.outputs.pr_number }}
+  kind:
+    description: "`fix-gate`: `conflict` when this pass (or the escalation) counts against `max-conflict-rounds`, else `fix`."
+    value: ${{ steps.run.outputs.kind }}
+  mode:
+    description: "`fix-gate`: `diagnostic` for a round past `max-rounds` (or after a finding stayed open in two rounds in a row), else `normal`."
+    value: ${{ steps.run.outputs.mode }}
+  question:
+    description: "`fix-gate`: with `action` `escalate`, the closed question the last diagnostic round asked (options and a recommendation), single line; empty otherwise."
+    value: ${{ steps.run.outputs.question }}
+  human_approval:
+    description: "`merge-outcome`: `required` when a held decision needs a human approval of the head commit because its risk rating reached `human-approval-min-risk`; otherwise empty."
+    value: ${{ steps.run.outputs.human_approval }}
+  risk_min:
+    description: "`merge-gate`: `human-approval-min-risk`, set only when the risk-based approval applies to this pull request."
+    value: ${{ steps.run.outputs.risk_min }}
+  risk_approvals:
+    description: "`merge-gate`: human approvals the decision requires at or above `risk_min`."
+    value: ${{ steps.run.outputs.risk_approvals }}
+  no_change:
+    description: "`fix-no-change`: `true` when the no-change marker was posted."
+    value: ${{ steps.run.outputs.no-change }}
+  classification:
+    description: "`fix-no-change`: `environment`, `defect`, `mixed`, or `unclassified`."
+    value: ${{ steps.run.outputs.classification }}
   round:
     description: "`fix-gate`: round number of this pass. `quality-failure`: round number of the dispatched pass."
     value: ${{ steps.run.outputs.round }}
@@ -230,6 +278,12 @@ runs:
         PR_GATE_REQUIRED_HUMAN_APPROVALS: ${{ inputs.required-human-approvals }}
         PR_GATE_HUMAN_APPROVAL_EXEMPT_BASE_PREFIXES: ${{ inputs.human-approval-exempt-base-prefixes }}
         PR_GATE_HUMAN_APPROVAL_EXEMPT_AUTHORS: ${{ inputs.human-approval-exempt-authors }}
+        PR_GATE_HUMAN_APPROVAL_MIN_RISK: ${{ inputs.human-approval-min-risk }}
+        PR_GATE_MAX_CONFLICT_ROUNDS: ${{ inputs.max-conflict-rounds }}
+        PR_GATE_KIND: ${{ inputs.kind }}
+        PR_GATE_MAX_ROUNDS_HARD: ${{ inputs.max-rounds-hard }}
+        PR_GATE_MODE: ${{ inputs.mode }}
+        PR_GATE_CONFLICT_FILES: ${{ inputs.conflict-files }}
         PR_GATE_APPROVAL_LABELS: ${{ inputs.approval-labels }}
         PR_GATE_HOLD_LABELS: ${{ inputs.hold-labels }}
         PR_GATE_ROUND: ${{ inputs.round }}

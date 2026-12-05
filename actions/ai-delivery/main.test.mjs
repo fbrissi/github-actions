@@ -748,6 +748,20 @@ describe('handoff', () => {
       assert.match(warnings.join('\n'), /Could not read issue #5 of PR #7: Server Error/);
     });
 
+    it('explains the request with the caller\'s text, for an approval that depends on the risk rating', async () => {
+      const api = fakeApi([
+        ['GET', /^\/repos\/octo\/app\/pulls\/7$/, pull({ body: 'Closes #5' })],
+        ['GET', /^\/repos\/octo\/app\/issues\/5$/, { number: 5, milestone: null, user: { login: 'frank', type: 'User' } }],
+        ['GET', /^\/repos\/octo\/app\/issues\/7\/comments$/, []],
+        ['POST', /^\/repos\/octo\/app\/issues\/7\/comments$/, {}],
+        ['POST', /requested_reviewers$/, {}]
+      ]);
+      await requestReview(ctxFor({ pr: '7', blocker: 'The merge decision rated the risk at 4 or higher,\nwhich needs 1 human approval.' }), api, silent);
+      const body = posts(api, /comments$/)[0].body.body;
+      assert.match(body, /^<!-- merge-decision review-requested=frank -->\n@frank The merge decision rated the risk at 4 or higher, which needs 1 human approval\. The approval dispatches the merge decision again\./);
+      assert.doesNotMatch(body, /before the merge decision can run/);
+    });
+
     it('never asks the author of a pull request to approve it when only a fallback found them', async () => {
       const routes = (pr) => fakeApi([
         ['GET', /^\/repos\/octo\/app\/pulls\/7$/, pr],
@@ -873,6 +887,78 @@ describe('resume', () => {
     const api = fakeApi(routes([]));
     await resume(ctx(), api, silent, eventFor('/ai-resume pr-fix'));
     assert.deepEqual(posts(api, /dispatches$/)[0].body.inputs, { pr_number: '7' });
+  });
+
+  it('resumes in the current milestone of the issue when the handoff names another one', async () => {
+    const stale = { ...handoff, body: buildHandoff({ stage: 'readiness-review', milestone: 'M-old', issue: 7, requestedBy: 'alice', workflow: 'ai-readiness-review.yml' }) };
+    const event = eventFor('/ai-resume', { issue: { number: 7, milestone: { title: 'M1' } } });
+    const api = fakeApi(routes([stale], [['GET', /milestones\?state=all$/, [{ number: 1, title: 'M1', description: 'x' }]]]));
+    const summary = await resume(ctx(), api, silent, event);
+    assert.deepEqual(posts(api, /dispatches$/)[0].body.inputs, { milestone: 'M1', issue: '7', requested_by: 'alice' });
+    assert.match(summary.join('\n'), /handoff names milestone M-old, but #7 is in M1 now/);
+    assert.match(posts(api, /issues\/7\/comments$/).at(-1).body.body, /milestone M1, where #7 is/);
+  });
+
+  describe('without an open handoff', () => {
+    const issueEvent = (labels, body = '/ai-resume') => eventFor(body, { issue: { number: 7, milestone: { title: 'M1' }, labels: labels.map((name) => ({ name })) } });
+    const issueRoutes = (comments = []) => [
+      ...routes(comments),
+      ['DELETE', /issues\/7\/labels\/nfse%3Aaguardando-resposta$/, []]
+    ];
+    const inputs = (api) => posts(api, /dispatches$/)[0]?.body;
+
+    it('resumes the stage a status label names', async () => {
+      for (const [label, workflow] of [['status:needs-business-refinement', 'ai-business-refinement.yml'], ['status:needs-technical-refinement', 'ai-technical-refinement.yml'], ['status:business-blocked', 'ai-business-refinement.yml'], ['status:technical-blocked', 'ai-technical-refinement.yml']]) {
+        const api = fakeApi(issueRoutes());
+        await resume(ctx(), api, silent, issueEvent([label, 'bug']));
+        assert.match(posts(api, /dispatches$/)[0].path, new RegExp(`${workflow}/dispatches$`), label);
+        assert.equal(inputs(api).inputs.milestone, 'M1');
+        assert.match(posts(api, /issues\/7\/comments$/).at(-1).body.body, /stage inferred from the `status:/);
+        assert.equal(api.calls.some((call) => call.method === 'DELETE'), false, 'status labels stay');
+      }
+    });
+
+    it('resumes the stage of a configured label and removes it', async () => {
+      const configured = ctxFor({ 'bot-login': 'agent[bot]', 'resume-label-stages': 'nfse:aguardando-resposta=business-refinement' });
+      const api = fakeApi(issueRoutes());
+      await resume(configured, api, silent, issueEvent(['nfse:aguardando-resposta']));
+      assert.match(posts(api, /dispatches$/)[0].path, /ai-business-refinement\.yml\/dispatches$/);
+      assert.ok(api.calls.some((call) => call.method === 'DELETE' && /nfse%3Aaguardando-resposta$/.test(call.path)));
+    });
+
+    it('keeps the label that names the stage when the dispatch fails, so a retry still finds it', async () => {
+      const configured = ctxFor({ 'bot-login': 'agent[bot]', 'resume-label-stages': 'nfse:aguardando-resposta=business-refinement' });
+      const api = fakeApi([
+        ['POST', /dispatches$/, () => { throw Object.assign(new Error('POST dispatches failed with 403: Forbidden'), { status: 403 }); }],
+        ...issueRoutes()
+      ]);
+      await assert.rejects(resume(configured, api, silent, issueEvent(['nfse:aguardando-resposta'])));
+      assert.equal(api.calls.some((call) => call.method === 'DELETE'), false, 'the label was removed before the dispatch');
+      assert.match(posts(api, /issues\/7\/comments$/).at(-1).body.body, /could not dispatch/);
+    });
+
+    it('keeps asking for the stage when the labels are ambiguous or absent, and on a pull request', async () => {
+      const configured = ctxFor({ 'bot-login': 'agent[bot]', 'resume-label-stages': 'nfse:aguardando-resposta=business-refinement' });
+      for (const labels of [[], ['bug'], ['status:needs-business-refinement', 'status:needs-technical-refinement']]) {
+        const api = fakeApi(issueRoutes());
+        const summary = await resume(configured, api, silent, issueEvent(labels));
+        assert.match(summary[0], /no open handoff/, labels.join());
+        assert.equal(posts(api, /dispatches$/).length, 0);
+      }
+      const pr = fakeApi(issueRoutes());
+      const onPr = eventFor('/ai-resume', { issue: { number: 7, pull_request: {}, milestone: { title: 'M1' }, labels: [{ name: 'status:needs-business-refinement' }] } });
+      assert.match((await resume(ctx(), pr, silent, onPr))[0], /no open handoff/);
+    });
+
+    it('prefers a named stage over the labels', async () => {
+      const api = fakeApi(issueRoutes());
+      await resume(ctx(), api, silent, issueEvent(['status:needs-business-refinement'], '/ai-resume technical-refinement'));
+      assert.match(posts(api, /dispatches$/)[0].path, /ai-technical-refinement\.yml\/dispatches$/);
+    });
+
+    it('rejects a malformed label-stage line', async () => {
+      await assert.rejects(resume(ctxFor({ 'bot-login': 'agent[bot]', 'resume-label-stages': 'oops' }), fakeApi(issueRoutes()), silent, issueEvent([])), /resume-label-stages/);
+    });
   });
 
   it('ignores handoffs of untrusted authors and resumes legacy checkbox handoffs', async () => {

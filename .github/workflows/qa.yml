@@ -276,7 +276,7 @@ jobs:
         id: scope
         if: ${{ steps.start.outputs.skip != 'true' && (inputs.run-paths != '' || inputs.skip-synced-from-default) }}
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/pr-gate@v1
+        uses: fbrissi/github-actions/actions/pr-gate@v2
         with:
           command: qa-scope
           pr-number: ${{ inputs.pr-number }}
@@ -426,10 +426,10 @@ jobs:
           key: ${{ steps.dependency-cache.outputs.cache-primary-key }}
 
       - name: Setup GitHub CLI
-        uses: fbrissi/github-actions/actions/setup-gh@v1
+        uses: fbrissi/github-actions/actions/setup-gh@v2
 
       - name: Load runtime environment
-        uses: fbrissi/github-actions/actions/runtime-env@v1
+        uses: fbrissi/github-actions/actions/runtime-env@v2
         with:
           env: ${{ secrets.RUNTIME_ENV }}
 
@@ -441,7 +441,7 @@ jobs:
 
       - name: Run AI QA
         id: run
-        uses: fbrissi/github-actions/actions/ai-harness@v1
+        uses: fbrissi/github-actions/actions/ai-harness@v2
         with:
           harness: ${{ steps.settings.outputs.harness }}
           prompt: ${{ steps.settings.outputs.prompt }}
@@ -545,7 +545,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Attach the QA evidence
-        uses: fbrissi/github-actions/actions/qa-evidence@v1
+        uses: fbrissi/github-actions/actions/qa-evidence@v2
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           dir: ${{ runner.temp }}/qa-evidence
@@ -652,7 +652,7 @@ jobs:
         id: handoff
         if: ${{ steps.finish.outputs.conclusion == 'neutral' && steps.app-token.outcome == 'success' }}
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/ai-delivery@v1
+        uses: fbrissi/github-actions/actions/ai-delivery@v2
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}
@@ -696,7 +696,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Join with the code review
-        uses: fbrissi/github-actions/actions/pr-gate@v1
+        uses: fbrissi/github-actions/actions/pr-gate@v2
         with:
           command: quality-join
           pr-number: ${{ inputs.pr-number }}

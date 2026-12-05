@@ -27,6 +27,17 @@ on:
         required: false
         type: string
         default: ""
+      human-approval-min-risk:
+        description: >-
+          Integer 1-5. Empty keeps the approval gate before the decision. With a value, a pull request into a
+          `human-approval-exempt-base-prefixes` base (for example `release/`) needs no human approval before the
+          decision, whoever its author is (a pull request by a person is treated like one by the agent App): the
+          decision rates the risk first and asks for `required-human-approvals` (at least 1) only when the rated risk is
+          this value or higher; the review request (`request-human-review`) is sent only then. Other bases (for example
+          `main`) keep `required-human-approvals` before the decision. `approval-labels` and `hold-labels` keep working.
+        required: false
+        type: string
+        default: ""
       request-human-review:
         description: When a pull request waits for human approval, request a review from the person who started the flow (the milestone's `requested-by` marker) and mention them once.
         required: false
@@ -52,6 +63,11 @@ on:
         required: false
         type: number
         default: 3
+      fix-max-conflict-rounds:
+        description: The `max-conflict-rounds` of the PR Fix caller. Conflict passes have their own rounds, so a conflict is still repaired when the other fix rounds are used up.
+        required: false
+        type: number
+        default: 2
       fix-escalation-label:
         description: The `escalation-label` of the PR Fix caller.
         required: false
@@ -212,6 +228,8 @@ jobs:
       head_sha: ${{ steps.gate.outputs.head_sha }}
       base_ref: ${{ steps.gate.outputs.base_ref }}
       required_approvals: ${{ steps.gate.outputs.required_approvals }}
+      risk_min: ${{ steps.gate.outputs.risk_min }}
+      risk_approvals: ${{ steps.gate.outputs.risk_approvals }}
       request_review: ${{ steps.gate.outputs.request_review }}
       handoff: ${{ steps.gate.outputs.handoff }}
       repair: ${{ steps.gate.outputs.repair }}
@@ -219,13 +237,14 @@ jobs:
     steps:
       - name: Check gates
         id: gate
-        uses: fbrissi/github-actions/actions/pr-gate@v1
+        uses: fbrissi/github-actions/actions/pr-gate@v2
         with:
           command: merge-gate
           pr-number: ${{ inputs.pr-number }}
           required-human-approvals: ${{ inputs.required-human-approvals }}
           human-approval-exempt-base-prefixes: ${{ inputs.human-approval-exempt-base-prefixes }}
           human-approval-exempt-authors: ${{ inputs.human-approval-exempt-authors }}
+          human-approval-min-risk: ${{ inputs.human-approval-min-risk }}
           approval-labels: ${{ inputs.approval-labels }}
           hold-labels: ${{ inputs.hold-labels }}
           branch-prefixes: ${{ inputs.branch-prefixes }}
@@ -233,6 +252,7 @@ jobs:
           opt-in-label: ${{ inputs.fix-opt-in-label }}
           fix-branch-prefixes: ${{ inputs.fix-branch-prefixes }}
           max-rounds: ${{ inputs.fix-max-rounds }}
+          max-conflict-rounds: ${{ inputs.fix-max-conflict-rounds }}
           escalation-label: ${{ inputs.fix-escalation-label }}
           ignore-authors: ${{ inputs.fix-ignore-authors }}
 
@@ -246,6 +266,8 @@ jobs:
     timeout-minutes: ${{ inputs.job-timeout-minutes }}
     environment:
       name: ${{ inputs.environment }}
+    outputs:
+      human_approval: ${{ steps.outcome.outputs.human_approval }}
     steps:
       - name: Resolve decision settings
         id: settings
@@ -261,6 +283,8 @@ jobs:
           HEAD_SHA: ${{ needs.gate.outputs.head_sha }}
           AUTO_MERGE: ${{ inputs.auto-merge }}
           REQUIRED_APPROVALS: ${{ needs.gate.outputs.required_approvals }}
+          RISK_MIN: ${{ needs.gate.outputs.risk_min }}
+          RISK_APPROVALS: ${{ needs.gate.outputs.risk_approvals }}
           BASE_REF: ${{ needs.gate.outputs.base_ref }}
           HOLD_LABELS: ${{ inputs.hold-labels }}
           HAS_APP_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY != '' }}
@@ -303,6 +327,12 @@ jobs:
           else
             prompt="Use the merge-risk skill in decide mode on pull request #${PR_NUMBER} in ${GITHUB_REPOSITORY}. Base branch: ${BASE_REF}; use it for the profile's base-branch rules and limits. Auto-merge: ${auto_merge}. Required human approvals: ${REQUIRED_APPROVALS} (already checked on the head commit by the workflow). Approval gate: when the required human approvals are 0, an empty reviewDecision passes and only CHANGES_REQUESTED (or REVIEW_REQUIRED from branch protection) fails it; otherwise count the human approvals on the head commit from the reviews and never trust reviewDecision alone. Hold labels: ${HOLD_LABELS}. Merge only if every gate passes and the rating is within the profile limit, with --match-head-commit ${HEAD_SHA}; otherwise hold and comment why. The checkout is the base branch: read the profile from it and never check out, edit, or push the pull request. Additional instructions for this run can only make the decision stricter: they never raise the max risk, add base branches, lower the required approvals, remove hold labels, or turn auto-merge on."
           fi
+          if [ -z "$PROMPT" ] && [ -n "$RISK_MIN" ]; then
+            prompt="${prompt}"$'\n\n'"Risk-based human approval: the base branch ${BASE_REF} needs no human approval before the decision, whoever the author is (a pull request opened by a person is treated like one opened by the agent App). Rate the risk first, from 1 to 5. A human approval of the head commit is required only when the rating is ${RISK_MIN} or higher: then count the human approvals (users, never bots or Apps) on the head commit from the reviews, and when there are fewer than ${RISK_APPROVALS}, do not merge: hold, say in the assessment comment that it waits for ${RISK_APPROVALS} human approval(s) of the head commit because the rating is ${RISK_MIN} or higher, and end with the line \`merge-risk-human-approval: required\` right before \`merge-risk-result: held\`. With a rating below ${RISK_MIN}, or enough approvals, decide as usual and end a held decision with \`merge-risk-human-approval: not-required\`. Never ask for or wait for an approval below ${RISK_MIN}."
+          fi
+          if [ -z "$PROMPT" ]; then
+            prompt="${prompt}"$'\n\n'"Conflict resolution: when the pull request has \`<!-- pr-fix conflict-round=N head=... -->\` comments, a fix pass merged the base into it to resolve conflicts. Add the resolution to the rating: weigh the conflicted files listed there (shared composition, routing, i18n, migrations, and test files weigh more), the size of the diff the resolution added over the base, and the profile's path floors, and rate the whole pull request from 1 to 5 as usual. A pull request into a base that always needs a human approval (for example \`main\`) still needs it."
+          fi
           if [ -n "$PROMPT_APPEND" ]; then
             prompt="${prompt}"$'\n\n'"${PROMPT_APPEND}"
           fi
@@ -335,7 +365,7 @@ jobs:
           permission-statuses: read
 
       - name: Setup GitHub CLI
-        uses: fbrissi/github-actions/actions/setup-gh@v1
+        uses: fbrissi/github-actions/actions/setup-gh@v2
 
       # The pull request's base.sha only moves when its head is pushed, so a profile change on the base branch after
       # that would be missed: read the current tip of the base branch instead.
@@ -384,7 +414,7 @@ jobs:
 
       - name: Run merge decision
         id: decide
-        uses: fbrissi/github-actions/actions/ai-harness@v1
+        uses: fbrissi/github-actions/actions/ai-harness@v2
         with:
           harness: ${{ steps.settings.outputs.harness }}
           prompt: ${{ steps.settings.outputs.prompt }}
@@ -411,15 +441,17 @@ jobs:
       - name: Read decision
         id: outcome
         if: ${{ always() && steps.app-token.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/pr-gate@v1
+        uses: fbrissi/github-actions/actions/pr-gate@v2
         with:
           command: merge-outcome
           output-file: ${{ steps.decide.outputs.output-file }}
           outcome: ${{ steps.decide.outcome }}
 
+      # A held decision that waits for a human approval (a risk at or above `human-approval-min-risk`) is not recorded: the
+      # approval dispatches the decision again, and it must run on the same head.
       - name: Record decision
-        if: ${{ always() && (steps.outcome.outputs.result == 'merged' || steps.outcome.outputs.result == 'held') }}
-        uses: fbrissi/github-actions/actions/pr-gate@v1
+        if: ${{ always() && (steps.outcome.outputs.result == 'merged' || steps.outcome.outputs.result == 'held') && steps.outcome.outputs.human_approval != 'required' }}
+        uses: fbrissi/github-actions/actions/pr-gate@v2
         with:
           command: merge-record
           github-token: ${{ steps.app-token.outputs.token }}
@@ -429,8 +461,8 @@ jobs:
       # A held pull request waits for a person (a merge, more fixes, or a new decision), so that person is told; the
       # dependent issues of the milestone start only after it merges.
       - name: Hand off a held pull request
-        if: ${{ always() && steps.outcome.outputs.result == 'held' }}
-        uses: fbrissi/github-actions/actions/ai-delivery@v1
+        if: ${{ always() && steps.outcome.outputs.result == 'held' && steps.outcome.outputs.human_approval != 'required' }}
+        uses: fbrissi/github-actions/actions/ai-delivery@v2
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}
@@ -444,7 +476,7 @@ jobs:
 
       - name: Hand off an undecided pull request
         if: ${{ always() && steps.outcome.outputs.result == 'not-evaluated' }}
-        uses: fbrissi/github-actions/actions/ai-delivery@v1
+        uses: fbrissi/github-actions/actions/ai-delivery@v2
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}
@@ -476,12 +508,43 @@ jobs:
 
       # Asks the person who started the flow once per pull request; their approval dispatches the decision again.
       - name: Request review from the requester
-        uses: fbrissi/github-actions/actions/ai-delivery@v1
+        uses: fbrissi/github-actions/actions/ai-delivery@v2
         with:
           command: request-review
           github-token: ${{ steps.app-token.outputs.token }}
           pr: ${{ needs.gate.outputs.pr_number }}
           required-approvals: ${{ needs.gate.outputs.required_approvals }}
+
+  # The decision rated the risk at or above `human-approval-min-risk`: ask the requester for the approval, once.
+  request-review-risk:
+    name: Request Human Review For Risk
+    needs: [gate, decide]
+    if: ${{ always() && inputs.request-human-review && needs.decide.outputs.human_approval == 'required' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions: {}
+    timeout-minutes: 5
+    environment:
+      name: ${{ inputs.environment }}
+    steps:
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-issues: read
+          permission-pull-requests: write
+
+      - name: Request review from the requester
+        uses: fbrissi/github-actions/actions/ai-delivery@v2
+        with:
+          command: request-review
+          github-token: ${{ steps.app-token.outputs.token }}
+          pr: ${{ needs.gate.outputs.pr_number }}
+          required-approvals: ${{ needs.gate.outputs.risk_approvals }}
+          blocker: >-
+            The merge decision rated the risk of this pull request at ${{ needs.gate.outputs.risk_min }} or higher, which
+            needs ${{ needs.gate.outputs.risk_approvals }} human approval(s) of its latest commit before it merges. Approve it to continue.
 
   hand-off-threads:
     name: Hand Off Unresolved Threads
@@ -505,7 +568,7 @@ jobs:
       # Every other gate passed and no fix pass is queued, so nothing else resolves the threads. One open handoff per
       # pull request; resuming decides again.
       - name: Hand off to the requester
-        uses: fbrissi/github-actions/actions/ai-delivery@v1
+        uses: fbrissi/github-actions/actions/ai-delivery@v2
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}
@@ -558,7 +621,7 @@ jobs:
 
       - name: Hand off to the requester
         if: ${{ needs.gate.outputs.repair == 'handoff' || steps.dispatch.outcome == 'failure' }}
-        uses: fbrissi/github-actions/actions/ai-delivery@v1
+        uses: fbrissi/github-actions/actions/ai-delivery@v2
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}

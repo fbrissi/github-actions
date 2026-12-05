@@ -214,6 +214,7 @@ describe('buildPrompt', () => {
     const prompt = buildPrompt(inputsFor({ task: 'orchestrate', milestone: 'JIRA:DEV-1', profile: 'docs/delivery.md' }), { hasJira: true });
     assert.match(prompt, /JIRA_BASE_URL, JIRA_EMAIL, and JIRA_API_TOKEN/);
     assert.match(prompt, /dispatching the implement workflow/);
+    assert.match(prompt, /parent issue .* is `done` once every one of its sub-issues is `done`/);
     assert.doesNotMatch(prompt, /already delivered/);
     assert.match(prompt, /- profile: docs\/delivery\.md/);
     assert.match(prompt, /repository profile \(`docs\/delivery\.md`\)/);

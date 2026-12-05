@@ -18,7 +18,7 @@ permissions: {}
 jobs:
   dispatch:
     name: PR Feedback
-    uses: fbrissi/github-actions/.github/workflows/pr-feedback-dispatch.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/pr-feedback-dispatch.yml@v2
     permissions:
       actions: write
       pull-requests: read

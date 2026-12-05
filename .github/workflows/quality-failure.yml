@@ -99,7 +99,7 @@ jobs:
       # Dispatches on the default branch, so a pull request can never change its own fixer.
       - name: Dispatch a fix pass or decide a handoff
         id: gate
-        uses: fbrissi/github-actions/actions/pr-gate@v1
+        uses: fbrissi/github-actions/actions/pr-gate@v2
         with:
           command: quality-failure
           fix-workflow: ${{ inputs.fix-workflow }}
@@ -147,7 +147,7 @@ jobs:
       # Mentions the requester and offers `/ai-resume pr-fix`; the marker keeps it to one handoff per head commit.
       - name: Hand off to a human
         if: ${{ steps.credentials.outputs.ready == 'true' }}
-        uses: fbrissi/github-actions/actions/ai-delivery@v1
+        uses: fbrissi/github-actions/actions/ai-delivery@v2
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}

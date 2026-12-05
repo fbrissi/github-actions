@@ -48,7 +48,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: fbrissi/github-actions/actions/terraform-permissions@v1
+      - uses: fbrissi/github-actions/actions/terraform-permissions@v2
         with:
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           manifest: ${{ inputs.manifest }}

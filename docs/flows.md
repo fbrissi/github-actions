@@ -109,6 +109,12 @@ sequenceDiagram
   naming the open issues with a status label it could not start (never a parent issue), instead of stopping silently.
   The next orchestrate run that finds work again resolves it. A `ready` issue that depends on one readiness leaves in
   `needs-review` can bounce between the two stages until `max-auto-dispatches` hands off.
+- A parent issue (one with sub-issues, never started, often without a status label) counts as `done` once all its
+  sub-issues are `done`: the orchestrate prompt asks the run to set it `status:done`, so the milestone pull request can
+  leave draft instead of waiting on an issue that has nothing left to do.
+- A stage that sends an issue back (for example `technical-refinement` labeling it `needs-business-refinement`) chains
+  to that stage through the follow-up of its own run. A label set any other way (a person, or a run that ended
+  without a follow-up) starts nothing; `/ai-resume` with no handoff now infers the stage from the label.
 - A blocked issue only stops itself: it gets one handoff (sub-issues share one on their parent) and the other issues
   chain on.
 - Guards: `max-auto-dispatches` per stage and `max-send-backs` to an earlier refinement (both default `3`) hand off

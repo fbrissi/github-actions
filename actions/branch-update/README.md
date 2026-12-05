@@ -15,9 +15,12 @@ secrets.
 | `suggest` | `contents: read`, `pull-requests: write` | On a `workflow_run` event (read from `GITHUB_EVENT_PATH`) that concluded `failure` and was triggered by `pull_request`, runs `plan` for each pull request of the run and, when something is behind, comments once per state (marker `<!-- branch-update-suggest head=<sha> base=<sha> source=<sha or none> -->`, skipped when a bot already posted it): it mentions `mentions`, says how many commits each branch is behind, that the failing checks may come from that, and how to run `/branch-update`, including that a step that opens a pull request stops the next one until it is merged. Other runs are ignored. Outputs `suggested`, the numbers of the pull requests commented. |
 | `command` | `contents: read`, `pull-requests: write` | On an `issue_comment` event: only a new comment on a pull request whose first line is exactly `/branch-update` (trailing spaces allowed), not written by a bot. Reacts `eyes`, checks the commenter has `write`, `maintain`, or `admin`, and runs `plan`. Replies when the permission is missing, the pull request cannot be updated, or nothing is behind; otherwise replies with the steps, the run link, and `base-skipped` when set, and outputs `run=true`, the `plan` outputs, `instructions` (the comment lines after the first), and `mentions` (the commenter first). It never updates a branch: the workflow runs Branch Update for each step. |
 | `handoff` | `contents: read`, `pull-requests: write` | After step 1 of a command: reads `base-job` (the step 1 job result), `base-result`, and `base-pull-request-url`, and outputs `run-head=true` only when step 1 succeeded or was skipped and its result is not `pull-request`. When step 1 opened a pull request, comments on the command's pull request (`pull-request`), mentioning `mention`, that step 1 opened #n and step 2 did not run, and to comment `/branch-update` again after #n is merged. |
+| `resolve-prompt` | none | Outputs `prompt`, the agent prompt that resolves a `conflict` (from `conflicts`) or an `unsafe` update (from `reason`) with a local `git merge --no-ff`, no rebase and no push, and rates the risk 1-5. `workflows-permission: write` lets it resolve `.github/workflows/**`. |
+| `resolve-decide` | none | Reads the harness output (`output-file`): outputs `resolution` (`resolved`, `failed`, or `undecided`, from the last `branch-update-resolution:` line), `risk` (the last `branch-update-risk: 1-5` line), `human` (`true` unless it resolved and the risk is below `human-min-risk`, default 4), and `reason`. |
+| `resolve-push` | `contents: write`, `pull-requests: write` (a GitHub App token, created after the agent ran) | In the checkout where the agent merged: verifies that `HEAD` is a merge commit of exactly `target-sha` and `source-sha` with a clean tree and no conflict marker in `conflicts`, that the target did not move, then fast-forwards the target (`human: false`, never forced) or pushes `branch-update/<target>-<source>-<sha>` and opens a pull request (`human: true`, or when a repository rule requires one). Outputs `result` (`resolved`, `pull-request`, `stale`, `blocked`, or `failed`) and `pull-request-url`; it also comments on the open pull requests whose head is the target. |
 | `apply` | `contents: write`, and `pull-requests: write` to open the rule-required pull request and to comment (a GitHub App token, so the update and the pull request trigger workflows) | Refuses a protected target before any write. Updates the target only when the status is `fast-forward` or `merge`, the decision is `safe`, `dry-run` is not `true`, and neither branch moved since `inspect` (`source-sha`, `target-sha`). A fast-forward updates the ref with `force: false`; a merge uses the merges API with the inspected source SHA (`chore: merge <source> into <target>`). When GitHub refuses the update with a 403 or 422 that names a rule, a protected branch, or a pull request (a ruleset that requires pull requests, for example), opens a pull request `source` → `target` whose head is the source branch itself (no new branch, nothing forced), or reuses the open one with that head and base: its body has the agent report, the inspected SHAs, a `<!-- branch-update-pull-request source=<source> target=<target> -->` marker, and the mentions; the result is `pull-request` and `pull-request-url` its URL. If GitHub also refuses the pull request, or refuses the update for another reason, the result is `blocked`. Outputs `result` and comments it on every open pull request whose head is the target, mentioning the actor and `mention` when nothing was updated directly. The step fails unless the result is `up-to-date`, `fast-forwarded`, `merged`, `dry-run`, or `pull-request`. |
 
-Nothing is ever force-pushed, conflicts are never resolved, and the agent never gets a token that can write: run
+Nothing is ever force-pushed and the safety-review agent never gets a token that can write; the optional resolving agent (`resolve-*` commands, see [Resolving conflicts](../../docs/workflows/branch-update.md#resolving-conflicts)) merges locally with a read-only token, and only `resolve-push` publishes its merge commit: run
 `inspect` and `decide` in a read-only job and `apply` in a separate job.
 
 ## Protected targets
@@ -61,20 +64,20 @@ jobs:
         with:
           fetch-depth: 0
       - id: inspect
-        uses: fbrissi/github-actions/actions/branch-update@v1
+        uses: fbrissi/github-actions/actions/branch-update@v2
         with:
           command: inspect
           source: main
           target: release/x
       - id: review
         if: ${{ steps.inspect.outputs.status == 'fast-forward' || steps.inspect.outputs.status == 'merge' }}
-        uses: fbrissi/github-actions/actions/ai-harness@v1
+        uses: fbrissi/github-actions/actions/ai-harness@v2
         with:
           prompt: ${{ steps.inspect.outputs.prompt }}
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
       - id: decide
         if: ${{ steps.review.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/branch-update@v1
+        uses: fbrissi/github-actions/actions/branch-update@v2
         with:
           command: decide
           output-file: ${{ steps.review.outputs.output-file }}
@@ -86,7 +89,7 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: fbrissi/github-actions/actions/branch-update@v1
+      - uses: fbrissi/github-actions/actions/branch-update@v2
         with:
           command: apply
           source: main
@@ -120,7 +123,7 @@ jobs:
       head-target: ${{ steps.command.outputs.head-target }}
     steps:
       - id: command
-        uses: fbrissi/github-actions/actions/branch-update@v1
+        uses: fbrissi/github-actions/actions/branch-update@v2
         with:
           command: command
           base-source: main

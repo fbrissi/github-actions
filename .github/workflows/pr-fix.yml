@@ -22,6 +22,36 @@ on:
         required: false
         type: number
         default: 3
+      max-rounds-hard:
+        description: >-
+          Hard cap of fix rounds, the extra ones past `max-rounds` included. Past `max-rounds`, the pull request is not
+          escalated at once: when its head is clean (every check, the code review, and QA green, no open thread) the
+          merge decision is dispatched instead (`merge-workflow`), otherwise a first extra round runs in diagnostic
+          mode, and each further one only when the previous round changed the head or reduced the open findings (the
+          `pr-fix-unfixed:` lines of its report). A finding that stays open in two rounds in a row stops the rounds.
+          A value not above `max-rounds` allows no extra round (the previous behavior).
+        required: false
+        type: number
+        default: 6
+      fix-escalation-model:
+        description: Claude Code model alias or full model ID of the diagnostic rounds (past `max-rounds`). Empty uses the `claude-model` of the normal rounds.
+        required: false
+        type: string
+        default: ""
+      fix-escalation-effort:
+        description: Claude Code effort level of the diagnostic rounds. Empty uses the `claude-effort` of the normal rounds.
+        required: false
+        type: string
+        default: ""
+      max-conflict-rounds:
+        description: >-
+          Conflict passes allowed before the pull request is escalated to a human. A pass on a conflicting pull request is
+          a conflict pass: it merges the base (never a rebase or force-push), resolves the conflicts, and is counted with
+          `<!-- pr-fix conflict-round=N head=<sha> -->`, apart from `max-rounds`, so conflicts never use up the rounds of
+          the review, QA, and CI fixes. The escalation lists the conflicted files.
+        required: false
+        type: number
+        default: 2
       escalation-label:
         description: Label added when `max-rounds` is reached; while it is present, no fix runs. Remove it to allow `max-rounds` more passes.
         required: false
@@ -134,15 +164,15 @@ on:
         type: string
         default: ""
       timeout-minutes:
-        description: Maximum harness run time in minutes.
+        description: Maximum harness run time in minutes. The fixer runs the checks that failed before it pushes, which takes longer than only editing.
         required: false
         type: number
-        default: 25
+        default: 40
       job-timeout-minutes:
         description: Timeout of the fix job; keep it above `timeout-minutes`.
         required: false
         type: number
-        default: 30
+        default: 45
       node-version:
         description: Node.js version installed before `install-command`. Empty skips actions/setup-node.
         required: false
@@ -196,7 +226,7 @@ on:
         required: false
     outputs:
       result:
-        description: "`fix`, `escalate`, or `skip`."
+        description: "`fix`, `escalate`, `merge` (clean head: the merge decision was dispatched instead of escalating), or `skip`."
         value: ${{ jobs.gate.outputs.action }}
 
 concurrency:
@@ -221,19 +251,52 @@ jobs:
       base_ref: ${{ steps.gate.outputs.base_ref }}
       base_sha: ${{ steps.gate.outputs.base_sha }}
       conflicting: ${{ steps.gate.outputs.conflicting }}
+      kind: ${{ steps.gate.outputs.kind }}
+      mode: ${{ steps.gate.outputs.mode }}
+      question: ${{ steps.gate.outputs.question }}
       check_run_id: ${{ steps.gate.outputs.check_run_id }}
     steps:
       - name: Check gates
         id: gate
-        uses: fbrissi/github-actions/actions/pr-gate@v1
+        uses: fbrissi/github-actions/actions/pr-gate@v2
         with:
           command: fix-gate
           pr-number: ${{ inputs.pr-number }}
           opt-in-label: ${{ inputs.opt-in-label }}
           branch-prefixes: ${{ inputs.branch-prefixes }}
           max-rounds: ${{ inputs.max-rounds }}
+          max-conflict-rounds: ${{ inputs.max-conflict-rounds }}
+          max-rounds-hard: ${{ inputs.max-rounds-hard }}
+          merge-workflow: ${{ inputs.merge-workflow }}
           escalation-label: ${{ inputs.escalation-label }}
           check-name: ${{ inputs.check-name }}
+
+  # Past `max-rounds`, a head that is clean (checks, code review, and QA) is decided instead of escalated.
+  merge:
+    name: Dispatch Merge Decision
+    needs: gate
+    if: ${{ needs.gate.outputs.action == 'merge' && inputs.merge-workflow != '' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions: {}
+    timeout-minutes: 5
+    environment:
+      name: ${{ inputs.environment }}
+    steps:
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-actions: write
+
+      - name: Dispatch the merge decision
+        uses: fbrissi/github-actions/actions/pr-gate@v2
+        with:
+          command: merge-dispatch
+          github-token: ${{ steps.app-token.outputs.token }}
+          pr-number: ${{ needs.gate.outputs.pr_number }}
+          merge-workflow: ${{ inputs.merge-workflow }}
 
   fix:
     name: Run PR Fix
@@ -251,6 +314,7 @@ jobs:
         id: settings
         env:
           ACTION: ${{ needs.gate.outputs.action }}
+          MODE: ${{ needs.gate.outputs.mode }}
           HARNESS: ${{ inputs.harness || vars.AI_HARNESS }}
           PROMPT: ${{ inputs.prompt }}
           PROMPT_APPEND: ${{ inputs.prompt-append }}
@@ -304,6 +368,16 @@ jobs:
           if [ -n "$QA_CHECK_NAME" ]; then
             prompt="${prompt}"$'\n\n'"QA runs in another job: when the newest '${QA_CHECK_NAME}' check run on the head commit failed, its output text is the QA report (gh api \"repos/${GITHUB_REPOSITORY}/commits/<head sha>/check-runs?check_name=<name, URL-encoded>\" --jq '.check_runs | sort_by(.started_at) | last | .output'). Fix each finding in it as review feedback, with a test where the area has tests, and the same pattern in sibling code paths. An acceptance criterion it reports as unmet is always fixed, never deferred. An environment finding outside the repository is not yours to fix: say so. Since QA findings have no thread, answer them in one pull request comment that lists each finding ID with its fix commit, or the reason it was not fixed. The push starts a new review and QA."
           fi
+          if [ -z "$PROMPT" ]; then
+            prompt="${prompt}"$'\n\n'"Verify before you push: run what failed on the head, not only what you changed (the failing scenario with its own filter, for example a single bddgen or Playwright scenario by name or tag, the failing unit test file, and the coverage command on the files you touched), and push only when it passes. QA and the checks often report only the first step that breaks, so after fixing a finding run the scenario or test again to find the next one in the same pass, and fix the sibling cases in the same code path. When you cannot run it (no test environment, a missing credential, a service that is not available), push only what you could verify by other means, and state in your final message what you could not run and why. A fix you did not verify is reported as unfixed, never as fixed."
+            prompt="${prompt}"$'\n\n'"Keep a ledger for the next round: a pull request comment whose first line is \`<!-- ai-pr-fix-ledger v1 -->\` (edit the same comment in place, never post a second one) with a markdown table of one row per finding: id, source, finding, attempts (round: what was tried -> result), and status (open, fixed, refused, env, or escalated), and a last line \`<!-- /ai-pr-fix-ledger -->\`. Also end your final message with one line per finding you fixed, \`pr-fix-fixed: <id>: <what you did>\`."
+          fi
+          if [ -z "$PROMPT" ] && [ "$MODE" = 'diagnostic' ]; then
+            prompt="${prompt}"$'\n\n'"This is a diagnostic round: earlier rounds did not make this pull request converge. Do not start by fixing. Read the ledger comment (\`<!-- ai-pr-fix-ledger v1 -->\`), the \`<!-- pr-fix progress ... -->\` round comments, the open threads, and the failing checks, then classify why it does not converge: environment (a limit outside the repository), false positive (the finding is wrong or already satisfied), conflicting review requirements (two findings ask for opposite things), or a scope too large for one pass. Then act on the class: refuse a finding with a reasoned reply in its thread or in one pull request comment (status refused in the ledger), ask for a new review of only the findings still open (a comment naming them), propose splitting the pull request or reverting the change that causes the findings, or fix what is a real defect. End your final message with \`pr-fix-diagnosis: <environment|false-positive|conflicting-requirements|scope>\` and, when the pull request is still stuck after your actions, one line \`pr-fix-question: <a closed question for the owner with options A) and B) and your recommendation>\` (never \"read the threads\"), in addition to the \`pr-fix-unfixed:\` lines."
+          fi
+          if [ -z "$PROMPT" ]; then
+            prompt="${prompt}"$'\n\n'"Before you stop, end your final message with one line for each finding you did not fix: \`pr-fix-unfixed: environment: <id>: <reason>\` when a limit outside the repository stops it (a test environment, a credential, or a service that cannot run the scenario), or \`pr-fix-unfixed: defect: <id>: <reason>\` when it is a defect you could not fix. Print no such line when nothing is left."
+          fi
           if [ "$CONFLICTING" = 'true' ]; then
             prompt="${prompt}"$'\n\n'"The pull request conflicts with its base branch '${BASE_REF}'. GitHub runs no checks on a conflicting head, so first merge origin/${BASE_REF} into the head branch (git merge, never rebase or force-push) and resolve every conflict from the repository context, keeping the changes of both sides, then fix the rest. The workflow fails this pass when the pushed head does not contain the base."
           fi
@@ -339,7 +413,34 @@ jobs:
           permission-pull-requests: write
 
       - name: Setup GitHub CLI
-        uses: fbrissi/github-actions/actions/setup-gh@v1
+        uses: fbrissi/github-actions/actions/setup-gh@v2
+
+      # A conflict escalation lists the conflicted files, so it needs the checkout too.
+      - uses: actions/checkout@v7
+        if: ${{ needs.gate.outputs.action == 'fix' || (needs.gate.outputs.action == 'escalate' && needs.gate.outputs.conflicting == 'true') }}
+        with:
+          ref: ${{ needs.gate.outputs.head_ref }}
+          token: ${{ steps.app-token.outputs.token }}
+          fetch-depth: 0
+
+      - name: List the conflicted files
+        id: conflicts
+        if: ${{ needs.gate.outputs.conflicting == 'true' && (needs.gate.outputs.action == 'fix' || needs.gate.outputs.action == 'escalate') }}
+        continue-on-error: true
+        env:
+          BASE_REF: ${{ needs.gate.outputs.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --quiet origin "refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          # `git merge-tree` exits 1 when the merge conflicts: the paths follow the tree id.
+          status=0
+          merged="$(git merge-tree --write-tree --name-only --no-messages HEAD "origin/${BASE_REF}")" || status=$?
+          if [ "$status" -gt 1 ]; then
+            echo "::warning::git merge-tree failed ($status); the conflicted files are not listed."
+            exit 0
+          fi
+          files="$(printf '%s\n' "$merged" | tail -n +2 | head -n 50 | tr '\n' ' ')"
+          echo "files=${files% }" >> "$GITHUB_OUTPUT"
 
       - name: Escalate to a human
         if: ${{ needs.gate.outputs.action == 'escalate' }}
@@ -347,18 +448,19 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_NUMBER: ${{ needs.gate.outputs.pr_number }}
           ESCALATION_LABEL: ${{ inputs.escalation-label }}
-          MAX_ROUNDS: ${{ inputs.max-rounds }}
+          MAX_ROUNDS: ${{ needs.gate.outputs.kind == 'conflict' && inputs.max-conflict-rounds || inputs.max-rounds }}
+          KIND_LABEL: ${{ needs.gate.outputs.kind == 'conflict' && 'conflict ' || '' }}
         run: |
           set -euo pipefail
           if [ -n "$ESCALATION_LABEL" ]; then
             gh api --silent "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/labels" -f "labels[]=${ESCALATION_LABEL}"
           fi
-          echo "skipped: escalated after ${MAX_ROUNDS} rounds" >> "$GITHUB_STEP_SUMMARY"
+          echo "skipped: escalated after ${MAX_ROUNDS} ${KIND_LABEL}rounds" >> "$GITHUB_STEP_SUMMARY"
 
       # Mentions the requester from the milestone marker and offers the `/ai-resume` command (handled by ai-resume.yml).
       - name: Hand off to a human
         if: ${{ needs.gate.outputs.action == 'escalate' }}
-        uses: fbrissi/github-actions/actions/ai-delivery@v1
+        uses: fbrissi/github-actions/actions/ai-delivery@v2
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}
@@ -367,16 +469,12 @@ jobs:
           marker: "<!-- pr-fix escalated -->"
           escalation-label: ${{ inputs.escalation-label }}
           blocker: >-
-            Automatic fixes stopped after ${{ inputs.max-rounds }} rounds without a clean pull request; read the open
-            review threads and failing checks, answer or fix what the fixer could not, then resume.
-            ${{ inputs.escalation-label != '' && format('Resuming removes the `{0}` label and allows {1} more rounds.', inputs.escalation-label, inputs.max-rounds) || '' }}
-
-      - uses: actions/checkout@v7
-        if: ${{ needs.gate.outputs.action == 'fix' }}
-        with:
-          ref: ${{ needs.gate.outputs.head_ref }}
-          token: ${{ steps.app-token.outputs.token }}
-          fetch-depth: 0
+            ${{ needs.gate.outputs.kind == 'conflict'
+            && format('Automatic conflict resolution stopped after {0} conflict rounds and the pull request still conflicts with {1}. Conflicted files: {2}. Merge {1} into the head branch (never rebase or force-push) and resolve them, keeping the changes of both sides where both belong, then resume.', inputs.max-conflict-rounds, needs.gate.outputs.base_ref, steps.conflicts.outputs.files || 'not listed (read the Files tab or the merge in the run linked below)')
+            || needs.gate.outputs.question != ''
+            && format('Automatic fixes stopped without a clean pull request, and the last diagnostic round left a question for you: {0} Answer it, then resume.', needs.gate.outputs.question)
+            || format('Automatic fixes stopped after {0} rounds (of at most {1}) without a clean pull request; read the open review threads and failing checks, answer or fix what the fixer could not, then resume.', inputs.max-rounds, inputs.max-rounds-hard) }}
+            ${{ inputs.escalation-label != '' && format('Resuming removes the `{0}` label and allows {1} more rounds.', inputs.escalation-label, needs.gate.outputs.kind == 'conflict' && inputs.max-conflict-rounds || inputs.max-rounds) || '' }}
 
       - name: Configure git identity
         id: git
@@ -455,14 +553,14 @@ jobs:
 
       - name: Load runtime environment
         if: ${{ needs.gate.outputs.action == 'fix' }}
-        uses: fbrissi/github-actions/actions/runtime-env@v1
+        uses: fbrissi/github-actions/actions/runtime-env@v2
         with:
           env: ${{ secrets.RUNTIME_ENV }}
 
       - name: Run AI fix
         id: fix
         if: ${{ needs.gate.outputs.action == 'fix' }}
-        uses: fbrissi/github-actions/actions/ai-harness@v1
+        uses: fbrissi/github-actions/actions/ai-harness@v2
         with:
           harness: ${{ steps.settings.outputs.harness }}
           prompt: ${{ steps.settings.outputs.prompt }}
@@ -471,8 +569,8 @@ jobs:
           opencode-plugins: ${{ inputs.opencode-plugins }}
           opencode-model: ${{ inputs.opencode-model || vars.OPENCODE_MODEL_PR_FIX || vars.OPENCODE_MODEL }}
           opencode-variant: ${{ inputs.opencode-variant || vars.OPENCODE_VARIANT_PR_FIX || vars.OPENCODE_VARIANT }}
-          claude-model: ${{ inputs.claude-model || vars.CLAUDE_MODEL_PR_FIX || vars.CLAUDE_MODEL }}
-          claude-effort: ${{ inputs.claude-effort || vars.CLAUDE_EFFORT_PR_FIX || vars.CLAUDE_EFFORT }}
+          claude-model: ${{ needs.gate.outputs.mode == 'diagnostic' && inputs.fix-escalation-model || inputs.claude-model || vars.CLAUDE_MODEL_PR_FIX || vars.CLAUDE_MODEL }}
+          claude-effort: ${{ needs.gate.outputs.mode == 'diagnostic' && inputs.fix-escalation-effort || inputs.claude-effort || vars.CLAUDE_EFFORT_PR_FIX || vars.CLAUDE_EFFORT }}
           rtk: ${{ vars.AI_RTK || 'true' }}
           skills: ${{ steps.settings.outputs.skills }}
           skills-ref: ${{ inputs.ai-skills-ref }}
@@ -486,15 +584,35 @@ jobs:
 
       - name: Record fix round
         if: ${{ always() && (steps.fix.outcome == 'success' || steps.fix.outcome == 'failure') }}
-        uses: fbrissi/github-actions/actions/pr-gate@v1
+        uses: fbrissi/github-actions/actions/pr-gate@v2
         with:
           command: fix-record
           github-token: ${{ steps.app-token.outputs.token }}
           pr-number: ${{ needs.gate.outputs.pr_number }}
           round: ${{ needs.gate.outputs.round }}
           max-rounds: ${{ inputs.max-rounds }}
+          max-conflict-rounds: ${{ inputs.max-conflict-rounds }}
+          kind: ${{ needs.gate.outputs.kind }}
+          mode: ${{ needs.gate.outputs.mode }}
+          output-file: ${{ steps.fix.outputs.output-file }}
+          conflict-files: ${{ steps.conflicts.outputs.files }}
           start-sha: ${{ steps.git.outputs.start_sha }}
           outcome: ${{ steps.fix.outcome }}
+
+      # A pass that ends `success` with no push leaves a red required check unexplained, and a pushless pass starts no
+      # new checks or decision: say what is left, then the follow-up dispatches the merge decision, which decides or
+      # hands the pull request off.
+      - name: Record a pass without a push
+        if: ${{ always() && steps.fix.outcome == 'success' }}
+        continue-on-error: true
+        uses: fbrissi/github-actions/actions/pr-gate@v2
+        with:
+          command: fix-no-change
+          github-token: ${{ steps.app-token.outputs.token }}
+          pr-number: ${{ needs.gate.outputs.pr_number }}
+          start-sha: ${{ steps.git.outputs.start_sha }}
+          check-name: ${{ inputs.check-name }}
+          output-file: ${{ steps.fix.outputs.output-file }}
 
       - name: Verify no force-push
         if: ${{ always() && (steps.fix.outcome == 'success' || steps.fix.outcome == 'failure') }}
@@ -535,7 +653,7 @@ jobs:
       checks: write
     steps:
       - name: Complete check run
-        uses: fbrissi/github-actions/actions/pr-gate@v1
+        uses: fbrissi/github-actions/actions/pr-gate@v2
         with:
           command: fix-finish
           result: ${{ needs.fix.result }}
@@ -567,7 +685,7 @@ jobs:
       # One dispatch per pass, so max-rounds bounds it; a merge decision never dispatches a fix.
       - name: Dispatch the merge decision
         if: ${{ needs.fix.result == 'success' }}
-        uses: fbrissi/github-actions/actions/pr-gate@v1
+        uses: fbrissi/github-actions/actions/pr-gate@v2
         with:
           command: merge-dispatch
           github-token: ${{ steps.app-token.outputs.token }}
@@ -577,7 +695,7 @@ jobs:
       # A failed pass would otherwise leave the pull request waiting with no sign of it.
       - name: Hand off a failed pass
         if: ${{ needs.fix.result != 'success' }}
-        uses: fbrissi/github-actions/actions/ai-delivery@v1
+        uses: fbrissi/github-actions/actions/ai-delivery@v2
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}

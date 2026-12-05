@@ -68,6 +68,10 @@ inputs:
     description: Multiline `state=label` overrides of the status labels (default `status:<state>`).
     required: false
     default: ""
+  resume-label-stages:
+    description: "`resume`: multiline `label=stage` lines (for example `nfse:aguardando-resposta=business-refinement`). On an issue with no open handoff, `/ai-resume` without a stage resumes the stage of the label it finds (the label is removed once the stage is dispatched). It also infers `business-refinement` from `status:needs-business-refinement`, `technical-refinement` from `status:needs-technical-refinement`, and the stage that answers a blocked status; several labels that name different stages ask for the stage as before."
+    required: false
+    default: ""
   stage-workflows:
     description: Multiline `stage=workflow file` overrides of the stage callers (defaults `ai-<stage>.yml`, `pr-fix.yml`, and `merge-decision.yml`).
     required: false
@@ -169,6 +173,7 @@ runs:
         AI_DELIVERY_MARKER: ${{ inputs.marker }}
         AI_DELIVERY_STATUS_LABELS: ${{ inputs.status-labels }}
         AI_DELIVERY_STAGE_WORKFLOWS: ${{ inputs.stage-workflows }}
+        AI_DELIVERY_RESUME_LABEL_STAGES: ${{ inputs.resume-label-stages }}
         AI_DELIVERY_MAX_AUTO_DISPATCHES: ${{ inputs.max-auto-dispatches }}
         AI_DELIVERY_MAX_SEND_BACKS: ${{ inputs.max-send-backs }}
         AI_DELIVERY_PROJECT: ${{ inputs.project }}

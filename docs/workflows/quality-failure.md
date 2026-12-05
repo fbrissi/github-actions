@@ -38,7 +38,7 @@ permissions: {}
 
 jobs:
   quality-failure:
-    uses: fbrissi/github-actions/.github/workflows/quality-failure.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/quality-failure.yml@v2
     permissions:
       actions: write
       checks: read

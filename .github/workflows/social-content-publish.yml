@@ -225,7 +225,7 @@ jobs:
       - name: Find approved batches
         id: pending
         if: ${{ steps.mode.outputs.mode == 'sweep' }}
-        uses: fbrissi/github-actions/actions/social-content@v1
+        uses: fbrissi/github-actions/actions/social-content@v2
         with:
           command: pending
           github-token: ${{ github.token }}
@@ -282,7 +282,7 @@ jobs:
       - name: Check approval
         id: gate
         if: ${{ needs.select.outputs.mode == 'approve' }}
-        uses: fbrissi/github-actions/actions/social-content@v1
+        uses: fbrissi/github-actions/actions/social-content@v2
         with:
           command: gate
           github-token: ${{ steps.app-token.outputs.token || github.token }}
@@ -294,7 +294,7 @@ jobs:
       - name: Check issue
         id: target
         if: ${{ needs.select.outputs.mode != 'approve' }}
-        uses: fbrissi/github-actions/actions/social-content@v1
+        uses: fbrissi/github-actions/actions/social-content@v2
         with:
           command: target
           github-token: ${{ steps.app-token.outputs.token || github.token }}
@@ -336,7 +336,7 @@ jobs:
       - name: Fetch publisher scripts
         id: skills
         if: ${{ steps.resolved.outputs.allowed == 'true' }}
-        uses: fbrissi/github-actions/actions/social-content@v1
+        uses: fbrissi/github-actions/actions/social-content@v2
         with:
           command: fetch-skills
           skills: social-review facebook-publish instagram-publish youtube-publish linkedin-publish
@@ -345,7 +345,7 @@ jobs:
       - name: Publish
         id: publish
         if: ${{ steps.skills.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/social-content@v1
+        uses: fbrissi/github-actions/actions/social-content@v2
         env:
           GOOGLE_DRIVE_CLIENT_ID: ${{ inputs.google-drive-client-id || vars.GOOGLE_DRIVE_CLIENT_ID || secrets.GOOGLE_DRIVE_CLIENT_ID }}
           GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
@@ -390,7 +390,7 @@ jobs:
       - name: Save state
         id: save
         if: ${{ always() && steps.skills.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/social-content@v1
+        uses: fbrissi/github-actions/actions/social-content@v2
         env:
           GOOGLE_DRIVE_CLIENT_ID: ${{ inputs.google-drive-client-id || vars.GOOGLE_DRIVE_CLIENT_ID || secrets.GOOGLE_DRIVE_CLIENT_ID }}
           GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
@@ -406,7 +406,7 @@ jobs:
 
       - name: Report
         if: ${{ always() && steps.resolved.outputs.allowed == 'true' }}
-        uses: fbrissi/github-actions/actions/social-content@v1
+        uses: fbrissi/github-actions/actions/social-content@v2
         with:
           command: report
           github-token: ${{ steps.app-token.outputs.token || github.token }}

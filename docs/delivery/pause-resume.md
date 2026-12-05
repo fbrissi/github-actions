@@ -45,8 +45,15 @@ maintain, or admin permission. It then:
 1. reacts with `eyes` on the command,
 2. picks the target: the named stage (its newest handoff here, or the issue or pull request itself when there is
    none), else the newest open handoff posted by the agent App bot (or one of `trusted-bots`). On a sub-issue without
-   an open handoff of its own, the open handoff of its parent that lists it. With neither, it replies with the list of
-   stages and dispatches nothing. Only a handoff of the agent App itself may name the workflow it resumes; one of
+   an open handoff of its own, the open handoff of its parent that lists it. With neither, on an issue (not a pull
+   request) it infers the stage from the issue's labels: `status:needs-business-refinement` ->
+   `business-refinement`, `status:needs-technical-refinement` -> `technical-refinement`, a blocked status
+   (`status:business-blocked`, `status:technical-blocked`) -> the stage that answers it, and the labels of the
+   `resume-label-stages` input of `ai-resume.yml` (`label=stage` lines, for example
+   `nfse:aguardando-resposta=business-refinement`; the label is removed once the stage is dispatched), and the reply
+   says which label it used. Labels that name different stages, or none, are ambiguous: it replies with the list of
+   stages and dispatches nothing, so `/ai-resume <stage>` still names it. The labels use the `status-labels` input,
+   like the rest of the flow. Only a handoff of the agent App itself may name the workflow it resumes; one of
    `trusted-bots` resumes its stage's configured workflow,
 3. marks the handoff `state=resumed` (`Resumed by @<login>`) before dispatching, so a second command finds nothing
    open; runs are serialized per issue or pull request. From a sub-issue, the parent's handoff only drops that
@@ -56,7 +63,9 @@ maintain, or admin permission. It then:
    `<!-- merge-decision redecide -->` comment when it is `merge-decision` (one new decision on the current head even
    when it was decided before), and resets the milestone's automatic dispatch counters,
 5. dispatches the stage caller (the workflow named in the marker, else `stage-workflows`) on the default branch with
-   `milestone`, `issue`, `jira_key`, `branch`, `base_branch`, or `pr_number`, `requested_by`, and `instructions`. A
+   the **current** milestone of the issue or pull request being resumed (the `milestone` of the marker is ignored when it
+   differs, since a renamed or renumbered milestone leaves handoffs with its old title; the reply and the run summary
+   say so), and `milestone`, `issue`, `jira_key`, `branch`, `base_branch`, or `pr_number`, `requested_by`, and `instructions`. A
    parent's handoff resumes its stage once for the milestone, with an instruction line naming the listed sub-issues;
    from a sub-issue, the stage runs scoped to that `issue`. Either way only the resumed issues re-enter the chain (the
    stage takes only issues whose questions were answered), and issues that depend on them start once they are done,
@@ -103,7 +112,7 @@ permissions: {}
 jobs:
   resume:
     if: ${{ startsWith(github.event.comment.body, '/ai-resume') }}
-    uses: fbrissi/github-actions/.github/workflows/ai-resume.yml@v1
+    uses: fbrissi/github-actions/.github/workflows/ai-resume.yml@v2
     with:
       trusted-bots: my-fixer-app[bot] # the PR Fix App, when it is not the agent App
     secrets:

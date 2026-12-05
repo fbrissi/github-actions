@@ -3,9 +3,9 @@
 Do these once per repository, in this order:
 
 1. **Releases.** Tag `fbrissi/ai-skills` first (the agents and skills, pinned by `ai-skills-ref`, default
-   `v0.24.0`), then release this repository: the reusable workflows call `actions/ai-task@v1` and
-   `actions/ai-delivery@v1`, so a workflow only works once a `v1` release contains those actions. Callers then use
-   `@v1` (or a pinned `@v1.8.0`).
+   `v0.24.0`), then release this repository: the reusable workflows call `actions/ai-task@v2` and
+   `actions/ai-delivery@v2`, so a workflow only works once a `v2` release contains those actions. Callers then use
+   `@v2` (or a pinned `@v2.0.0`).
 2. **GitHub App** for the agent, installed on the repository, with these repository permissions:
    `Contents`, `Issues`, `Pull requests`, and `Actions` (read and write; `Actions: write` dispatches the next stage,
    the implement runs, and resumes), `Metadata` (read), plus `Organization projects` (read and write) on an
