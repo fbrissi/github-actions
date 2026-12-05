@@ -2,7 +2,12 @@
 # Verifies the merge commit the resolving agent made locally and publishes it: a direct fast-forward push of the target
 # when the risk is low, a pull request from a new branch otherwise (or when a repository rule requires one). Never
 # forces a ref. Inputs come from the environment: GH_TOKEN, GITHUB_REPOSITORY, SOURCE, TARGET, SOURCE_SHA, TARGET_SHA,
-# CONFLICTS, HUMAN (`true` always opens a pull request), RISK, MENTION, REPORT_FILE, RUN_URL.
+# CONFLICTS, HUMAN (`true` always opens a pull request), RISK, MENTION, REPORT_FILE, RUN_URL, and optionally PUSH_URL
+# (default: the repository over HTTPS).
+#
+# The agent controlled the checkout, so its `.git` (config, hooks, filters) is never trusted: git never runs there with
+# the token. The agent's HEAD commit is fetched into a fresh repository (no templates, no system or global config) and
+# verified and pushed from there. Only committed content is published, so the state of the agent's work tree is not read.
 set -euo pipefail
 
 : "${GH_TOKEN:?}" "${GITHUB_REPOSITORY:?}" "${SOURCE:?}" "${TARGET:?}" "${SOURCE_SHA:?}" "${TARGET_SHA:?}"
@@ -13,6 +18,8 @@ MENTION="${MENTION:-}"
 REPORT_FILE="${REPORT_FILE:-}"
 RUN_URL="${RUN_URL:-}"
 OUTPUT="${GITHUB_OUTPUT:-/dev/null}"
+PUSH_URL="${PUSH_URL:-https://github.com/${GITHUB_REPOSITORY}.git}"
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 
 emit() {
   echo "result=$1" >> "$OUTPUT"
@@ -20,29 +27,38 @@ emit() {
   echo "$3"
 }
 
-# The merge commit must be exactly target + source, with a clean tree and no conflict markers left in the conflicted files.
-read -r _ first second extra <<< "$(git rev-list --parents -n 1 HEAD)"
+# Take the agent's HEAD commit into a fresh repository. Reading the agent's repository here runs no hook or filter: only
+# `git-upload-pack` runs there, and it ignores the repository's own `uploadpack.*` command settings.
+workspace="$PWD"
+clean="$(mktemp -d)"
+trap 'rm -rf "$clean"' EXIT
+git init -q --bare --template= "$clean"
+if ! git -C "$clean" fetch -q --no-tags "$workspace" HEAD 2> /dev/null; then
+  emit failed '' "Could not read the agent's HEAD; nothing was pushed."
+  exit 0
+fi
+head_sha="$(git -C "$clean" rev-parse --verify 'FETCH_HEAD^{commit}')"
+clean_git() { git -C "$clean" "$@"; }
+
+# The merge commit must be exactly target + source, with no conflict markers left in the conflicted files.
+read -r _ first second extra <<< "$(clean_git rev-list --parents -n 1 "$head_sha")"
 if [ "$first" != "$TARGET_SHA" ] || [ "$second" != "$SOURCE_SHA" ] || [ -n "${extra:-}" ]; then
   emit failed '' "The agent's HEAD is not a merge commit of ${TARGET_SHA} and ${SOURCE_SHA}; nothing was pushed."
   exit 0
 fi
-if [ -n "$(git status --porcelain)" ]; then
-  emit failed '' 'The work tree is not clean after the merge commit; nothing was pushed.'
-  exit 0
-fi
 if [ -n "$CONFLICTS" ]; then
   # shellcheck disable=SC2086
-  if git grep -lE '^(<<<<<<<|>>>>>>>) ' HEAD -- $CONFLICTS > /dev/null 2>&1; then
+  if clean_git grep -lE '^(<<<<<<<|>>>>>>>) ' "$head_sha" -- $CONFLICTS > /dev/null 2>&1; then
     emit failed '' 'A conflict marker is still in a conflicted file; nothing was pushed.'
     exit 0
   fi
 fi
 
 auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
-push() { git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" push origin "$@" 2>&1; }
+push() { clean_git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" push "$PUSH_URL" "$@" 2>&1; }
 
 # The target must not have moved since the inspection.
-current="$(git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" ls-remote origin "refs/heads/${TARGET}" | cut -f1)"
+current="$(clean_git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" ls-remote "$PUSH_URL" "refs/heads/${TARGET}" | cut -f1)"
 if [ "$current" != "$TARGET_SHA" ]; then
   emit stale '' "${TARGET} moved to ${current:-nothing} since it was inspected (${TARGET_SHA}); run it again."
   exit 0
@@ -52,7 +68,6 @@ report=''
 if [ -n "$REPORT_FILE" ] && [ -f "$REPORT_FILE" ]; then
   report="$(head -c 6000 "$REPORT_FILE")"
 fi
-head_sha="$(git rev-parse HEAD)"
 files="${CONFLICTS:-none}"
 
 notify() {
@@ -64,7 +79,7 @@ notify() {
 }
 
 if [ "$HUMAN" != 'true' ]; then
-  if out="$(push "HEAD:refs/heads/${TARGET}")"; then
+  if out="$(push "${head_sha}:refs/heads/${TARGET}")"; then
     emit resolved '' "Resolved the conflicts of ${SOURCE} into ${TARGET} (risk ${RISK}): merge commit ${head_sha}."
     notify "<!-- branch-update source=${SOURCE} target=${TARGET} -->
 \`${SOURCE}\` → \`${TARGET}\`: the agent resolved the conflicts (${files}) with a merge commit ${head_sha:0:7}, risk ${RISK} of 5. ${RUN_URL:+Run: ${RUN_URL}}"
@@ -78,7 +93,7 @@ if [ "$HUMAN" != 'true' ]; then
 fi
 
 branch="branch-update/${TARGET//\//-}-${SOURCE//\//-}-${head_sha:0:7}"
-if ! out="$(push "HEAD:refs/heads/${branch}")"; then
+if ! out="$(push "${head_sha}:refs/heads/${branch}")"; then
   emit blocked '' "GitHub refused the push of ${branch}: ${out}"
   exit 0
 fi

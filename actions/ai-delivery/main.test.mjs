@@ -926,6 +926,17 @@ describe('resume', () => {
       assert.ok(api.calls.some((call) => call.method === 'DELETE' && /nfse%3Aaguardando-resposta$/.test(call.path)));
     });
 
+    it('keeps the label that names the stage when the dispatch fails, so a retry still finds it', async () => {
+      const configured = ctxFor({ 'bot-login': 'agent[bot]', 'resume-label-stages': 'nfse:aguardando-resposta=business-refinement' });
+      const api = fakeApi([
+        ['POST', /dispatches$/, () => { throw Object.assign(new Error('POST dispatches failed with 403: Forbidden'), { status: 403 }); }],
+        ...issueRoutes()
+      ]);
+      await assert.rejects(resume(configured, api, silent, issueEvent(['nfse:aguardando-resposta'])));
+      assert.equal(api.calls.some((call) => call.method === 'DELETE'), false, 'the label was removed before the dispatch');
+      assert.match(posts(api, /issues\/7\/comments$/).at(-1).body.body, /could not dispatch/);
+    });
+
     it('keeps asking for the stage when the labels are ambiguous or absent, and on a pull request', async () => {
       const configured = ctxFor({ 'bot-login': 'agent[bot]', 'resume-label-stages': 'nfse:aguardando-resposta=business-refinement' });
       for (const labels of [[], ['bug'], ['status:needs-business-refinement', 'status:needs-technical-refinement']]) {

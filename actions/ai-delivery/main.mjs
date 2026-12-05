@@ -1144,14 +1144,6 @@ export async function resume(ctx, api, log, event) {
 
   if (inferred) {
     summary.push(`Inferred ${named} from the \`${inferred.label}\` label of #${target}.`);
-    for (const label of inferred.remove) {
-      try {
-        await api.request('DELETE', `/repos/${repo}/issues/${target}/labels/${encodeURIComponent(label)}`);
-        summary.push(`Removed ${label} from #${target}.`);
-      } catch (error) {
-        if (error.status !== 404) throw error;
-      }
-    }
   }
   if (fields.stage === 'pr-fix' && fields.label && fields.pr) {
     try {
@@ -1193,6 +1185,16 @@ export async function resume(ctx, api, log, event) {
   try {
     const dispatched = await dispatchWorkflow(api, repo, workflow, ref, inputs, log);
     const link = dispatched.url || `${ctx.serverUrl}/${repo}/actions/workflows/${workflow}`;
+    // After the dispatch: when it fails, the label that names the stage stays, so a retry still finds it.
+    for (const label of inferred?.remove ?? []) {
+      try {
+        await api.request('DELETE', `/repos/${repo}/issues/${target}/labels/${encodeURIComponent(label)}`);
+        summary.push(`Removed ${label} from #${target}.`);
+      } catch (error) {
+        // The workflow is already running: a failed removal is reported, never turned into "could not dispatch".
+        if (error.status !== 404) summary.push(`Could not remove ${label} from #${target}: ${error.message}`);
+      }
+    }
     if (handoff && closes) {
       await api.request('PATCH', `/repos/${repo}/issues/comments/${handoff.id}`, { body: setHandoffState(originalBody, 'resumed', `Resumed by ${by} -> ${link}`) });
     }

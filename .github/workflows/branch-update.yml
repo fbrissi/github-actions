@@ -273,7 +273,8 @@ jobs:
           protected-targets: ${{ inputs.protected-targets }}
 
   # Runs only when the update was refused for a conflict or an unsafe verdict. The agent has a read-only token and merges
-  # locally; the App token that pushes is created after it ran and is never in its environment.
+  # locally; the App token that pushes is created after it ran and is never in its environment. `resolve-push` does not run git
+  # in the agent's `.git` (it could hold planted config or hooks): it fetches the agent's HEAD commit into a fresh repository.
   resolve:
     name: Resolve Conflicts
     needs: [inspect, apply]

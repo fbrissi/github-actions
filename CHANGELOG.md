@@ -8,7 +8,12 @@ merging a pull request that adds one tags the release and moves the major tag.
 
 ## v1.47.0
 
-All new inputs are optional and keep today's behavior when absent, so callers on `@v1` need no change.
+Most new inputs are optional and keep today's behavior when absent. The `pr-fix` and `pr-gate` defaults below do change
+for callers on `@v1` without any input: `max-rounds-hard` defaults to 6, so up to 3 extra AI rounds run past
+`max-rounds` where the pull request used to escalate at once; a clean head gets the merge decision dispatched
+(`pr-gate` `action` gains the value `merge`, which a caller that switches on `fix`, `escalate`, and `skip` must handle);
+`timeout-minutes` goes 25 -> 40 and `job-timeout-minutes` 30 -> 45; the fixer prompt is longer and always keeps the
+ledger comment. Set `max-rounds-hard` equal to `max-rounds` and the old timeouts for the previous behavior.
 
 - **pr-fix, pr-gate:** rounds with a progress budget. New `max-rounds-hard` (default 6), `fix-escalation-model`, and
   `fix-escalation-effort`. Past `max-rounds` a pull request is no longer escalated at once: a head whose checks, code
@@ -42,7 +47,8 @@ All new inputs are optional and keep today's behavior when absent, so callers on
   are left and rates the risk of the resolution (conflicted files, diff size, path floors).
 - **branch-update:** new `resolve-conflicts` and `resolve-human-min-risk` (also in `branch-update-command.yml`). A
   `conflict` or `unsafe` update goes to a resolving agent that merges locally (merge commit, never a rebase or a
-  force-push) with a read-only token, rates the risk 1-5, and a new `resolve-push` step verifies the merge commit and
+  force-push) with a read-only token, rates the risk 1-5, and a new `resolve-push` step verifies the merge commit (fetched into a
+  fresh repository: git never runs in the agent's `.git`, where it could plant config or hooks) and
   fast-forwards the target, or opens a pull request for a person at a risk at or above the threshold. Protected targets
   and the default branch are never resolved. New `branch-update` commands `resolve-prompt`, `resolve-decide`, and
   `resolve-push`, new result `resolved`. The lines after `/branch-update` (CRLF and blank lines included) reach both

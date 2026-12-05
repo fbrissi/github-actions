@@ -747,7 +747,7 @@ describe('resolve', () => {
       writeFileSync(output, '');
       execFileSync('bash', [script], {
         cwd: checkout,
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_TOKEN: 'token', GITHUB_REPOSITORY: 'o/r', GITHUB_OUTPUT: output, SOURCE: 'main', TARGET: 'release/x', HUMAN: 'false', RISK: '2', CONFLICTS: 'a.txt', ...values },
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_TOKEN: 'token', GITHUB_REPOSITORY: 'o/r', PUSH_URL: join(root, 'origin.git'), GITHUB_OUTPUT: output, SOURCE: 'main', TARGET: 'release/x', HUMAN: 'false', RISK: '2', CONFLICTS: 'a.txt', ...values },
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe']
       });
@@ -763,7 +763,7 @@ describe('resolve', () => {
       assert.equal(git(root, '--git-dir', 'origin.git', 'rev-list', '--parents', '-n', '1', 'release/x').split(' ').length, 3);
     });
 
-    it('refuses what is not a merge commit of the inspected commits, a dirty tree, and a conflict marker', () => {
+    it('refuses what is not a merge commit of the inspected commits and a conflict marker, and publishes only the commit, not a dirty tree', () => {
       const { checkout, sourceSha, targetSha } = setup();
       const values = { SOURCE_SHA: sourceSha, TARGET_SHA: targetSha };
       assert.equal(run(checkout, values).result, 'failed');
@@ -773,7 +773,8 @@ describe('resolve', () => {
       git(checkout, 'reset', '-q', '--hard', targetSha);
       mergeIn(checkout);
       writeFileSync(join(checkout, 'stray.txt'), 'x');
-      assert.equal(run(checkout, values).result, 'failed');
+      assert.equal(run(checkout, values).result, 'resolved');
+      assert.throws(() => git(root, '--git-dir', 'origin.git', 'cat-file', '-e', 'release/x:stray.txt'));
     });
 
     it('stops as stale when the target moved since the inspection', () => {
