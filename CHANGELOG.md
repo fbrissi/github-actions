@@ -6,6 +6,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v1.47.0
+
+All new inputs are optional and keep today's behavior when absent, so callers on `@v1` need no change.
+
+- **merge-decision, pr-gate, ai-delivery:** risk-based human approval. New `human-approval-min-risk` (1-5). With it, a
+  pull request into a `human-approval-exempt-base-prefixes` base is decided with no approval first, whoever its author
+  is (a person's pull request is treated like the agent App's); the agent rates the risk and the human approval of the
+  head (`required-human-approvals`, at least 1) is asked only at that rating or higher, through a new **Request Human
+  Review For Risk** job. Such a held decision is not recorded, so the approval decides the same head again. `main` and
+  other bases keep the approval before the decision; `approval-labels` and `hold-labels` keep working. New
+  `merge-outcome` output `human_approval`, `merge-gate` outputs `risk_min` and `risk_approvals`, and a `blocker` input
+  text for `ai-delivery` `request-review`.
+- **pr-fix, pr-gate:** a pass that ends `success` without pushing while a check is still red now posts
+  `<!-- pr-fix no-change -->` with the red checks and an `environment`, `defect`, `mixed`, or `unclassified`
+  classification (the prompt asks for `pr-fix-unfixed:` lines), new `pr-gate` command `fix-no-change`; the follow-up
+  then dispatches the merge decision, which decides or hands off.
+- **pr-fix, merge-decision, pr-gate:** conflict rounds. New `max-conflict-rounds` (default 2, `fix-max-conflict-rounds`
+  in `merge-decision`): a pass on a conflicting pull request is counted with
+  `<!-- pr-fix conflict-round=N head=<sha> -->` apart from `max-rounds`, and never uses it up; at the limit it escalates
+  with a handoff that lists the conflicted files. The merge decision dispatches a conflict pass while conflict rounds
+  are left and rates the risk of the resolution (conflicted files, diff size, path floors).
+- **branch-update:** new `resolve-conflicts` and `resolve-human-min-risk` (also in `branch-update-command.yml`). A
+  `conflict` or `unsafe` update goes to a resolving agent that merges locally (merge commit, never a rebase or a
+  force-push) with a read-only token, rates the risk 1-5, and a new `resolve-push` step verifies the merge commit and
+  fast-forwards the target, or opens a pull request for a person at a risk at or above the threshold. Protected targets
+  and the default branch are never resolved. New `branch-update` commands `resolve-prompt`, `resolve-decide`, and
+  `resolve-push`, new result `resolved`. The lines after `/branch-update` (CRLF and blank lines included) reach both
+  agents, now covered by tests and documented.
+- **ai-resume, ai-delivery:** `/ai-resume` resumes in the current milestone of the issue or pull request and ignores a
+  handoff's `milestone=` when it differs (a renamed milestone left stale handoffs). With no handoff and no stage named,
+  on an issue it infers the stage from `status:needs-business-refinement`, `status:needs-technical-refinement`, a
+  blocked status, or the new `resume-label-stages` input (`label=stage` lines, the label is removed); ambiguous labels
+  still ask for the stage. `ai-resume.yml` also takes `status-labels`.
+- **ai-task:** the `orchestrate` prompt tells the run that a parent issue counts as `done` once all of its sub-issues
+  are, and to set it `status:done`, so parent issues without a status stop holding the milestone pull request in draft.
+
 ## v1.46.1
 
 - **Docs:** the README is now a short entry point (catalog, comment commands, and links). The per-workflow reference,

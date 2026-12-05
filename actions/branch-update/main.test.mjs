@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { apply, branches, command, decide, envName, handoff, inspect, isRuleRefusal, main, parseBranchUpdateCommand, plan, protectedReason, responsible, runGit, suggest } from './main.mjs';
+import { apply, branches, buildResolvePrompt, command, decide, envName, handoff, inspect, isRuleRefusal, main, parseBranchUpdateCommand, plan, protectedReason, resolveDecide, resolvePrompt, responsible, runGit, suggest } from './main.mjs';
 
 let root;
 let work;
@@ -551,6 +552,11 @@ describe('plan, suggest, and command', () => {
   describe('command', () => {
     const event = (body = '/branch-update', user = { login: 'filipe', type: 'User' }, issue = { number: 7, pull_request: {} }) => ({ action: 'created', comment: { id: 99, body, user }, issue });
 
+    it('passes every line after the command on as instructions, even with CRLF, blank lines, and indentation', () => {
+      const body = '/branch-update\r\nKeep both sides of ApiComposition.ts.\r\n\r\n  - renumber the migration\r\nand rerun the tests\r\n';
+      assert.deepEqual(parseBranchUpdateCommand(body), { instructions: 'Keep both sides of ApiComposition.ts.\n\n  - renumber the migration\nand rerun the tests' });
+    });
+
     it('matches only `/branch-update` alone on the first line', () => {
       assert.deepEqual(parseBranchUpdateCommand('/branch-update'), { instructions: '' });
       assert.deepEqual(parseBranchUpdateCommand('/branch-update  \r\nkeep the lock file\nand the migrations'), { instructions: 'keep the lock file\nand the migrations' });
@@ -669,6 +675,127 @@ describe('plan, suggest, and command', () => {
       assert.equal(result.outputs['run-head'], 'false');
       assert.match(result.warnings[0], /Could not comment the handoff on pull request #7/);
       await assert.rejects(handoff(step({ 'pull-request': '' }), api), /Invalid pull request number/);
+    });
+  });
+});
+
+describe('resolve', () => {
+  const dir = dirname(fileURLToPath(import.meta.url));
+  const script = join(dir, 'resolve-push.sh');
+
+  it('asks the agent for a merge commit, never a rebase or a push, with the conflicted files and the risk', () => {
+    const prompt = buildResolvePrompt({ repo: 'o/r', source: 'main', target: 'release/x', conflicts: 'src/a.ts docs/b.md', reason: '', workflows: '' });
+    assert.match(prompt, /merges in 2 file\(s\)|conflicts in 2 file\(s\): `src\/a\.ts`, `docs\/b\.md`/);
+    assert.match(prompt, /git merge --no-ff origin\/main/);
+    assert.match(prompt, /Never rebase, squash, cherry-pick, amend, reset, or force anything/);
+    assert.match(prompt, /Never push/);
+    assert.match(prompt, /may not update `\.github\/workflows\/\*\*`/);
+    assert.match(prompt, /branch-update-resolution: resolved.*branch-update-risk: <1-5>/s);
+    assert.match(buildResolvePrompt({ repo: 'o/r', source: 'main', target: 't', conflicts: '', reason: 'migration generators diverge', workflows: 'write' }), /judged the plain update unsafe:\n\nmigration generators diverge[\s\S]*may update `\.github\/workflows/);
+    assert.match(resolvePrompt({ repo: 'o/r', source: 'main', target: 'release/x', conflicts: 'a' }).outputs.prompt, /Bring branch `main` into branch `release\/x`/);
+  });
+
+  it('asks a person for a resolution at or above the threshold, without a risk, or that failed', () => {
+    const decideText = (text, extra = {}) => {
+      const file = join(root, 'out.txt');
+      writeFileSync(file, text);
+      return resolveDecide({ 'output-file': file, ...extra }).outputs;
+    };
+    assert.deepEqual(decideText('Merged.\nbranch-update-resolution: resolved\nbranch-update-risk: 2\n'), { resolution: 'resolved', risk: '2', human: 'false', reason: 'Merged.' });
+    assert.equal(decideText('branch-update-resolution: resolved\nbranch-update-risk: 4').human, 'true');
+    assert.equal(decideText('branch-update-resolution: resolved\nbranch-update-risk: 4', { 'human-min-risk': '5' }).human, 'false');
+    assert.equal(decideText('branch-update-resolution: resolved').human, 'true');
+    assert.deepEqual([decideText('branch-update-resolution: failed\nbranch-update-risk: 1').resolution, decideText('branch-update-resolution: failed\nbranch-update-risk: 1').human], ['failed', 'true']);
+    assert.deepEqual([decideText('nothing').resolution, decideText('nothing').human], ['undecided', 'true']);
+    assert.equal(decideText('**branch-update-resolution: resolved**\n**branch-update-risk: 3**').risk, '3');
+    assert.throws(() => resolveDecide({ 'output-file': '', 'human-min-risk': '9' }), /1 to 5/);
+  });
+
+  describe('resolve-push.sh', () => {
+    // Both branches change a.txt, so the merge conflicts; the agent's resolution is a merge commit made in the checkout.
+    const setup = () => {
+      git(work, 'checkout', '-q', 'main');
+      commit('a.txt', 'main\n', 'feat: main change');
+      push('main');
+      git(work, 'checkout', '-q', 'release/x');
+      commit('a.txt', 'release\n', 'feat: release change');
+      push('release/x');
+      const checkout = join(root, 'resolved');
+      git(root, 'clone', '-q', join(root, 'origin.git'), 'resolved');
+      git(checkout, 'config', 'user.email', 'test@example.com');
+      git(checkout, 'config', 'user.name', 'Test');
+      const sourceSha = git(checkout, 'rev-parse', 'origin/main');
+      const targetSha = git(checkout, 'rev-parse', 'origin/release/x');
+      git(checkout, 'checkout', '-q', '--detach', targetSha);
+      return { checkout, sourceSha, targetSha };
+    };
+    const mergeIn = (checkout, content = 'both\n') => {
+      try { git(checkout, 'merge', '--no-ff', '-q', 'origin/main'); } catch { /* conflicts expected */ }
+      writeFileSync(join(checkout, 'a.txt'), content);
+      git(checkout, 'add', 'a.txt');
+      git(checkout, 'commit', '-q', '-m', 'chore: merge main into release/x');
+    };
+    const stubs = () => {
+      const bin = join(root, 'bin');
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(bin, 'gh'), '#!/bin/sh\nexit 0\n');
+      chmodSync(join(bin, 'gh'), 0o755);
+      return bin;
+    };
+    const run = (checkout, values, bin = stubs()) => {
+      const output = join(root, 'github-output');
+      writeFileSync(output, '');
+      execFileSync('bash', [script], {
+        cwd: checkout,
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_TOKEN: 'token', GITHUB_REPOSITORY: 'o/r', GITHUB_OUTPUT: output, SOURCE: 'main', TARGET: 'release/x', HUMAN: 'false', RISK: '2', CONFLICTS: 'a.txt', ...values },
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      return Object.fromEntries(readFileSync(output, 'utf8').split('\n').filter(Boolean).map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
+    };
+
+    it('fast-forwards the target to a merge commit of the inspected commits when the risk is low', () => {
+      const { checkout, sourceSha, targetSha } = setup();
+      mergeIn(checkout);
+      const outputs = run(checkout, { SOURCE_SHA: sourceSha, TARGET_SHA: targetSha });
+      assert.equal(outputs.result, 'resolved');
+      assert.equal(git(root, '--git-dir', 'origin.git', 'rev-parse', 'release/x'), git(checkout, 'rev-parse', 'HEAD'));
+      assert.equal(git(root, '--git-dir', 'origin.git', 'rev-list', '--parents', '-n', '1', 'release/x').split(' ').length, 3);
+    });
+
+    it('refuses what is not a merge commit of the inspected commits, a dirty tree, and a conflict marker', () => {
+      const { checkout, sourceSha, targetSha } = setup();
+      const values = { SOURCE_SHA: sourceSha, TARGET_SHA: targetSha };
+      assert.equal(run(checkout, values).result, 'failed');
+      mergeIn(checkout, '<<<<<<< HEAD\nboth\n');
+      assert.equal(run(checkout, values).result, 'failed');
+      assert.equal(git(root, '--git-dir', 'origin.git', 'rev-parse', 'release/x'), targetSha);
+      git(checkout, 'reset', '-q', '--hard', targetSha);
+      mergeIn(checkout);
+      writeFileSync(join(checkout, 'stray.txt'), 'x');
+      assert.equal(run(checkout, values).result, 'failed');
+    });
+
+    it('stops as stale when the target moved since the inspection', () => {
+      const { checkout, sourceSha, targetSha } = setup();
+      mergeIn(checkout);
+      git(work, 'checkout', '-q', 'release/x');
+      commit('b.txt', 'later\n', 'feat: moved');
+      push('release/x');
+      const outputs = run(checkout, { SOURCE_SHA: sourceSha, TARGET_SHA: targetSha });
+      assert.equal(outputs.result, 'stale');
+      assert.notEqual(git(root, '--git-dir', 'origin.git', 'rev-parse', 'release/x'), git(checkout, 'rev-parse', 'HEAD'));
+    });
+
+    it('pushes a review branch and never the target when a person must review it', () => {
+      const { checkout, sourceSha, targetSha } = setup();
+      mergeIn(checkout);
+      const outputs = run(checkout, { SOURCE_SHA: sourceSha, TARGET_SHA: targetSha, HUMAN: 'true', RISK: '5' });
+      assert.equal(outputs.result, 'pull-request');
+      assert.equal(git(root, '--git-dir', 'origin.git', 'rev-parse', 'release/x'), targetSha);
+      const branch = `branch-update/release-x-main-${git(checkout, 'rev-parse', '--short=7', 'HEAD')}`;
+      assert.equal(git(root, '--git-dir', 'origin.git', 'rev-parse', branch), git(checkout, 'rev-parse', 'HEAD'));
+      assert.equal(existsSync(join(root, 'origin.git')), true);
     });
   });
 });

@@ -8,6 +8,20 @@ on:
         required: false
         type: string
         default: ""
+      status-labels:
+        description: Multiline `state=label` overrides of the status labels (default `status:<state>`), used to infer the stage of an issue with no open handoff.
+        required: false
+        type: string
+        default: ""
+      resume-label-stages:
+        description: >-
+          Multiline `label=stage` lines, for example `nfse:aguardando-resposta=business-refinement`. When `/ai-resume`
+          finds no open handoff and names no stage on an issue, it resumes the stage of the label the issue has and
+          removes that label. Without it, the stage is still inferred from `status:needs-business-refinement`,
+          `status:needs-technical-refinement`, and the blocked statuses; an ambiguous issue asks for the stage.
+        required: false
+        type: string
+        default: ""
       trusted-bots:
         description: Whitespace-separated bot logins, besides the agent App's own bot, whose handoff comments `/ai-resume` may resume, for example the fixer App (`my-fixer[bot]`).
         required: false
@@ -88,3 +102,5 @@ jobs:
           bot-login: ${{ steps.app-token.outputs.app-slug }}[bot]
           trusted-bots: ${{ inputs.trusted-bots }}
           stage-workflows: ${{ inputs.stage-workflows }}
+          status-labels: ${{ inputs.status-labels }}
+          resume-label-stages: ${{ inputs.resume-label-stages }}

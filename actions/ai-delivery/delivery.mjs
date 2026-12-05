@@ -111,6 +111,43 @@ export function parseStageWorkflows(text = '') {
   return { workflows: { ...DEFAULT_STAGE_WORKFLOWS, ...values }, overrides: values, errors };
 }
 
+// `label=stage` lines (a label may hold colons and spaces): labels that name the stage waiting for an answer, for
+// `/ai-resume` without an open handoff.
+export function parseLabelStages(text = '') {
+  const labels = {};
+  const errors = [];
+  for (const line of lines(text)) {
+    const match = /^(.*\S)\s*=\s*([a-z-]+)$/.exec(line);
+    if (!match) {
+      errors.push(`'resume-label-stages' lines must be 'label=stage', got '${line}'.`);
+    } else if (!STAGES.includes(match[2])) {
+      errors.push(`Unknown stage '${match[2]}' in 'resume-label-stages'. Use one of: ${STAGES.join(', ')}.`);
+    } else {
+      labels[match[1].trim()] = match[2];
+    }
+  }
+  return { labels, errors };
+}
+
+// The stage a person's `/ai-resume` means on an issue with no open handoff, from its labels: a `resume-label-stages`
+// label (which the resume removes, since it only asked for the answer), `status:needs-business-refinement` and
+// `status:needs-technical-refinement` (the stage they name), and a blocked status (the stage that answers it). Several
+// labels naming different stages are ambiguous: no stage, so the command asks for one.
+export function inferStage(labelNames = [], statusLabels = {}, labelStages = {}) {
+  const names = new Set(labelNames);
+  const matches = [];
+  for (const [label, stage] of Object.entries(labelStages)) {
+    if (names.has(label)) matches.push({ stage, label, remove: true });
+  }
+  const byStatus = { 'needs-business-refinement': 'business-refinement', 'needs-technical-refinement': 'technical-refinement', ...BLOCKED_STAGE };
+  for (const [state, stage] of Object.entries(byStatus)) {
+    if (statusLabels[state] && names.has(statusLabels[state])) matches.push({ stage, label: statusLabels[state], remove: false });
+  }
+  const stages = new Set(matches.map((match) => match.stage));
+  if (stages.size !== 1) return null;
+  return { stage: matches[0].stage, label: matches[0].label, remove: matches.filter((match) => match.remove).map((match) => match.label) };
+}
+
 export function parseStatusLabels(text = '') {
   const { values, errors } = parsePairs(text, 'status-labels', (state) =>
     (STATES.includes(state) ? '' : `Unknown state '${state}' in 'status-labels'. Use one of: ${STATES.join(', ')}.`));

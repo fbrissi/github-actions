@@ -25,3 +25,23 @@ describe('merge-decision base checkout', () => {
     assert.doesNotMatch(text, /base_sha/);
   });
 });
+
+describe('merge-decision risk-based approval', () => {
+  it('rates the risk before any approval is asked, and asks only when the decision says so', () => {
+    assert.match(text, /human-approval-min-risk: \$\{\{ inputs\.human-approval-min-risk \}\}/);
+    assert.match(text, /merge-risk-human-approval: required/);
+    // A held decision that waits for an approval is neither recorded nor handed off, so the approval decides again.
+    assert.match(text, /name: Record decision\n\s+if: .*steps\.outcome\.outputs\.human_approval != 'required'/);
+    assert.match(text, /name: Hand off a held pull request\n\s+if: .*steps\.outcome\.outputs\.human_approval != 'required'/);
+    const job = text.slice(text.indexOf('\n  request-review-risk:\n'));
+    assert.match(job, /needs: \[gate, decide\]/);
+    assert.match(job, /needs\.decide\.outputs\.human_approval == 'required'/);
+    assert.match(job, /inputs\.request-human-review/);
+  });
+
+  it('keeps the current inputs and defaults, so existing callers behave as before', () => {
+    assert.match(text, /human-approval-min-risk:\n(?:.*\n)*?\s+required: false\n\s+type: string\n\s+default: ""/);
+    assert.match(text, /fix-max-conflict-rounds:\n(?:.*\n)*?\s+default: 2/);
+    assert.match(text, /required-human-approvals:\n(?:.*\n)*?\s+default: 1/);
+  });
+});

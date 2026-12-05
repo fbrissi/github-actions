@@ -16,6 +16,8 @@ default branch is refused with an error before any agent runs or any write.
    merge commit `chore: merge <source> into <target>`. The result, with the agent report, is in the run summary and in a
    comment on every open pull request whose head is the target; when the target is not updated, the comment mentions
    the person who ran it and `mention`, and the run fails.
+   With `resolve-conflicts: true`, a `conflict` or `unsafe` update does not stop here: see
+   [Resolving conflicts](#resolving-conflicts).
 4. **Pull request fallback**: when GitHub refuses the update because of a repository rule or branch protection (a 403
    or 422 that names a rule, a protected branch, or a pull request, such as a `release/*` ruleset that requires pull
    requests and has no bypass for the App), `apply` opens a pull request `source` → `target` whose head is the source
@@ -108,7 +110,9 @@ without the other fails `apply`; with neither, `apply` uses the agent App as bef
 | `target` | required | Branch brought up to date. |
 | `source` | `main` | Branch brought into the target. |
 | `dry-run` | `false` | Inspect and decide without updating the target (`dry-run` result). |
-| `instructions` | `""` | Appended to the agent prompt; they cannot let the agent write. |
+| `resolve-conflicts` | `false` | Let an agent resolve a `conflict` or `unsafe` update ([below](#resolving-conflicts)). |
+| `resolve-human-min-risk` | `4` | Integer 1-5. A resolution rated at or above it opens a pull request for a person instead of updating the target. |
+| `instructions` | `""` | Appended to the agent prompt (also of the resolving agent); they cannot let the safety review write. |
 | `mention` | `""` | Logins also mentioned when the target is not updated directly (bots are never mentioned). |
 | `protected-targets` | `main develop` | Whitespace-separated branches never updated; a target in the list, or the repository's default branch, fails the inspection before any agent runs or any write. Empty protects only the default branch. |
 | `harness`, `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort` | the `AI_HARNESS`, `OPENCODE_*`, and `CLAUDE_*` variables | Agent settings, as in [Merge Decision](merge-decision.md). |
@@ -120,10 +124,47 @@ without the other fails `apply`; with neither, `apply` uses the agent App as bef
 
 Secrets: `AGENT_APP_PRIVATE_KEY` and `APPLY_APP_PRIVATE_KEY` (optional) and the harness keys (`ANTHROPIC_API_KEY` or
 `CLAUDE_CODE_OAUTH_TOKEN` for `claude`, `OPEN_AI_TOKEN` for `opencode`). Outputs: `status`, `decision`, `result` (`up-to-date`,
-`fast-forwarded`, `merged`, `dry-run`, `pull-request`, `conflict`, `unsafe`, `undecided`, `stale`, or `blocked`; the
-first five succeed), and `pull-request-url` (the pull request of a `pull-request` result). Runs are serialized
+`fast-forwarded`, `merged`, `resolved`, `dry-run`, `pull-request`, `conflict`, `unsafe`, `undecided`, `stale`, or `blocked`; the
+first five, `resolved`, and `pull-request` succeed), and `pull-request-url` (the pull request of a `pull-request` result). Runs are serialized
 per target branch. Wrappers that load secrets at run time can use the [`branch-update`](../../actions/branch-update/README.md)
 action directly.
+
+### Resolving conflicts
+
+By default a `conflict` (the branches conflict) or an `unsafe` verdict stops the update for a person. With
+`resolve-conflicts: true` the apply job no longer fails on them and a **Resolve Conflicts** job runs instead (never on
+`dry-run`, and never for a target in `protected-targets` or the default branch, which are refused before any agent
+runs: `main` stays with a person):
+
+1. The agent runs with a read-only token on a checkout of the inspected target commit, with no persisted credentials.
+   It merges the inspected source with `git merge --no-ff` (a merge commit, never a rebase, squash, amend, or
+   force-push), resolves the conflicts keeping the changes of both sides (regenerating migrations, lock files, and
+   generated files), runs the narrow checks, and rates the risk of the resolution from 1 to 5 (conflicted files, size of
+   the diff added over a plain merge, the path floors of `docs/ai/merge-risk.md`). It ends with
+   `branch-update-resolution: resolved | failed` and `branch-update-risk: <1-5>`. The instructions of the run
+   (for `/branch-update`, the lines after the command) are added to its prompt.
+2. Only then is the App token created (`contents` write, `pull-requests` write, and `workflows` write only when
+   `app-token-permission-workflows` is `write`; otherwise the agent is told to report a merge that touches
+   `.github/workflows/**` as failed). The workflow checks that `HEAD` is a merge commit of exactly the inspected target
+   and source commits, with a clean tree and no conflict marker left in the conflicted files, and that the target did not
+   move (`stale` otherwise).
+3. A resolved merge rated **below** `resolve-human-min-risk` fast-forwards the target (the result is `resolved`, and
+   the open pull requests whose head is the target get a comment); if a repository rule requires a pull request it
+   goes to review as below. A resolution rated **at or above** it, without a risk, or that the checks do not support,
+   is pushed to a new branch `branch-update/<target>-<source>-<sha>` and opened as a pull request for a person (the
+   result is `pull-request`, with `pull-request-url`, and the run succeeds); the target is never touched. A resolution
+   the agent reports as failed leaves the original `conflict` or `unsafe` result, and the run fails as before.
+
+`/branch-update` has the same behavior through `branch-update-command.yml` (`resolve-conflicts`,
+`resolve-human-min-risk`). Its first line is exactly `/branch-update`; **every following line, including blank lines
+and CRLF endings, up to 2000 characters, is passed as `instructions` to both steps**: the safety review and, when
+`resolve-conflicts` is on, the resolving agent. For example:
+
+```text
+/branch-update
+Keep both sides of ApiComposition.ts and renumber the migration to the next free number.
+Run the unit tests of the touched modules before you finish.
+```
 
 
 ## Suggestion and branch update command
@@ -246,6 +287,7 @@ Inputs of `branch-update-command.yml`:
 | `harness`, `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort` | the `AI_HARNESS`, `OPENCODE_*`, and `CLAUDE_*` variables | Agent settings of each safety review, passed to `branch-update.yml`. |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the App that replies and updates the branches. |
 | `apply-client-id` | `APPLY_APP_CLIENT_ID` | Client ID of a dedicated App that only updates the branches (with `APPLY_APP_PRIVATE_KEY`), passed to each Branch Update step; the replies stay with the agent App. |
+| `resolve-conflicts`, `resolve-human-min-risk` | `false`, `4` | Passed to each Branch Update step: an agent resolves a `conflict` or `unsafe` step ([below](#resolving-conflicts)). The instructions after `/branch-update` reach the resolving agent too. |
 | `app-token-permission-workflows` | `""` | `write` when the App has `Workflows: Read and write`, so updates that bring in `.github/workflows/**` changes are accepted. |
 | `environment` | `""` | GitHub environment of every job, when the harness or App keys live in one. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |

@@ -8,7 +8,7 @@
    exists for the current head and nobody but the fixer has commented or reviewed since. After `max-rounds` passes it
    adds `escalation-label` and posts one [handoff](../delivery/stages.md) that mentions the person who started the flow
    (the `requested-by` marker of the PR's milestone, or of the issues it closes), explains the blocker, and offers a
-   `pr-fix` resume; replying `/ai-resume` (with the [resume caller](../delivery/pause-resume.md#resume)) allows `max-rounds` more: it removes the
+   `pr-fix` resume (conflicts have their own rounds, see [Conflict rounds](#conflict-rounds)); replying `/ai-resume` (with the [resume caller](../delivery/pause-resume.md#resume)) allows `max-rounds` more: it removes the
    label and posts a `<!-- pr-fix resumed -->` comment, and only rounds after the newest bot escalation or resume
    comment count. Removing the label by hand allows `max-rounds` more only after an escalation comment. Otherwise it creates a `PR Fix` check run on the head commit.
 2. **Run PR Fix** checks out the head branch with the App token, commits as the App bot, installs dependencies, and
@@ -17,14 +17,34 @@
    no `pull_request` checks on a conflicting head), the prompt asks the pass to merge the base first, and the pass
    fails, so Follow Up hands it off with a merge-the-base blocker, when the pushed head does not contain the base
    commit. A merge decision on a conflicting head leaves it to a `PR Fix` pass already running there.
+   When a pass ends `success` without pushing and a check on the head is still red, **Record a pass without a push**
+   posts `<!-- pr-fix no-change -->` with the red checks and a classification of what the pass left unfixed:
+   `environment` (a limit outside the repository, such as a test environment that cannot run the scenario), `defect`,
+   `mixed`, or `unclassified`. The prompt asks the agent to end with one `pr-fix-unfixed: environment|defect: <id>:
+   <reason>` line per finding it did not fix. The follow-up below then dispatches the merge decision, which decides on
+   the checks or hands the pull request to a person, so a pass that changes nothing is never silent.
 3. **Finish PR Fix** completes the check run.
 4. **Follow Up PR Fix** (in `environment`, for the App key; after the check run is complete) posts a `pr-fix`
    [handoff](../delivery/stages.md) when the pass failed (for example a runner or credential problem), mentioning the
    requester and linking the run, so the pull request does not wait silently; `/ai-resume` runs the pass again. A
    later escalation supersedes that handoff, so the escalation is still posted. After a successful pass with
    `merge-workflow` set, it dispatches that workflow, so a merge decision skipped while the pass was running
-   (`checks still running: PR Fix`) is decided again. Each pass dispatches it at most once, so `max-rounds` bounds
-   it, and a merge decision never dispatches a fix.
+   (`checks still running: PR Fix`) is decided again, also when the pass pushed nothing. Each pass dispatches it at most once, so
+   `max-rounds` and `max-conflict-rounds` bound it, and a merge decision never dispatches a fix. The dispatch needs
+   `merge-workflow` (for example `merge-decision.yml`) in the caller and `Actions: Read and write` on the fixer App;
+   without them a pass that pushes nothing leaves the pull request waiting for the next event.
+
+### Conflict rounds
+
+A pass on a pull request that conflicts with its base is a **conflict pass**: it merges the base into the head
+(`git merge`, never a rebase or a force-push), resolves every conflict keeping the changes of both sides, and fixes the
+rest. Conflict passes are counted apart, with `<!-- pr-fix conflict-round=N head=<sha> -->` (it lists the conflicted
+files), against `max-conflict-rounds` (default `2`), and never use up `max-rounds`: conflicts that arrive after the
+review, QA, and CI rounds are spent are still repaired. After `max-conflict-rounds` conflict passes the pull request is
+escalated like at `max-rounds` (the `escalation-label` and a [handoff](../delivery/stages.md)), but the handoff lists
+the conflicted files and asks for the merge of the base. A resume (`/ai-resume`) restarts both counters. The merge
+decision dispatches a conflict pass while conflict rounds are left (its `fix-max-conflict-rounds` input), and rates the
+risk of the resolution, see [Risk-based human approval](merge-decision.md#risk-based-human-approval).
 
 ```yaml
 # .github/workflows/pr-fix.yml
@@ -71,7 +91,8 @@ The fixer GitHub App needs `Contents: Read and write`, `Pull requests: Read and 
 | `pr-number` | – (required) | Pull request to fix. |
 | `opt-in-label` | `ai:auto-fix` | Label that opts a pull request in. |
 | `branch-prefixes` | `""` | Head branch prefixes that also opt a pull request in (`startsWith`), for example `feature/ release/ hotfix/ bugfix/`. |
-| `max-rounds` | `3` | Passes before escalation. |
+| `max-rounds` | `3` | Review, QA, and CI fix passes before escalation. |
+| `max-conflict-rounds` | `2` | Conflict passes (on a pull request that conflicts with its base) before escalation; counted apart from `max-rounds`. |
 | `escalation-label` | `ai:needs-human` | Added at `max-rounds`; blocks further passes while present. |
 | `skills` | `pr-fix pr-checks` | Skills installed for the harness. |
 | `agents` | `""` | Agents installed for the harness (Claude Code or OpenCode agents of the same name). |

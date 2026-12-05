@@ -28,7 +28,9 @@ import {
   milestoneFromKey,
   parseDependencies,
   parseDispatchCounts,
+  inferStage,
   parseIssueList,
+  parseLabelStages,
   parsePause,
   PAUSED_STAGES,
   parseProfileProject,
@@ -60,7 +62,7 @@ const REFINEMENT_TASKS = ['business-refinement', 'technical-refinement', 'readin
 const NAMES = [
   'command', 'task', 'result', 'milestone', 'result-milestone', 'issue', 'pr', 'branch', 'base-branch', 'source',
   'milestone-template', 'requested-by', 'blocker', 'marker', 'status-labels', 'stage-workflows', 'max-auto-dispatches',
-  'max-send-backs', 'project', 'project-status-field', 'project-status-options', 'profile', 'chain', 'escalation-label', 'trusted-bots', 'bot-login', 'jira-base-url', 'required-approvals'
+  'max-send-backs', 'project', 'project-status-field', 'project-status-options', 'profile', 'chain', 'escalation-label', 'trusted-bots', 'bot-login', 'jira-base-url', 'required-approvals', 'resume-label-stages'
 ];
 
 export const envName = (name) => `AI_DELIVERY_${name.toUpperCase().replaceAll('-', '_')}`;
@@ -84,7 +86,8 @@ function settings(ctx) {
   const stageWorkflows = parseStageWorkflows(ctx['stage-workflows']);
   const statusLabels = parseStatusLabels(ctx['status-labels']);
   const projectOptions = parseProjectStatusOptions(ctx['project-status-options']);
-  errors.push(...stageWorkflows.errors, ...statusLabels.errors, ...projectOptions.errors);
+  const labelStages = parseLabelStages(ctx['resume-label-stages']);
+  errors.push(...stageWorkflows.errors, ...statusLabels.errors, ...projectOptions.errors, ...labelStages.errors);
   const project = ctx.project ? parseProject(ctx.project) : null;
   if (ctx.project && !project) errors.push(`'project' must be 'owner/number', got '${ctx.project}'.`);
   for (const name of ['issue', 'pr']) {
@@ -106,7 +109,7 @@ function settings(ctx) {
   const workflowFor = (stage) => stageWorkflows.overrides[stage]
     || (stage === ctx.task && isWorkflowFile(ctx.ownWorkflow) ? ctx.ownWorkflow : '')
     || stageWorkflows.workflows[stage];
-  return { workflows: stageWorkflows.workflows, workflowFor, labels: statusLabels.labels, limit, sendBackLimit,
+  return { workflows: stageWorkflows.workflows, workflowFor, labels: statusLabels.labels, labelStages: labelStages.labels, limit, sendBackLimit,
     project, projectField: ctx['project-status-field'] || 'Status', projectOptions: projectOptions.options };
 }
 
@@ -976,6 +979,7 @@ export function parseResumeEvent(event) {
     commentId: comment.id,
     number,
     isPullRequest: Boolean(event.issue.pull_request),
+    labels: (event.issue.labels ?? []).map((label) => (typeof label === 'string' ? label : label?.name)).filter(Boolean),
     milestone: event.issue.milestone?.title ?? '',
     defaultBranch: event.repository?.default_branch ?? ''
   };
@@ -1018,7 +1022,8 @@ export async function resume(ctx, api, log, event) {
   const botLogins = [ctx['bot-login'], ...words(ctx['trusted-bots'])].filter(Boolean);
   const parsed = parseResumeEvent(event);
   if (parsed.skip) return [`Skipped: ${parsed.skip}.`];
-  const { sender, commentId, stage: named, instructions } = parsed;
+  const { sender, commentId, instructions } = parsed;
+  let { stage: named } = parsed;
   const target = parsed.number;
 
   const react = async (content) => {
@@ -1060,6 +1065,13 @@ export async function resume(ctx, api, log, event) {
       }
     }
   }
+  // No handoff and no stage named: an issue still labeled for a stage (a refinement it was sent back to, a blocked status,
+  // or a `resume-label-stages` label) resumes that stage; anything ambiguous asks for the stage as before.
+  let inferred = null;
+  if (!found && !named && !parsed.isPullRequest) {
+    inferred = inferStage(parsed.labels, config.labels, config.labelStages);
+    if (inferred) named = inferred.stage;
+  }
   if (!found && !named) {
     return reject(`there is no open handoff to resume here. Name the stage to run it anyway: \`/ai-resume <stage>\` with one of ${STAGE_LIST}.`);
   }
@@ -1078,6 +1090,13 @@ export async function resume(ctx, api, log, event) {
       workflow: ''
     };
   if (fields['requested-by'] && !humanLogin(fields['requested-by'])) fields['requested-by'] = '';
+  // A handoff keeps the milestone title it was written with: after a milestone is renamed or renumbered it names another
+  // milestone. The issue or pull request being resumed is in the right one now.
+  const summary = [];
+  if (found && parsed.milestone && fields.milestone && fields.milestone !== parsed.milestone) {
+    summary.push(`The handoff names milestone ${fields.milestone}, but #${target} is in ${parsed.milestone} now: resuming in ${parsed.milestone}.`);
+    fields.milestone = parsed.milestone;
+  }
   // A parent handoff resumes its stage for the whole milestone and names the sub-issues; from a sub-issue, only that one.
   const blocked = parseIssueList(fields.issues);
   let scopedInstructions = instructions;
@@ -1123,7 +1142,17 @@ export async function resume(ctx, api, log, event) {
     await api.request('PATCH', `/repos/${repo}/issues/comments/${handoff.id}`, { body: setHandoffState(originalBody, 'resumed', `Resumed by ${by}.`) });
   }
 
-  const summary = [];
+  if (inferred) {
+    summary.push(`Inferred ${named} from the \`${inferred.label}\` label of #${target}.`);
+    for (const label of inferred.remove) {
+      try {
+        await api.request('DELETE', `/repos/${repo}/issues/${target}/labels/${encodeURIComponent(label)}`);
+        summary.push(`Removed ${label} from #${target}.`);
+      } catch (error) {
+        if (error.status !== 404) throw error;
+      }
+    }
+  }
   if (fields.stage === 'pr-fix' && fields.label && fields.pr) {
     try {
       await api.request('DELETE', `/repos/${repo}/issues/${fields.pr}/labels/${encodeURIComponent(fields.label)}`);
@@ -1168,7 +1197,8 @@ export async function resume(ctx, api, log, event) {
       await api.request('PATCH', `/repos/${repo}/issues/comments/${handoff.id}`, { body: setHandoffState(originalBody, 'resumed', `Resumed by ${by} -> ${link}`) });
     }
     await react('rocket');
-    await reply(`resumed **${fields.stage}** -> ${link}${NEXT_STEP[fields.stage] ? ` (then ${NEXT_STEP[fields.stage]})` : ''}.`);
+    const notes = [inferred && `stage inferred from the \`${inferred.label}\` label`, summary.find((line) => line.startsWith('The handoff names milestone')) && `milestone ${fields.milestone}, where #${target} is`].filter(Boolean);
+    await reply(`resumed **${fields.stage}** -> ${link}${NEXT_STEP[fields.stage] ? ` (then ${NEXT_STEP[fields.stage]})` : ''}${notes.length > 0 ? `; ${notes.join('; ')}` : ''}.`);
     summary.push(`Dispatched ${workflow} (${fields.stage}) with ${JSON.stringify(dispatched.inputs)} for @${sender}.`);
     return summary;
   } catch (error) {
@@ -1221,7 +1251,9 @@ export async function requestReview(ctx, api, log = null) {
   const required = number(ctx['required-approvals']) ?? 1;
   const body = [
     `<!-- merge-decision review-requested=${login} -->`,
-    `@${login} ${stale ? 'your approval is on an older commit: ' : ''}this pull request into \`${pr.base.ref}\` needs ${required} human approval${required === 1 ? '' : 's'} on its latest commit before the merge decision can run. Approve it to continue: the approval dispatches the merge decision again.`
+    ctx.blocker
+      ? `@${login} ${stale ? 'your approval is on an older commit: ' : ''}${ctx.blocker.replace(/\s+/g, ' ')} The approval dispatches the merge decision again.`
+      : `@${login} ${stale ? 'your approval is on an older commit: ' : ''}this pull request into \`${pr.base.ref}\` needs ${required} human approval${required === 1 ? '' : 's'} on its latest commit before the merge decision can run. Approve it to continue: the approval dispatches the merge decision again.`
   ].join('\n');
   await api.request('POST', `/repos/${repo}/issues/${ctx.pr}/comments`, { body: `${body}\n` });
   summary.push(`Mentioned @${login} on PR #${ctx.pr}.`);

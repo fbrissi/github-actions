@@ -18,7 +18,7 @@ import { createClient } from '../ai-delivery/github.mjs';
 const NAMES = [
   'command', 'source', 'target', 'status', 'decision', 'source-sha', 'target-sha', 'merge-base', 'conflicts',
   'dry-run', 'output-file', 'reason', 'mention', 'pull-request', 'base-source', 'base-prefixes', 'protected-targets',
-  'base-target', 'base-job', 'base-result', 'base-pull-request-url'
+  'base-target', 'base-job', 'base-result', 'base-pull-request-url', 'human-min-risk', 'workflows-permission'
 ];
 const BRANCH = /^(?!\/)(?!.*\/\/)(?!.*\.\.)(?!.*\/$)[A-Za-z0-9._/-]+$/;
 const SHA = /^[0-9a-f]{40}$/;
@@ -31,6 +31,9 @@ export const COMMAND_MARKER = '<!-- branch-update-command -->';
 export const PULL_REQUEST_MARKER = 'branch-update-pull-request';
 export const DEFAULT_PROTECTED_TARGETS = 'main develop';
 export const RESULT_LINE = /^\s*branch-update-result:\s*(safe|unsafe)\s*$/gim;
+export const RESOLUTION_LINE = /^[\s>*`_]*branch-update-resolution:[\s*`_]*(resolved|failed)\b[\s*`_]*$/gim;
+export const RISK_LINE = /^[\s>*`_]*branch-update-risk:[\s*`_]*([1-5])\b[\s*`_]*$/gim;
+const DEFAULT_HUMAN_MIN_RISK = 4;
 
 export const envName = (name) => `BRANCH_UPDATE_${name.toUpperCase().replaceAll('-', '_')}`;
 
@@ -184,6 +187,51 @@ export function decide(ctx) {
   const report = text.replace(RESULT_LINE, '').trim();
   const reason = report.length > REASON_LIMIT ? `${report.slice(0, REASON_LIMIT)}\n\n(truncated)` : report;
   return { outputs: { decision, reason }, summary: [`Agent verdict: **${decision}**.`] };
+}
+
+// The prompt of the resolving agent, which runs only after the update was refused for a conflict or an unsafe verdict.
+// It merges locally and never pushes: the workflow verifies the merge commit and pushes it.
+export function buildResolvePrompt({ repo, source, target, conflicts, reason, workflows }) {
+  const files = words(conflicts);
+  const why = files.length > 0
+    ? `The merge conflicts in ${files.length} file(s): ${files.slice(0, 100).map((file) => `\`${file}\``).join(', ')}.`
+    : `The read-only safety review judged the plain update unsafe${reason ? `:\n\n${reason.slice(0, 3000)}` : '.'}`;
+  return [
+    `Bring branch \`${source}\` into branch \`${target}\` in ${repo} by resolving the update yourself. ${why}`,
+    `The checkout is \`${target}\` (detached at the inspected commit) and has \`origin/${source}\`. Run \`git merge --no-ff origin/${source}\`, resolve every conflict from the repository context (keep the changes of both sides where both belong; renumber or regenerate migrations, lock files, and generated files instead of editing them by hand), run the narrowest checks of what the merge touches, and commit the result as one merge commit with the message \`chore: merge ${source} into ${target}\`.`,
+    'Never rebase, squash, cherry-pick, amend, reset, or force anything: the result must be a merge commit whose parents are the inspected target commit and the inspected source commit. Never push, change refs, or call write APIs: the workflow verifies the merge commit and pushes it. Never skip, weaken, or delete a test or a check to make it pass.',
+    workflows === 'write'
+      ? 'The App may update `.github/workflows/**`; resolve conflicts there like any other file.'
+      : 'The App may not update `.github/workflows/**`: when the merge brings workflow file changes in, or conflicts there, stop and report the resolution as failed instead of resolving them.',
+    'Then rate the risk of the resolution from 1 (trivial, mechanical) to 5 (could break the target or change its behavior): weigh the number and kind of conflicted files (shared composition, routing, i18n, migrations, and security or test files weigh more), the size of the diff the resolution added over a plain merge, and the path floors of the repository\'s merge-risk profile (`docs/ai/merge-risk.md` when it exists).',
+    'Answer in a short report: the conflicted files and how you resolved each, the checks you ran, and the risk with its reason. End with exactly two final lines: `branch-update-resolution: resolved` (or `failed` when you could not resolve it or the checks fail) and `branch-update-risk: <1-5>`.'
+  ].join('\n\n');
+}
+
+export function resolvePrompt(ctx) {
+  const { source, target } = branches(ctx);
+  const prompt = buildResolvePrompt({ repo: ctx.repo, source, target, conflicts: ctx.conflicts, reason: ctx.reason, workflows: ctx['workflows-permission'] });
+  return { outputs: { prompt }, summary: [`Resolving \`${source}\` → \`${target}\` with the agent.`] };
+}
+
+// The agent's resolution and risk are its last `branch-update-resolution:` and `branch-update-risk:` lines. A person
+// reviews the resolution (a pull request) unless it resolved and its risk is below `human-min-risk` (default 4); a
+// resolution without a risk is never applied on its own.
+export function resolveDecide(ctx) {
+  const file = ctx['output-file'];
+  const text = file && existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const last = (pattern) => { const found = [...text.matchAll(pattern)]; return found.length ? found[found.length - 1][1].toLowerCase() : ''; };
+  const raw = ctx['human-min-risk'] || String(DEFAULT_HUMAN_MIN_RISK);
+  if (!/^[1-5]$/.test(raw)) throw new Error(`'human-min-risk' must be an integer from 1 to 5, got '${raw}'.`);
+  const resolution = last(RESOLUTION_LINE) || 'undecided';
+  const risk = last(RISK_LINE);
+  const human = resolution !== 'resolved' || risk === '' || Number(risk) >= Number(raw);
+  const report = text.replace(RESOLUTION_LINE, '').replace(RISK_LINE, '').trim();
+  const reason = report.length > REASON_LIMIT ? `${report.slice(0, REASON_LIMIT)}\n\n(truncated)` : report;
+  return {
+    outputs: { resolution, risk, human: String(human), reason },
+    summary: [`Resolution: **${resolution}**, risk ${risk || 'not rated'}; ${human ? 'a person reviews it in a pull request' : `below ${raw}, so it is applied directly`}.`]
+  };
 }
 
 const human = (login) => login && !/\[bot\]$/i.test(login) && login !== 'github-actions';
@@ -590,7 +638,7 @@ export async function handoff(ctx, api) {
   return { outputs: { 'run-head': 'false' }, warnings, summary: [`Step 2 does not run: step 1 opened ${link}.`] };
 }
 
-const COMMANDS = { inspect: (ctx) => inspect(ctx), decide: (ctx) => decide(ctx), apply, plan: (ctx, api) => plan(ctx, api), suggest, command, handoff };
+const COMMANDS = { inspect: (ctx) => inspect(ctx), decide: (ctx) => decide(ctx), 'resolve-prompt': (ctx) => resolvePrompt(ctx), 'resolve-decide': (ctx) => resolveDecide(ctx), apply, plan: (ctx, api) => plan(ctx, api), suggest, command, handoff };
 
 function setOutputs(file, outputs) {
   const text = Object.entries(outputs).map(([key, value]) => {

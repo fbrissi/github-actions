@@ -58,6 +58,20 @@ on:
         required: false
         type: string
         default: ""
+      resolve-conflicts:
+        description: >-
+          Let an agent resolve a `conflict` or `unsafe` update in step 1 or step 2 instead of stopping (see `resolve-conflicts` of
+          `branch-update.yml`): a merge commit, never a rebase or a force-push, with its risk rated 1-5. The comment's
+          instructions (the lines after `/branch-update`) go to the resolving agent too. A person is asked only for a risk at
+          or above `resolve-human-min-risk` or when the agent cannot resolve it; protected targets are never resolved.
+        required: false
+        type: boolean
+        default: false
+      resolve-human-min-risk:
+        description: Integer 1-5. With `resolve-conflicts`, a resolution rated at or above it opens a pull request for a person instead of updating the branch.
+        required: false
+        type: string
+        default: "4"
       app-token-permission-workflows:
         description: Set to `write` when the App has the `Workflows` permission, so updates that bring in `.github/workflows/**` changes are accepted. Empty does not request it; such updates are refused (`blocked`).
         required: false
@@ -199,6 +213,8 @@ jobs:
       agent-client-id: ${{ inputs.agent-client-id }}
       apply-client-id: ${{ inputs.apply-client-id }}
       app-token-permission-workflows: ${{ inputs.app-token-permission-workflows }}
+      resolve-conflicts: ${{ inputs.resolve-conflicts }}
+      resolve-human-min-risk: ${{ inputs.resolve-human-min-risk }}
       environment: ${{ inputs.environment }}
       runs-on: ${{ inputs['runs-on'] }}
       timeout-minutes: ${{ inputs.timeout-minutes }}
@@ -290,6 +306,8 @@ jobs:
       agent-client-id: ${{ inputs.agent-client-id }}
       apply-client-id: ${{ inputs.apply-client-id }}
       app-token-permission-workflows: ${{ inputs.app-token-permission-workflows }}
+      resolve-conflicts: ${{ inputs.resolve-conflicts }}
+      resolve-human-min-risk: ${{ inputs.resolve-human-min-risk }}
       environment: ${{ inputs.environment }}
       runs-on: ${{ inputs['runs-on'] }}
       timeout-minutes: ${{ inputs.timeout-minutes }}

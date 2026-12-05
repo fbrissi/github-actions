@@ -22,8 +22,25 @@ on:
         required: false
         type: boolean
         default: false
+      resolve-conflicts:
+        description: >-
+          When the update is `conflict` or `unsafe`, let an agent resolve it instead of stopping: it merges the source
+          into the target locally (a merge commit, never a rebase or a force-push), resolves the conflicts, runs the
+          narrow checks, and rates the risk of the resolution from 1 to 5. A person is asked only for a risk at or above
+          `resolve-human-min-risk`, or when the agent cannot resolve it: the merge commit goes to a pull request instead
+          of the target. The resolution is pushed with the App (it needs `contents` write, and `workflows` write when
+          `app-token-permission-workflows` is `write`); `protected-targets` and the default branch are never resolved.
+          False keeps the current behavior: `conflict` and `unsafe` fail the run.
+        required: false
+        type: boolean
+        default: false
+      resolve-human-min-risk:
+        description: Integer 1-5. With `resolve-conflicts`, a resolution rated at or above it opens a pull request for a person instead of updating the target.
+        required: false
+        type: string
+        default: "4"
       instructions:
-        description: Per-run instructions appended to the agent prompt as "Additional instructions for this run".
+        description: Per-run instructions appended to the agent prompt as "Additional instructions for this run" (also to the resolving agent).
         required: false
         type: string
         default: ""
@@ -116,11 +133,11 @@ on:
         description: "Agent verdict: `safe`, `unsafe`, or `undecided` (empty when no agent ran)."
         value: ${{ jobs.inspect.outputs.decision }}
       result:
-        description: "`up-to-date`, `fast-forwarded`, `merged`, `dry-run`, `pull-request`, `conflict`, `unsafe`, `undecided`, `stale`, or `blocked`."
-        value: ${{ jobs.apply.outputs.result }}
+        description: "`up-to-date`, `fast-forwarded`, `merged`, `resolved` (the agent resolved the conflicts and the target was updated), `dry-run`, `pull-request`, `conflict`, `unsafe`, `undecided`, `stale`, or `blocked`."
+        value: ${{ jobs.resolve.outputs.result || jobs.apply.outputs.result }}
       pull-request-url:
-        description: URL of the pull request from the source into the target, opened or reused when a repository rule refused the update (`pull-request`); empty otherwise.
-        value: ${{ jobs.apply.outputs.pull-request-url }}
+        description: URL of the pull request from the source into the target, opened or reused when a repository rule refused the update or a resolution needs review (`pull-request`); empty otherwise.
+        value: ${{ jobs.resolve.outputs.pull-request-url || jobs.apply.outputs.pull-request-url }}
 
 concurrency:
   group: fbrissi-branch-update-${{ github.repository }}-${{ inputs.target }}
@@ -234,8 +251,11 @@ jobs:
           permission-pull-requests: write
           permission-workflows: ${{ inputs.app-token-permission-workflows }}
 
+      # With `resolve-conflicts`, a conflict or an unsafe verdict goes to the resolve job; the conclude job fails the run
+      # for every result that did not update the target.
       - name: Apply the update
         id: apply
+        continue-on-error: ${{ inputs.resolve-conflicts && !inputs.dry-run }}
         uses: fbrissi/github-actions/actions/branch-update@v1
         with:
           command: apply
@@ -251,3 +271,158 @@ jobs:
           dry-run: ${{ inputs.dry-run }}
           mention: ${{ inputs.mention }}
           protected-targets: ${{ inputs.protected-targets }}
+
+  # Runs only when the update was refused for a conflict or an unsafe verdict. The agent has a read-only token and merges
+  # locally; the App token that pushes is created after it ran and is never in its environment.
+  resolve:
+    name: Resolve Conflicts
+    needs: [inspect, apply]
+    if: ${{ always() && inputs.resolve-conflicts && !inputs.dry-run && (needs.apply.outputs.result == 'conflict' || needs.apply.outputs.result == 'unsafe') }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      pull-requests: read
+    timeout-minutes: ${{ inputs.job-timeout-minutes }}
+    environment:
+      name: ${{ inputs.environment }}
+    outputs:
+      result: ${{ steps.push.outputs.result != 'failed' && steps.push.outputs.result || '' }}
+      pull-request-url: ${{ steps.push.outputs.pull-request-url }}
+    steps:
+      - name: Check settings
+        id: settings
+        env:
+          APPLY_CLIENT_ID: ${{ inputs.apply-client-id || vars.APPLY_APP_CLIENT_ID }}
+          HAS_APPLY_KEY: ${{ secrets.APPLY_APP_PRIVATE_KEY != '' }}
+          APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          HAS_APP_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY != '' }}
+          MIN_RISK: ${{ inputs.resolve-human-min-risk }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$MIN_RISK" =~ ^[1-5]$ ]]; then
+            echo "::error::resolve-human-min-risk must be an integer from 1 to 5, got '${MIN_RISK}'."
+            exit 1
+          fi
+          if [ -n "$APPLY_CLIENT_ID" ] && [ "$HAS_APPLY_KEY" = 'true' ]; then
+            echo 'app=apply' >> "$GITHUB_OUTPUT"
+          elif [ -n "$APP_CLIENT_ID" ] && [ "$HAS_APP_KEY" = 'true' ]; then
+            echo 'app=agent' >> "$GITHUB_OUTPUT"
+          else
+            echo '::error::resolve-conflicts needs a GitHub App (agent-client-id and AGENT_APP_PRIVATE_KEY, or the apply App) to push the resolution.'
+            exit 1
+          fi
+
+      # The inspected target commit, never a branch the agent could move before the checks: the merge commit must have
+      # exactly the inspected target and source as parents.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.inspect.outputs.target-sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Configure git identity
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+      - name: Build the resolution prompt
+        id: prompt
+        uses: fbrissi/github-actions/actions/branch-update@v1
+        with:
+          command: resolve-prompt
+          source: ${{ inputs.source }}
+          target: ${{ inputs.target }}
+          conflicts: ${{ needs.inspect.outputs.conflicts }}
+          reason: ${{ needs.inspect.outputs.reason }}
+          workflows-permission: ${{ inputs.app-token-permission-workflows }}
+
+      - name: Resolve the update
+        id: agent
+        continue-on-error: true
+        uses: fbrissi/github-actions/actions/ai-harness@v1
+        with:
+          harness: ${{ inputs.harness || vars.AI_HARNESS || 'claude' }}
+          prompt: ${{ steps.prompt.outputs.prompt }}
+          instructions: ${{ inputs.instructions }}
+          opencode-command: ""
+          opencode-model: ${{ inputs.opencode-model || vars.OPENCODE_MODEL_BRANCH_UPDATE || vars.OPENCODE_MODEL }}
+          opencode-variant: ${{ inputs.opencode-variant || vars.OPENCODE_VARIANT_BRANCH_UPDATE || vars.OPENCODE_VARIANT }}
+          claude-model: ${{ inputs.claude-model || vars.CLAUDE_MODEL_BRANCH_UPDATE || vars.CLAUDE_MODEL }}
+          claude-effort: ${{ inputs.claude-effort || vars.CLAUDE_EFFORT_BRANCH_UPDATE || vars.CLAUDE_EFFORT }}
+          rtk: ${{ vars.AI_RTK || 'true' }}
+          timeout-minutes: ${{ inputs.timeout-minutes }}
+          openai-api-key: ${{ secrets.OPEN_AI_TOKEN }}
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github-token: ${{ github.token }}
+
+      - name: Read the resolution
+        id: decide
+        if: ${{ steps.agent.outcome == 'success' }}
+        uses: fbrissi/github-actions/actions/branch-update@v1
+        with:
+          command: resolve-decide
+          output-file: ${{ steps.agent.outputs.output-file }}
+          human-min-risk: ${{ inputs.resolve-human-min-risk }}
+
+      - name: Generate GitHub App token
+        id: app-token
+        if: ${{ steps.decide.outputs.resolution == 'resolved' }}
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ steps.settings.outputs.app == 'apply' && (inputs.apply-client-id || vars.APPLY_APP_CLIENT_ID) || (inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID) }}
+          private-key: ${{ steps.settings.outputs.app == 'apply' && secrets.APPLY_APP_PRIVATE_KEY || secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: ${{ inputs.app-token-permission-workflows }}
+
+      - name: Save the agent report
+        id: report
+        if: ${{ steps.decide.outputs.resolution == 'resolved' }}
+        env:
+          REASON: ${{ steps.decide.outputs.reason }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$REASON" > "$RUNNER_TEMP/branch-update-report.md"
+          echo "file=$RUNNER_TEMP/branch-update-report.md" >> "$GITHUB_OUTPUT"
+
+      - name: Push the resolution
+        id: push
+        if: ${{ steps.decide.outputs.resolution == 'resolved' }}
+        uses: fbrissi/github-actions/actions/branch-update@v1
+        with:
+          command: resolve-push
+          github-token: ${{ steps.app-token.outputs.token }}
+          source: ${{ inputs.source }}
+          target: ${{ inputs.target }}
+          source-sha: ${{ needs.inspect.outputs.source-sha }}
+          target-sha: ${{ needs.inspect.outputs.target-sha }}
+          conflicts: ${{ needs.inspect.outputs.conflicts }}
+          human: ${{ steps.decide.outputs.human }}
+          risk: ${{ steps.decide.outputs.risk }}
+          mention: ${{ inputs.mention }}
+          report-file: ${{ steps.report.outputs.file }}
+
+  # With `resolve-conflicts` the apply job no longer fails on a conflict or an unsafe verdict, so this job fails the run
+  # for every result that did not update the target (or hand the update to a pull request).
+  conclude:
+    name: Conclude
+    needs: [apply, resolve]
+    if: ${{ always() && !cancelled() && inputs.resolve-conflicts }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless the target was updated
+        env:
+          RESULT: ${{ needs.resolve.outputs.result || needs.apply.outputs.result }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          case "$RESULT" in
+            up-to-date | fast-forwarded | merged | resolved | dry-run | pull-request) echo "${TARGET}: ${RESULT}." ;;
+            *)
+              echo "::error::${TARGET} was not updated: ${RESULT:-no result}."
+              exit 1
+              ;;
+          esac
