@@ -6,14 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
-## v1.47.0
+## v2.0.0
 
-Most new inputs are optional and keep today's behavior when absent. The `pr-fix` and `pr-gate` defaults below do change
-for callers on `@v1` without any input: `max-rounds-hard` defaults to 6, so up to 3 extra AI rounds run past
+**Breaking behavior and output changes for `pr-fix` and `pr-gate`.** Callers on `@v1` keep the previous behavior; moving
+to `@v2` brings these defaults without any input: `max-rounds-hard` defaults to 6, so up to 3 extra AI rounds run past
 `max-rounds` where the pull request used to escalate at once; a clean head gets the merge decision dispatched
 (`pr-gate` `action` gains the value `merge`, which a caller that switches on `fix`, `escalate`, and `skip` must handle);
 `timeout-minutes` goes 25 -> 40 and `job-timeout-minutes` 30 -> 45; the fixer prompt is longer and always keeps the
-ledger comment. Set `max-rounds-hard` equal to `max-rounds` and the old timeouts for the previous behavior.
+ledger comment. Set `max-rounds-hard` equal to `max-rounds` and the old timeouts for the previous budget. Every other
+new input is optional and keeps today's behavior when absent.
 
 - **pr-fix, pr-gate:** rounds with a progress budget. New `max-rounds-hard` (default 6), `fix-escalation-model`, and
   `fix-escalation-effort`. Past `max-rounds` a pull request is no longer escalated at once: a head whose checks, code
