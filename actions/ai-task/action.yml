@@ -130,9 +130,9 @@ inputs:
     required: false
     default: "true"
   ai-skills-ref:
-    description: Tag or commit SHA of fbrissi/ai-skills the skills and agents are installed from. Pin it; never use a branch.
+    description: Tag or commit SHA of fbrissi/ai-skills the skills and agents are installed from. Use a release tag, such as the moving major tag `v1`, or a commit SHA; never a branch.
     required: false
-    default: v0.25.0
+    default: v1
   timeout-minutes:
     description: Maximum harness run time in minutes.
     required: false

@@ -1,6 +1,6 @@
 # Social Content
 
-Three reusable workflows run the social content flow of `fbrissi/ai-skills` (`v0.25.0`, `docs/social-content.md`
+Three reusable workflows run the social content flow of `fbrissi/ai-skills` (`v1`, `docs/social-content.md`
 there): an agent per platform (`facebook-content`, `instagram-content`, `youtube-content`, `linkedin-content`,
 `x-content`, `threads-content`) generates a batch and opens
 a review issue, writers ask for changes with `/adjust` or approve with `/aprove`, and deterministic publishers (no
@@ -105,7 +105,7 @@ jobs:
 | `instructions` | `""` | Extra instructions for this run. |
 | `video` | `true` | Video tools and `video-shorts` for Facebook and Instagram; YouTube always gets them. |
 | `extra-skills` | `""` | Optional skills the agents use when installed, for example `copywriting social remotion-best-practices ffmpeg dev`. |
-| `skills-ref` | `v0.25.0` | fbrissi/ai-skills tag or SHA. |
+| `skills-ref` | `v1` | fbrissi/ai-skills tag or SHA. |
 | `harness`, `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort` | variables | See [Variables](../configuration.md#variables). |
 | `timeout-minutes` / `job-timeout-minutes` | `90` / `120` | Agent and job timeouts. |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Optional GitHub App; without it (or its key) the job uses `GITHUB_TOKEN`. |

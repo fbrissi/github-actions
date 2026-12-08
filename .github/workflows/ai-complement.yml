@@ -75,7 +75,7 @@ on:
         description: Tag or commit SHA of fbrissi/ai-skills used when `skill-source` is `ai-skills`.
         required: false
         type: string
-        default: v0.25.0
+        default: v1
       base-skills-path:
         description: Directory holding one folder per skill in the repository, used when `skill-source` is `base`.
         required: false

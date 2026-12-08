@@ -49,9 +49,9 @@ inputs:
     required: false
     default: fbrissi/ai-skills
   skills-ref:
-    description: Tag or commit SHA of `skills-repository` to download the skills from. Pin it; never use a branch.
+    description: Tag or commit SHA of `skills-repository` to download the skills from. Use a release tag, such as the moving major tag `v1`, or a commit SHA; never a branch.
     required: false
-    default: v0.25.0
+    default: v1
   skills-path:
     description: Directory, inside `skills-repository`, that contains one folder per skill.
     required: false
