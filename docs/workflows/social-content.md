@@ -1,7 +1,8 @@
 # Social Content
 
 Three reusable workflows run the social content flow of `fbrissi/ai-skills` (`v0.25.0`, `docs/social-content.md`
-there): an agent per platform (`facebook-content`, `instagram-content`, `youtube-content`, `linkedin-content`) generates a batch and opens
+there): an agent per platform (`facebook-content`, `instagram-content`, `youtube-content`, `linkedin-content`,
+`x-content`, `threads-content`) generates a batch and opens
 a review issue, writers ask for changes with `/adjust` or approve with `/aprove`, and deterministic publishers (no
 LLM) schedule or publish the approved batch. Everything project-specific lives in the caller's profile
 (`docs/ai/social-content.md`, from the ai-skills `social-profile-template.md`) and its secrets.
@@ -17,8 +18,9 @@ flowchart LR
   J --> I
   I -->|"/aprove"| P["social-content-publish.yml"]
   P -->|"Facebook, YouTube"| S["schedule natively now"]
-  P -->|"Instagram"| M["mark approved"]
-  K["Instagram cron"] --> P2["social-content-publish.yml<br/>sweep"] --> Q["publish due items,<br/>save state, close when done"]
+  P -->|"Instagram, LinkedIn, X, Threads,<br/>manual mode"| M["mark approved"]
+  K["cron per platform"] --> P2["social-content-publish.yml<br/>sweep"] --> Q["publish due items (or hand them<br/>to Slack in manual mode),<br/>save state, close when done"]
+  K2["Facebook or YouTube cron"] --> P3["social-content-publish.yml<br/>confirm"] --> L["scheduled items live?<br/>mark published"]
 ```
 
 The review issue is the batch's durable record: its first line is `<!-- social-content:batch platform=<p>
@@ -95,7 +97,7 @@ jobs:
 
 | Input | Default | Description |
 |---|---|---|
-| `platforms` | `facebook instagram youtube` | Platforms, one job each (spaces or commas): `facebook`, `instagram`, `youtube`, `linkedin`. Add `linkedin` once the LinkedIn app has the Community Management API. |
+| `platforms` | `facebook instagram youtube` | Platforms, one job each (spaces or commas): `facebook`, `instagram`, `youtube`, `linkedin`, `x`, `threads`. Add `linkedin` once the LinkedIn app has the Community Management API; `x` and `threads` need a `skills-ref` with the `x-content` and `threads-content` agents. |
 | `start` | `""` | First date of the batch, `YYYY-MM-DD`; empty takes the next week in the profile time zone. |
 | `profile` | `docs/ai/social-content.md` | Profile with the context and the `## Parameters` block. |
 | `label` | `marketing-content` | Review issue label; keep it equal to the profile's `review.label`. |
@@ -109,13 +111,14 @@ jobs:
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Optional GitHub App; without it (or its key) the job uses `GITHUB_TOKEN`. |
 | `google-drive-client-id` | `GOOGLE_DRIVE_CLIENT_ID` variable, then secret | Google OAuth client ID of the Drive app. |
 | `azure-speech-region` | `AZURE_SPEECH_REGION` variable | Azure AI Speech region (for example `eastus`) for the `azure` TTS engine of `video-shorts`. |
+| `slack-approval-channel` | `SLACK_APPROVAL_CHANNEL` variable | Slack channel ID of the review messages ([Slack](#slack)); empty turns them off. |
 | `environment` | `""` | Environment of the platform jobs. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label; needs Docker, apt, and Python 3.10+. |
 
 Secrets: `GOOGLE_DRIVE_CLIENT_SECRET` and `GOOGLE_DRIVE_REFRESH_TOKEN` (scope `drive.file`, required); `ANTHROPIC_API_KEY`
 or `CLAUDE_CODE_OAUTH_TOKEN` for `claude`, `OPEN_AI_TOKEN` for an `openai/` OpenCode model; optional
 `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_API_KEY` (public music folder), `AZURE_SPEECH_KEY` (when the profile narrates with
-the `azure` TTS engine; Piper needs no key), and `AGENT_APP_PRIVATE_KEY`.
+the `azure` TTS engine; Piper needs no key), `SLACK_BOT_TOKEN` ([Slack](#slack)), and `AGENT_APP_PRIVATE_KEY`.
 
 ## Adjust
 
@@ -154,13 +157,14 @@ jobs:
 
 Inputs: `command` (default `/adjust`, keep it equal to `review.commands.adjust`), and `profile`, `label`, `drive-root`,
 `instructions`, `video`, `extra-skills`, `skills-ref`, the harness and model inputs, `timeout-minutes` (60),
-`job-timeout-minutes` (90), `agent-client-id`, `google-drive-client-id`, `environment`, and `runs-on`, as in Generate.
-Secrets: the same as Generate.
+`job-timeout-minutes` (90), `agent-client-id`, `google-drive-client-id`, `slack-approval-channel`, `environment`, and
+`runs-on`, as in Generate. Secrets: the same as Generate. A new revision gets its own Slack review message.
 
 ## Publish
 
-`social-content-publish.yml` has no LLM step. It runs the `facebook-publish`, `instagram-publish`, and
-`youtube-publish` scripts of `skills-ref` against the manifest in the issue marker, and writes the state back to the
+`social-content-publish.yml` has no LLM step. It runs the platform's publisher script of `skills-ref`
+(`facebook-publish`, `instagram-publish`, `youtube-publish`, `linkedin-publish`, `x-publish`, or `threads-publish`; only
+that one is fetched) against the manifest in the issue marker, and writes the state back to the
 body after every run, even a failed one (published items are never redone; `failed` Instagram items are retried by the
 next scheduled run, Facebook and YouTube ones by a manual run or a new `/aprove`). The write merges with what other
 runs wrote, as described above. When it fails, or the batch moved to a new revision, the report says the state was not
@@ -170,12 +174,18 @@ It has three entry points:
 
 - **Approval** (`issue_comment` starting with `command`, default `/aprove`): the gate, then
   `review-batch.mjs approve`, which also requires the comment to be newer than the last revision comment and the body
-  to be at that revision. Facebook and YouTube download the media from Drive and schedule natively at once. Instagram
-  and LinkedIn have no scheduling API: the approved batch is validated and recorded, and the scheduled runs publish it.
-- **Scheduled runs** (no comment, no `issue`): every open, approved `scheduled-platform` (`instagram`, or `linkedin`
-  in a second scheduled caller) batch with items left, oldest first and one at a time, publishes up to `instagram-max`
-  or `linkedin-max` (1) due items per batch and run (an item is due on its `date`). Run it several times a day when a
-  batch has more than one item per day.
+  to be at that revision. Facebook and YouTube download the media from Drive and schedule natively at once. Instagram,
+  LinkedIn, X, and Threads have no scheduling API, and a platform in [manual mode](#manual-publishing-mode) is posted by
+  hand: the approved batch is validated and recorded, and the scheduled runs publish or hand it over.
+- **Scheduled runs** (no comment, no `issue`): one scheduled caller per `scheduled-platform`. For `instagram`,
+  `linkedin`, `x`, or `threads`, every open, approved batch with items left, oldest first and one at a time, publishes
+  up to `instagram-max`, `linkedin-max`, `x-max`, or `threads-max` (1) due items per batch and run (an item is due on
+  its `date`). Run it several times a day when a batch has more than one item per day. A platform in manual mode sends
+  its due items to Slack instead. For `facebook` or `youtube` (API mode) the run is a **live check**: on open and
+  recently closed issues (45 days), each item still `scheduled` whose `publish_at` passed in the last 7 days is checked
+  (YouTube: the public oEmbed endpoint answers only for a public video; Facebook: the Graph API `is_published`, or
+  `published` for Reels, read with `FACEBOOK_PAGE_ACCESS_TOKEN`). A live item becomes `published` with its link; one
+  still not live an hour after its time is reported once to the published channel. The check never publishes.
 - **Manual runs** (`issue` set): publish an approved issue again, with `retry` for Facebook or YouTube items left
   `unknown` once you checked they are not live.
 
@@ -235,9 +245,13 @@ jobs:
 | `command` | `/aprove` | Approve command; keep it equal to `review.commands.approve`. |
 | `issue` | `""` | Manual run: the approved issue to publish again. |
 | `retry` | `""` | Manual run: comma-separated Facebook or YouTube item ids passed as `--retry`. |
-| `scheduled-platform` | `instagram` | Platform the scheduled runs sweep: `instagram` or `linkedin` (one scheduled caller each). |
+| `scheduled-platform` | `instagram` | Platform the scheduled runs work on, one scheduled caller each: `instagram`, `linkedin`, `x`, `threads` (publish), any platform in manual mode (hand over), `facebook` or `youtube` (live check). |
 | `instagram-max` | `1` | Instagram items per batch and run. |
 | `linkedin-max` | `1` | LinkedIn items per batch and run. |
+| `x-max` / `threads-max` | `1` | X and Threads items per batch and run. |
+| `threads-user-id` | `THREADS_USER_ID` variable, then secret | Threads user ID of the publishing account. |
+| `secrets-app-client-id` | `SECRETS_APP_CLIENT_ID` variable | GitHub App that saves the rotated `X_REFRESH_TOKEN` ([X](#x)); required for X. |
+| `slack-approval-channel`, `slack-published-channel`, `slack-manual-channel` | `SLACK_APPROVAL_CHANNEL`, `SLACK_PUBLISHED_CHANNEL`, `SLACK_MANUAL_CHANNEL` variables | Slack channel IDs ([Slack](#slack)); empty turns each off. |
 | `instagram-media-prefix` | `marketing/instagram/{date}/{id}/` | R2 key prefix of the Instagram media. |
 | `profile`, `label`, `skills-ref` | as in Generate | Profile, label, and ai-skills ref. |
 | `facebook-page-id` | `FACEBOOK_PAGE_ID` | Page of the Facebook posts and of the linked Instagram account. |
@@ -261,7 +275,9 @@ for captions, `youtube` for playlists; ask only for `youtube.upload` when you ne
 `LINKEDIN_REFRESH_TOKEN` (a Page admin's token for an app with the Community Management API: `w_organization_social`,
 `r_organization_social`; `LINKEDIN_ORGANIZATION_ID` and `LINKEDIN_CLIENT_ID` may also be secrets); for Instagram media, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and
 `R2_ACCOUNT_ID` or `R2_ENDPOINT`, `R2_BUCKET`, `R2_PUBLIC_BASE_URL` (these four also read from variables of the same
-name); and `AGENT_APP_PRIVATE_KEY`.
+name); `X_CLIENT_ID`, `X_CLIENT_SECRET`, `X_REFRESH_TOKEN`, and `SECRETS_APP_PRIVATE_KEY` ([X](#x));
+`THREADS_ACCESS_TOKEN` and `THREADS_USER_ID` ([Threads](#threads)); `SLACK_BOT_TOKEN` ([Slack](#slack)); and
+`AGENT_APP_PRIVATE_KEY`.
 
 A rejected OAuth refresh token (`invalid_grant`: expired or revoked; Google tokens from a consent screen in Testing
 mode expire after 7 days) fails the run with an error that says to authorize again and update the secret, and the
@@ -292,7 +308,112 @@ jobs:
       LINKEDIN_REFRESH_TOKEN: ${{ secrets.LINKEDIN_REFRESH_TOKEN }}
 ```
 
-The approval comment caller above handles LinkedIn batches too when it passes the LinkedIn secrets.
+The approval comment caller above handles LinkedIn batches too when it passes the LinkedIn secrets. X and Threads
+work the same way: one scheduled caller each (`scheduled-platform: x` or `threads`) with their secrets below. For the
+live check of Facebook or YouTube, add a caller with `scheduled-platform: facebook` (with `FACEBOOK_PAGE_ACCESS_TOKEN`)
+or `youtube` (no secret needed), for example hourly.
+
+### X
+
+X publishing uses OAuth 2.0 user context (OAuth 1.0a is not offered to X apps created from 01/12/2026). X rotates
+the refresh token on every refresh: the `x-publish` publisher writes the new one to the file named by
+`X_REFRESH_TOKEN_OUT`, and a separate step outside any agent, **Save rotated X refresh token**, masks it and saves it
+to the repository secret `X_REFRESH_TOKEN` with `gh secret set` (sealed with the repository public key), using a token
+of a dedicated GitHub App. Every X publishing run (scheduled or manual) shares the concurrency group
+`fbrissi-social-content-x-<repo>` with `cancel-in-progress: false`, so two runs never spend the same refresh token; a
+newer waiting run replaces an older waiting one, and the next scheduled run picks up what it skipped. When the new
+token cannot be saved the job fails, the issue gets a comment, and the published Slack channel is told that X needs
+a new authorization. Without the secrets App the publisher is not run at all, so the stored token is never spent.
+
+One-time setup:
+
+1. In the X developer portal, enable OAuth 2.0 for the app as a confidential client (Web App) with a callback URL you
+   control and the scopes `tweet.read`, `tweet.write`, `users.read`, `media.write`, and `offline.access`.
+2. Authorize once as the posting account with the authorization code flow with PKCE and exchange the code for tokens;
+   store `X_CLIENT_ID`, `X_CLIENT_SECRET`, and the refresh token as `X_REFRESH_TOKEN` in the repository secrets (not an
+   environment's: the step overwrites the repository secret).
+3. Create a GitHub App with only the repository permission **Secrets: Read and write** (Metadata read is implied),
+   install it on the repository, and set its client ID as `secrets-app-client-id` (or the `SECRETS_APP_CLIENT_ID`
+   variable) and its private key as `SECRETS_APP_PRIVATE_KEY`. Keep it separate from the issue App.
+4. Pass the X secrets in the caller as `X_REFRESH_TOKEN: ${{ secrets.X_REFRESH_TOKEN }}`, so the next run reads the
+   value the previous one saved.
+
+If X ever answers `invalid_grant`, or a run reports that the token was not saved, repeat step 2.
+
+### Threads
+
+Threads uses a long-lived user access token (`threads_basic`, `threads_content_publish`) as `THREADS_ACCESS_TOKEN` and
+the account's `THREADS_USER_ID` (secret, `threads-user-id` input, or variable). A long-lived token lasts 60 days
+from its last refresh and can be refreshed once it is 24 hours old. With the secrets App of [X](#x) (same
+`secrets-app-client-id` and `SECRETS_APP_PRIVATE_KEY`), each Threads run reads when the `THREADS_ACCESS_TOKEN` secret
+was last updated (metadata only) and passes it as `THREADS_TOKEN_REFRESHED_AT`; the publisher refreshes the token when
+it is at least 24 hours old and writes it to `THREADS_ACCESS_TOKEN_OUT`, and **Save refreshed Threads token** stores it
+in the repository secret. A save that fails is only a warning plus a published-channel notice, since the stored token
+works until it expires; when the stored token has 7 days or less left and the run saved no new one, the published
+channel gets a reminder. Without the App the token is not refreshed: renew it by hand within 60 days. Run the Threads
+cron at least weekly.
+
+```yaml
+# .github/workflows/social-content-x.yml
+on:
+  schedule:
+    - cron: "0 12,18 * * 1-5" # X: 9:00 and 15:00 in America/Sao_Paulo
+jobs:
+  publish:
+    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v2
+    permissions:
+      contents: read
+      issues: write
+    with:
+      scheduled-platform: x
+      skills-ref: <ai-skills tag with x-publish>
+    secrets:
+      GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
+      GOOGLE_DRIVE_REFRESH_TOKEN: ${{ secrets.GOOGLE_DRIVE_REFRESH_TOKEN }}
+      X_CLIENT_ID: ${{ secrets.X_CLIENT_ID }}
+      X_CLIENT_SECRET: ${{ secrets.X_CLIENT_SECRET }}
+      X_REFRESH_TOKEN: ${{ secrets.X_REFRESH_TOKEN }}
+      SECRETS_APP_PRIVATE_KEY: ${{ secrets.SECRETS_APP_PRIVATE_KEY }}
+      SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+```
+
+Pass the X and Threads secrets (and `SECRETS_APP_PRIVATE_KEY`) to the approval comment caller too when it should
+handle manual runs of those batches; an approval itself only records the batch.
+
+## Manual publishing mode
+
+A platform whose profile sets `"publishing": "manual"` in its `platforms.<name>` object (default `"api"`) is never
+sent to the platform API. The approval only validates and records the batch. Each run of that platform's scheduled
+caller (`scheduled-platform: <name>`, Facebook and YouTube included) runs the platform publisher with `--manual
+--package-dir`: the ai-skills publisher picks the due items, writes a ready-to-paste package per item
+(`manual/<id>.json` and `.md`: the exact text, the X self-reply with the link, the link and where it goes, the media,
+and the AI label to switch on) and records the item as `manual`, which is never handed out again. The workflow then
+sends each new package to the Slack manual channel, with the media files in the thread. A package that cannot be
+delivered gets its previous state back (with the ones after it) and the run fails, so the next run hands it out
+again. Manual mode needs `SLACK_BOT_TOKEN` and `slack-manual-channel`: without them an approval warns, and a run
+fails before the publisher records anything. Which items are due is the publisher's rule (see each ai-skills
+publisher).
+
+```json
+"platforms": {
+  "x": { "enabled": true, "publishing": "manual", "days": ["tue", "thu"], "times": ["10:00"], "per_batch": 2 }
+}
+```
+
+## Slack
+
+Slack is optional: without the `SLACK_BOT_TOKEN` secret or a channel, every workflow behaves as without Slack. Create
+a Slack app with a bot token (`xoxb-`) and the scopes `chat:write` and `files:write`, invite the bot to each channel,
+and pass the channel **IDs** (`C0123456789`, not names; file uploads need the ID) as inputs or variables:
+
+| Channel | Input / variable | Workflows | Messages |
+|---|---|---|---|
+| Approval | `slack-approval-channel` / `SLACK_APPROVAL_CHANNEL` | generate, adjust, publish | One message per review issue when a batch or a new `/adjust` revision is ready: platform, batch week, revision, item ids with captions, the review issue and Drive folder links, the commands, and the item thumbnails in the thread. Approval stays on the issue; when `/aprove` succeeds, the message of that revision is edited to say who approved it. A hidden comment on the issue records the message. |
+| Published | `slack-published-channel` / `SLACK_PUBLISHED_CHANNEL` | publish | One message per item when it goes live (platform, time, title or first line, post link), confirmed for natively scheduled items by the live check; one per item that fails, may be live (`unknown`), or did not go live an hour after its time; one for a run that failed without any item recording the error; one when X needs a new authorization; and the Threads token notices (refreshed but not saved, expiring within 7 days). |
+| Manual | `slack-manual-channel` / `SLACK_MANUAL_CHANNEL` | publish | The ready-to-paste package of each due item of a platform in manual mode. |
+
+Slack errors on the approval and published channels only add a warning to the run; a failed manual hand-over fails
+the run so the item is retried.
 
 All three workflows need `contents: read` and `issues: write` on the caller job. With a GitHub App
 (`agent-client-id` and `AGENT_APP_PRIVATE_KEY`, `Contents` read and `Issues` read and write) the comments and issues

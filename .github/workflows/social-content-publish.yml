@@ -14,12 +14,12 @@ on:
         type: string
         default: ""
       retry:
-        description: Comma-separated Facebook or YouTube item ids left `unknown`, retried with `--retry` once you confirmed they are not live (manual run with `issue`). Instagram and LinkedIn resolve unknown items on their own.
+        description: Comma-separated Facebook or YouTube item ids left `unknown`, retried with `--retry` once you confirmed they are not live (manual run with `issue`). Instagram, LinkedIn, X, and Threads resolve unknown items on their own.
         required: false
         type: string
         default: ""
       scheduled-platform:
-        description: Platform a run without a comment or `issue` publishes from every approved open batch, `instagram` or `linkedin` (the platforms without a scheduling API). Use one scheduled caller per platform.
+        description: Platform a run without a comment or `issue` works on. `instagram`, `linkedin`, `x`, or `threads` (no scheduling API) publish the due items of every approved open batch; a platform in manual publishing mode sends them to `slack-manual-channel` instead; `facebook` or `youtube` (API mode) confirm that natively scheduled items went live. Use one scheduled caller per platform.
         required: false
         type: string
         default: instagram
@@ -33,6 +33,36 @@ on:
         required: false
         type: string
         default: "1"
+      x-max:
+        description: X items published per batch and run.
+        required: false
+        type: string
+        default: "1"
+      threads-max:
+        description: Threads items published per batch and run.
+        required: false
+        type: string
+        default: "1"
+      threads-user-id:
+        description: Threads user ID of the account that publishes. Empty uses the `THREADS_USER_ID` variable, then secret.
+        required: false
+        type: string
+        default: ""
+      slack-approval-channel:
+        description: Slack channel ID whose review message an approval marks as approved. Empty uses the `SLACK_APPROVAL_CHANNEL` variable; without it (or `SLACK_BOT_TOKEN`) nothing is marked.
+        required: false
+        type: string
+        default: ""
+      slack-published-channel:
+        description: Slack channel ID told when an item goes live, fails, or does not go live. Empty uses the `SLACK_PUBLISHED_CHANNEL` variable; without it (or `SLACK_BOT_TOKEN`) nothing is sent.
+        required: false
+        type: string
+        default: ""
+      slack-manual-channel:
+        description: Slack channel ID that receives the ready-to-paste items of a platform in manual publishing mode. Empty uses the `SLACK_MANUAL_CHANNEL` variable; required (with `SLACK_BOT_TOKEN`) only for manual mode.
+        required: false
+        type: string
+        default: ""
       instagram-media-prefix:
         description: R2 key prefix of the Instagram media (`{date}` and `{id}` are replaced). Empty uses the publisher default (the same value).
         required: false
@@ -100,6 +130,11 @@ on:
         default: ""
       google-drive-client-id:
         description: Google OAuth client ID of the Drive app that holds the approved media. Empty uses the `GOOGLE_DRIVE_CLIENT_ID` variable, then secret.
+        required: false
+        type: string
+        default: ""
+      secrets-app-client-id:
+        description: Client ID of the GitHub App that saves the rotated `X_REFRESH_TOKEN` (only the "Secrets" read and write repository permission). Empty uses the `SECRETS_APP_CLIENT_ID` variable. Required for X publishing.
         required: false
         type: string
         default: ""
@@ -175,6 +210,27 @@ on:
       R2_PUBLIC_BASE_URL:
         description: Public base URL of the bucket that Instagram downloads from. Also read from the variable of the same name.
         required: false
+      X_CLIENT_ID:
+        description: OAuth 2.0 client ID of the X app.
+        required: false
+      X_CLIENT_SECRET:
+        description: OAuth 2.0 client secret of the X app (confidential client).
+        required: false
+      X_REFRESH_TOKEN:
+        description: OAuth 2.0 refresh token of the X account that posts (`tweet.read`, `tweet.write`, `users.read`, `media.write`, `offline.access`). X rotates it on every refresh; the workflow saves the new one to the repository secret of the same name.
+        required: false
+      SECRETS_APP_PRIVATE_KEY:
+        description: Private key of the GitHub App with only the "Secrets" read and write repository permission, which saves the rotated `X_REFRESH_TOKEN` and the refreshed `THREADS_ACCESS_TOKEN`. Required for X publishing; recommended for Threads.
+        required: false
+      THREADS_ACCESS_TOKEN:
+        description: Long-lived Threads user access token (`threads_basic`, `threads_content_publish`). With the secrets App, the publisher refreshes it when it is at least 24 hours old and the workflow saves the new one to the repository secret of the same name.
+        required: false
+      THREADS_USER_ID:
+        description: Threads user ID, when it is kept as a secret instead of an input or variable.
+        required: false
+      SLACK_BOT_TOKEN:
+        description: Optional Slack bot token (`chat:write`, `files:write`) for the published and manual channels and the approval mark.
+        required: false
 
 permissions: {}
 
@@ -189,11 +245,14 @@ jobs:
       && github.event.comment.user.type != 'Bot') }}
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
+      contents: read
       issues: read
     timeout-minutes: 5
     outputs:
-      mode: ${{ steps.mode.outputs.mode }}
+      mode: ${{ steps.pending.outputs.mode || steps.mode.outputs.mode }}
       issues: ${{ steps.mode.outputs.issues || steps.pending.outputs.issues }}
+      # Known for scheduled and manual runs; an approval only records an X batch, so it needs no X group.
+      platform: ${{ steps.mode.outputs.mode == 'sweep' && inputs.scheduled-platform || steps.manual-target.outputs.platform }}
     steps:
       - name: Resolve mode
         id: mode
@@ -222,6 +281,24 @@ jobs:
             echo "issues=[$issue]"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Read manual run platform
+        id: manual-target
+        if: ${{ steps.mode.outputs.mode == 'resume' }}
+        uses: fbrissi/github-actions/actions/social-content@v2
+        with:
+          command: target
+          github-token: ${{ github.token }}
+          issue: ${{ inputs.issue }}
+          label: ${{ inputs.label }}
+
+      # The profile says whether the platform publishes through its API or by hand (`platforms.<p>.publishing`).
+      - uses: actions/checkout@v7
+        if: ${{ steps.mode.outputs.mode == 'sweep' }}
+        with:
+          persist-credentials: false
+          sparse-checkout: ${{ inputs.profile }}
+          sparse-checkout-cone-mode: false
+
       - name: Find approved batches
         id: pending
         if: ${{ steps.mode.outputs.mode == 'sweep' }}
@@ -230,6 +307,7 @@ jobs:
           command: pending
           github-token: ${{ github.token }}
           platform: ${{ inputs.scheduled-platform }}
+          profile: ${{ inputs.profile }}
           label: ${{ inputs.label }}
 
   publish:
@@ -252,8 +330,10 @@ jobs:
     # Scheduled sweeps use their own group: GitHub keeps one waiting job per group and a newer one cancels it, so a
     # sweep must never displace a waiting command. A sweep can therefore overlap an adjust or approve; save-state
     # re-reads the body and merges per item, and skips the write when the revision moved.
+    # X runs share one group per repository instead: X rotates the refresh token on every refresh, so two runs must
+    # never spend the same one.
     concurrency:
-      group: ${{ needs.select.outputs.mode == 'sweep' && 'fbrissi-social-content-sweep' || 'fbrissi-social-content' }}-${{ github.repository }}-${{ matrix.issue }}
+      group: ${{ needs.select.outputs.platform == 'x' && format('fbrissi-social-content-x-{0}', github.repository) || format('{0}-{1}-{2}', (needs.select.outputs.mode == 'sweep' || needs.select.outputs.mode == 'confirm') && 'fbrissi-social-content-sweep' || 'fbrissi-social-content', github.repository, matrix.issue) }}
       cancel-in-progress: false
     steps:
       - name: Check settings
@@ -261,12 +341,19 @@ jobs:
         env:
           APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
           HAS_APP_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY != '' }}
+          SECRETS_APP_CLIENT_ID: ${{ inputs.secrets-app-client-id || vars.SECRETS_APP_CLIENT_ID }}
+          HAS_SECRETS_APP_KEY: ${{ secrets.SECRETS_APP_PRIVATE_KEY != '' }}
         run: |
           set -euo pipefail
           if [ -n "$APP_CLIENT_ID" ] && [ "$HAS_APP_KEY" = 'true' ]; then
             echo 'app=true' >> "$GITHUB_OUTPUT"
           else
             echo 'app=false' >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "$SECRETS_APP_CLIENT_ID" ] && [ "$HAS_SECRETS_APP_KEY" = 'true' ]; then
+            echo 'secrets-app=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'secrets-app=false' >> "$GITHUB_OUTPUT"
           fi
 
       - name: Generate GitHub App token
@@ -300,6 +387,7 @@ jobs:
           github-token: ${{ steps.app-token.outputs.token || github.token }}
           issue: ${{ matrix.issue }}
           label: ${{ inputs.label }}
+          mode: ${{ needs.select.outputs.mode }}
 
       - name: Resolve target
         id: resolved
@@ -339,8 +427,29 @@ jobs:
         uses: fbrissi/github-actions/actions/social-content@v2
         with:
           command: fetch-skills
-          skills: social-review facebook-publish instagram-publish youtube-publish linkedin-publish
+          # Only this platform's publisher, so a skills-ref without the X or Threads publisher still serves the others.
+          skills: social-review ${{ steps.resolved.outputs.platform }}-publish
           skills-ref: ${{ inputs.skills-ref }}
+
+      # Threads: the publisher refreshes the 60-day token only when it is at least 24 hours old, judged by the time the
+      # THREADS_ACCESS_TOKEN secret was last updated (metadata only; the value is never read here).
+      - name: Generate Threads secrets App token
+        id: threads-secrets-token
+        if: ${{ steps.resolved.outputs.platform == 'threads' && needs.select.outputs.mode != 'approve' && steps.skills.outcome == 'success' && steps.settings.outputs.secrets-app == 'true' }}
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.secrets-app-client-id || vars.SECRETS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SECRETS_APP_PRIVATE_KEY }}
+          permission-secrets: write
+
+      - name: Read Threads token age
+        id: threads-age
+        if: ${{ steps.threads-secrets-token.outcome == 'success' }}
+        uses: fbrissi/github-actions/actions/social-content@v2
+        with:
+          command: secret-age
+          github-token: ${{ steps.threads-secrets-token.outputs.token }}
+          secret-name: THREADS_ACCESS_TOKEN
 
       - name: Publish
         id: publish
@@ -371,6 +480,13 @@ jobs:
           LINKEDIN_REFRESH_TOKEN: ${{ secrets.LINKEDIN_REFRESH_TOKEN }}
           LINKEDIN_API_VERSION: ${{ inputs.linkedin-api-version || vars.LINKEDIN_API_VERSION }}
           LINKEDIN_DAILY_CALLS: ${{ inputs.linkedin-daily-calls || vars.LINKEDIN_DAILY_CALLS }}
+          X_CLIENT_ID: ${{ secrets.X_CLIENT_ID }}
+          X_CLIENT_SECRET: ${{ secrets.X_CLIENT_SECRET }}
+          X_REFRESH_TOKEN: ${{ secrets.X_REFRESH_TOKEN }}
+          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+          THREADS_USER_ID: ${{ inputs.threads-user-id || vars.THREADS_USER_ID || secrets.THREADS_USER_ID }}
+          THREADS_TOKEN_REFRESHED_AT: ${{ steps.threads-age.outputs.updated-at }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
         with:
           command: publish
           github-token: ${{ steps.app-token.outputs.token || github.token }}
@@ -383,6 +499,43 @@ jobs:
           retry: ${{ inputs.retry }}
           instagram-max: ${{ inputs.instagram-max }}
           linkedin-max: ${{ inputs.linkedin-max }}
+          x-max: ${{ inputs.x-max }}
+          threads-max: ${{ inputs.threads-max }}
+          slack-manual-channel: ${{ inputs.slack-manual-channel || vars.SLACK_MANUAL_CHANNEL }}
+          secrets-writer: ${{ steps.settings.outputs.secrets-app }}
+
+      # X rotated its refresh token if the publisher refreshed: save it right away, even after a failed publisher,
+      # with an App that can only write secrets. The value is masked and never reaches an agent or the issue.
+      - name: Generate secrets App token
+        id: secrets-token
+        if: ${{ always() && steps.resolved.outputs.platform == 'x' && steps.skills.outcome == 'success' && steps.settings.outputs.secrets-app == 'true' }}
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.secrets-app-client-id || vars.SECRETS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SECRETS_APP_PRIVATE_KEY }}
+          permission-secrets: write
+
+      - name: Save rotated X refresh token
+        id: rotate
+        if: ${{ always() && steps.resolved.outputs.platform == 'x' && steps.skills.outcome == 'success' }}
+        uses: fbrissi/github-actions/actions/social-content@v2
+        with:
+          command: rotate-secret
+          github-token: ${{ steps.secrets-token.outputs.token }}
+          secret-name: X_REFRESH_TOKEN
+          secret-file: ${{ runner.temp }}/social-batch/${{ matrix.issue }}/x-refresh-token
+
+      # A refreshed Threads token that cannot be saved is only a warning: the stored one works until it expires.
+      - name: Save refreshed Threads token
+        id: rotate-threads
+        if: ${{ always() && steps.resolved.outputs.platform == 'threads' && needs.select.outputs.mode != 'approve' && steps.skills.outcome == 'success' }}
+        uses: fbrissi/github-actions/actions/social-content@v2
+        with:
+          command: rotate-secret
+          github-token: ${{ steps.threads-secrets-token.outputs.token }}
+          secret-name: THREADS_ACCESS_TOKEN
+          secret-file: ${{ runner.temp }}/social-batch/${{ matrix.issue }}/threads-access-token
+          secret-optional: "true"
 
       # Always, even after a failed publisher: it saves each success before moving on, so dropping the state would
       # publish those items again on the next run. The paths are the fixed ones publish.sh writes, not outputs of a
@@ -407,15 +560,27 @@ jobs:
       - name: Report
         if: ${{ always() && steps.resolved.outputs.allowed == 'true' }}
         uses: fbrissi/github-actions/actions/social-content@v2
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
         with:
           command: report
           github-token: ${{ steps.app-token.outputs.token || github.token }}
           issue: ${{ matrix.issue }}
-          mode: ${{ (needs.select.outputs.mode == 'approve' && (steps.resolved.outputs.platform == 'instagram' || steps.resolved.outputs.platform == 'linkedin')) && 'approved' || 'publish' }}
+          # An approval that only recorded the batch (no scheduling API, or manual publishing); before publish.sh
+          # decides, an approval on a platform without a scheduling API is reported the same way.
+          mode: ${{ needs.select.outputs.mode == 'approve' && (steps.publish.outputs.recorded == 'true' || (steps.publish.outputs.recorded == '' && contains(fromJSON('["instagram", "linkedin", "x", "threads"]'), steps.resolved.outputs.platform))) && 'approved' || 'publish' }}
+          run-mode: ${{ needs.select.outputs.mode }}
+          publishing: ${{ steps.publish.outputs.publishing }}
+          profile: ${{ inputs.profile }}
+          slack-approval-channel: ${{ inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL }}
+          slack-published-channel: ${{ inputs.slack-published-channel || vars.SLACK_PUBLISHED_CHANNEL }}
+          secret-outcome: ${{ steps.rotate.outcome }}
+          threads-token-saved: ${{ steps.rotate-threads.outputs.rotated }}
+          threads-token-days-left: ${{ steps.threads-age.outputs.days-left }}
           manifest: ${{ runner.temp }}/social-batch/${{ matrix.issue }}/manifest.json
           before: ${{ runner.temp }}/social-batch/${{ matrix.issue }}/before.json
           log: ${{ runner.temp }}/social-batch/${{ matrix.issue }}/publisher.log
           outcome: ${{ steps.publish.outcome || 'failure' }}
           save-outcome: ${{ steps.save.outputs.saved == 'conflict' && 'conflict' || steps.save.outcome || 'skipped' }}
           save-reason: ${{ steps.save.outputs.reason }}
-          always-comment: ${{ needs.select.outputs.mode != 'sweep' }}
+          always-comment: ${{ needs.select.outputs.mode != 'sweep' && needs.select.outputs.mode != 'confirm' }}

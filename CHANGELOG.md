@@ -6,8 +6,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
-## v2.0.2
+## v2.1.0
 
+- **social-content-generate, social-content-adjust, social-content-publish:** optional Slack notifications (#67). With
+  the `SLACK_BOT_TOKEN` secret (`chat:write`, `files:write`) and channel IDs in the new `slack-approval-channel`,
+  `slack-published-channel`, and `slack-manual-channel` inputs (or the `SLACK_APPROVAL_CHANNEL`,
+  `SLACK_PUBLISHED_CHANNEL`, and `SLACK_MANUAL_CHANNEL` variables): one review message per issue when a batch or a new
+  `/adjust` revision is ready (batch week, captions, thumbnails in the thread, Drive and issue links), edited to show
+  the approval after `/aprove`; one published-channel message per item that goes live, fails, may be live, or did not
+  go live, and per run that fails without an item error. Without the secret or a channel nothing changes.
+- **social-content-publish:** manual publishing mode (#67). A platform whose profile sets
+  `platforms.<name>.publishing: "manual"` is never sent to its API: the approval only records the batch, and that
+  platform's scheduled caller runs the ai-skills publisher with `--manual --package-dir`, which writes a ready-to-paste
+  package per due item (text, X self-reply, link, media, AI label) and records it as `manual`; the workflow sends each
+  new package to the Slack manual channel with the media in the thread (an undelivered package is handed out again).
+  `scheduled-platform` now also accepts `facebook` and `youtube`:
+  in API mode the run checks that natively scheduled items went live (YouTube oEmbed, Facebook Graph API), marks them
+  `published` with their link, and reports items still not live an hour later. The `select` job now checks out the
+  profile (`contents: read`, already granted by the documented callers), and each publish job fetches only its
+  platform's publisher skill.
+- **social-content-generate, social-content-adjust, social-content-publish:** X and Threads platforms (#68). `x` and
+  `threads` are accepted in `platforms` and `scheduled-platform`; they have no scheduling API, so approval records the
+  batch and their scheduled callers publish up to `x-max` or `threads-max` (1) due items per batch and run with the
+  `x-publish` and `threads-publish` skills of `skills-ref` (needs an ai-skills release with those skills and the
+  `x-content` and `threads-content` agents). New optional secrets `X_CLIENT_ID`, `X_CLIENT_SECRET`, `X_REFRESH_TOKEN`
+  (OAuth 2.0 user context), `THREADS_ACCESS_TOKEN`, `THREADS_USER_ID` (also the `threads-user-id` input or variable),
+  and `SECRETS_APP_PRIVATE_KEY` with the `secrets-app-client-id` input (or `SECRETS_APP_CLIENT_ID` variable). X rotates
+  the refresh token on every refresh: a step outside any agent masks the new token and saves it to the `X_REFRESH_TOKEN`
+  repository secret through a GitHub App with only Secrets read and write; every X run shares one concurrency group per
+  repository; a token that cannot be saved fails the run, comments on the issue, and tells the published Slack channel
+  that X needs a new authorization. X publishing refuses to run without that App. With the same App, Threads runs pass
+  the `THREADS_ACCESS_TOKEN` secret's update time as `THREADS_TOKEN_REFRESHED_AT`, and the publisher's refreshed token
+  (`THREADS_ACCESS_TOKEN_OUT`) is saved back to the secret; a failed save only warns and notifies Slack, and a token
+  with 7 days or less left that was not renewed gets a published-channel reminder.
+- **social-content action:** new commands `notify-review`, `rotate-secret`, and `secret-age`; new inputs `issues`,
+  `run-mode`, `publishing`, `x-max`, `threads-max`, `secrets-writer`, `secret-name`, `secret-file`, `secret-optional`,
+  `secret-outcome`, `threads-token-saved`, `threads-token-days-left`, and the three Slack channels; new outputs
+  `recorded`, `publishing`, `mode`, `tracked`, `notified`, `rotated`, `updated-at`, and `days-left`. `manual` counts as
+  a done item status (pending, completion, and the adjust lock).
 - **Fix (`ai-delivery`):** a handoff for a blocked issue (or for blocked sub-issues on their parent) and the handoff of
   an escalated `implement` run now quote the questions of the agent's `ai-delivery blocker` comment under
   **Questions**, so the person answers from the notification instead of opening the comment or the run. The quote drops

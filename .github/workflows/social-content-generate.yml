@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       platforms:
-        description: Whitespace- or comma-separated platforms, one job each, from `facebook`, `instagram`, `youtube`, and `linkedin` (add `linkedin` once the LinkedIn app has the Community Management API).
+        description: Whitespace- or comma-separated platforms, one job each, from `facebook`, `instagram`, `youtube`, `linkedin`, `x`, and `threads` (add `linkedin` once the LinkedIn app has the Community Management API; `x` and `threads` need a `skills-ref` with their agents and publishers).
         required: false
         type: string
         default: facebook instagram youtube
@@ -98,6 +98,11 @@ on:
         required: false
         type: string
         default: ""
+      slack-approval-channel:
+        description: Slack channel ID that gets one message per review issue (batch week, captions, thumbnails, Drive and issue links). Empty uses the `SLACK_APPROVAL_CHANNEL` variable; without it (or the `SLACK_BOT_TOKEN` secret) nothing is sent.
+        required: false
+        type: string
+        default: ""
       environment:
         description: GitHub environment of the platform jobs; its secrets and variables are available to them. Empty runs without one.
         required: false
@@ -135,6 +140,9 @@ on:
         required: false
       AZURE_SPEECH_KEY:
         description: Azure AI Speech key, needed only when the profile narrates with the `azure` TTS engine.
+        required: false
+      SLACK_BOT_TOKEN:
+        description: Optional Slack bot token (`chat:write`, `files:write`) for the review messages.
         required: false
 
 permissions: {}
@@ -331,6 +339,7 @@ jobs:
           skills-ref: ${{ inputs.skills-ref }}
 
       - name: Open missing review issue
+        id: open
         if: ${{ !cancelled() && steps.skills.outcome == 'success' }}
         uses: fbrissi/github-actions/actions/social-content@v2
         env:
@@ -347,3 +356,16 @@ jobs:
           skills-dir: ${{ steps.skills.outputs.skills-dir }}
           since: ${{ steps.start.outputs.epoch }}
           agent-outcome: ${{ steps.agent.outcome || 'failure' }}
+
+      # Opt-in: one Slack message per review issue of this run; without SLACK_BOT_TOKEN it only logs that it is off.
+      - name: Notify Slack
+        if: ${{ !cancelled() && steps.open.outcome == 'success' && (inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL) != '' }}
+        uses: fbrissi/github-actions/actions/social-content@v2
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+        with:
+          command: notify-review
+          github-token: ${{ steps.app-token.outputs.token || github.token }}
+          issues: ${{ steps.open.outputs.opened }} ${{ steps.open.outputs.tracked }}
+          profile: ${{ inputs.profile }}
+          slack-approval-channel: ${{ inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL }}
