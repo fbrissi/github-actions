@@ -252,9 +252,13 @@ if [ "$publishing" = 'manual' ]; then
   publisher+=(--manual --package-dir "$work/manual")
 fi
 if [ -n "$retry" ]; then
-  if [ "$mode" = 'item' ] && [ "$repeat" = 'true' ] && [ "$publishing" = 'api' ] && [ "$retry" = "$item" ]; then
+  if [ "$mode" = 'item' ] && [ "$repeat" = 'true' ] && [ "$publishing" = 'api' ] && [ "$retry" = "$item" ] && [ "$unscheduled" != 'true' ]; then
     # A repetition the publisher could not confirm (Facebook, YouTube): the person checked it is not live.
     publisher+=(--retry "$item")
+  elif [ "$mode" = 'item' ] && [ "$repeat" = 'true' ] && [ "$publishing" = 'api' ] && [ "$retry" = "$item" ]; then
+    echo "::warning::${platform_name} resolves an unconfirmed repetition on its own; retry is ignored."
+  elif [ "$mode" = 'item' ] && [ "$publishing" = 'manual' ]; then
+    echo "::warning::${platform_name} is in manual publishing mode; retry is ignored."
   elif [ "$mode" = 'item' ]; then
     echo "::warning::retry is ignored when publishing one item, except retry=<item> with repeat to post again a repetition that is not live."
   elif [ "$publishing" = 'manual' ]; then

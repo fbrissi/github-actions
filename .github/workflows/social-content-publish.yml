@@ -586,7 +586,8 @@ jobs:
           platform: ${{ steps.resolved.outputs.platform }}
           profile: ${{ inputs.profile }}
           skills-dir: ${{ steps.skills.outputs.skills-dir }}
-          retry: ${{ steps.gate.outputs.retry || inputs.retry }}
+          # A comment retries only through `/republicar <id> retry`; the `retry` input belongs to manual runs.
+          retry: ${{ github.event_name == 'issue_comment' && steps.gate.outputs.retry || github.event_name != 'issue_comment' && inputs.retry || '' }}
           item: ${{ steps.resolved.outputs.item }}
           repeat: ${{ needs.select.outputs.mode == 'item' && needs.select.outputs.repeat || 'false' }}
           instagram-max: ${{ inputs.instagram-max }}

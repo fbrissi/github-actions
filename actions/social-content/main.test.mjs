@@ -167,6 +167,8 @@ describe('gate', () => {
       assert.deepEqual([retried.item, retried.retry], ['a', 'a']);
       const plain = await gate(itemCtx('/publicar'), fakeApi(routes({ comment: commentOf('ana', '/publicar b retry'), issueData: open })), silent);
       assert.deepEqual([plain.item, plain.retry], ['b', '']);
+      const noRetry = await gate(itemCtx('/republicar', 'true'), fakeApi(routes({ comment: commentOf('ana', '/republicar a'), issueData: open })), silent);
+      assert.deepEqual([noRetry.allowed, noRetry.item, noRetry.retry], ['true', 'a', '']);
     });
 
     it('allows /republicar <id> on a published item only', async () => {
@@ -423,7 +425,7 @@ describe('report', () => {
     const slack = fakeSlack();
     const x = manifestOf({ platform: 'x', items: [{ id: 'a', type: 'post' }], approval: { status: 'approved', revision: 1 }, state: { a: { status: 'published', url: 'https://x.com/i/1' } } });
     const manifest = write('dup.json', { ...x, state: { a: { ...x.state.a, history: [{ trigger: 'repeat', status: 'failed', error: 'duplicate content' }] } } });
-    const log = write('dup.log', 'a: repeat refused: the platform rejects copy identical to an earlier post (X 403 duplicate content). Change the text with /adjust, approve the new revision, then run --item a --repeat again\n');
+    const log = write('dup.log', 'a: repeat refused: the platform rejects copy identical to an earlier post (X 403 duplicate content). Put the new copy in a new batch\n');
     await report(ctxFor({ issue: '7', manifest, before: write('dup-before.json', x), log, outcome: 'failure', 'run-mode': 'item', item: 'a', repeat: 'true', 'always-comment': 'true', 'slack-published-channel': 'C1' }, { SLACK_BOT_TOKEN: 'xoxb-test' }), api, silent, { fetch: slack.fetch });
     const body = posted(api)[0].body.body;
     assert.match(body, /Repetition of `a` failed: duplicate content\./);

@@ -234,6 +234,14 @@ describe('publish.sh', () => {
     const retried = setup('youtube').run({ SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a', SOCIAL_REPEAT: 'true', SOCIAL_RETRY: 'a' });
     assert.equal(retried.status, 0, retried.stderr);
     assert.deepEqual(retried.calls[2].slice(2), ['--execute', '--item', 'a', '--repeat', '--retry', 'a']);
+    const facebook = setup('facebook').run({ SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a', SOCIAL_REPEAT: 'true', SOCIAL_RETRY: 'a' });
+    assert.deepEqual(facebook.calls[2].slice(2), ['--execute', '--item', 'a', '--repeat', '--retry', 'a']);
+    for (const platform of ['instagram', 'linkedin', 'x', 'threads']) {
+      const result = setup(platform).run({ SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a', SOCIAL_REPEAT: 'true', SOCIAL_RETRY: 'a', SOCIAL_SECRETS_WRITER: 'true' });
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(result.calls[2].slice(2), ['--execute', '--item', 'a', '--repeat'], platform);
+      assert.match(result.stdout, /resolves an unconfirmed repetition on its own; retry is ignored/);
+    }
     const other = setup('youtube').run({ SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a', SOCIAL_REPEAT: 'true', SOCIAL_RETRY: 'b' });
     assert.deepEqual(other.calls[2].slice(2), ['--execute', '--item', 'a', '--repeat']);
     assert.match(other.stdout, /retry is ignored when publishing one item/);
@@ -247,11 +255,12 @@ describe('publish.sh', () => {
     assert.equal(refused.calls.some(([name]) => name.startsWith('x-publish/')), false);
   });
 
-  it('hands one item out now or again in manual mode', () => {
-    const { dir, run } = setup('x');
-    const result = run({ SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a', SOCIAL_REPEAT: 'true', SLACK_BOT_TOKEN: 'xoxb-test', SOCIAL_SLACK_MANUAL_CHANNEL: 'C3', SOCIAL_PROFILE: withProfile(dir, { platforms: { x: { publishing: 'manual' } } }) });
+  it('hands one item out now or again in manual mode, never with retry', () => {
+    const { dir, run } = setup('facebook');
+    const result = run({ SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a', SOCIAL_REPEAT: 'true', SOCIAL_RETRY: 'a', SLACK_BOT_TOKEN: 'xoxb-test', SOCIAL_SLACK_MANUAL_CHANNEL: 'C3', SOCIAL_PROFILE: withProfile(dir, { platforms: { facebook: { publishing: 'manual' } } }) });
     assert.equal(result.status, 0, result.stderr + result.stdout);
     assert.deepEqual(result.calls[2].slice(2), ['--execute', '--item', 'a', '--repeat', '--manual', '--package-dir', join(result.work, 'manual')]);
+    assert.match(result.stdout, /Facebook is in manual publishing mode; retry is ignored/);
   });
 
   it('rejects unsafe values before doing anything', () => {
