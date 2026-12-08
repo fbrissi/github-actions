@@ -180,7 +180,7 @@ describe('followUp', () => {
     const [parent] = posts(api, /issues\/9\/comments$/);
     assert.match(parent.body.body, /stopped at \*\*technical-refinement\*\* \(milestone `JIRA:DEV-1`, sub-issues #4, #5\)/);
     assert.match(parent.body.body, /Sub-issues #4, #5 are labeled `status:technical-blocked`: technical-refinement needs the answers to the questions on this parent issue \(#9\)/);
-    assert.match(parent.body.body, /Questions and details: https:\/\/github\.com\/octo\/app\/issues\/9#issuecomment-5/);
+    assert.match(parent.body.body, /\*\*Questions\*\*\n\n> Blocked: 2 questions\n\nFull questions and details: https:\/\/github\.com\/octo\/app\/issues\/9#issuecomment-5/);
     assert.match(parent.body.body, /issue= pr= .* issues=4,5 state=open/);
     assert.equal(posts(api, /issues\/(4|5)\/comments$/).length, 0);
     assert.equal(posts(api, /issues\/7\/comments$/).length, 1);
@@ -508,6 +508,44 @@ describe('followUp', () => {
     const api = milestoneRepo({ issues: [{ number: 4, labels: [label('status:technical-blocked')] }] });
     await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1', 'milestone-template': 'JIRA:{key}', 'jira-base-url': 'https://acme.atlassian.net/' }), api, silent);
     assert.match(posts(api, /issues\/4\/comments$/)[0].body.body, /https:\/\/acme\.atlassian\.net\/browse\/DEV-1/);
+  });
+
+  it('quotes the questions of the blocker comment in the handoff, with its link as secondary', async () => {
+    const question = {
+      user: { type: 'Bot' },
+      body: '<!-- ai-delivery blocker stage=readiness-review -->\nBlocked: the export currency is undecided\n\n@alice two answers are needed.\n\n1. USD or BRL?\n2. Round half up?\n\nReply `/ai-resume` (optionally with instructions on the next lines) to continue.',
+      html_url: 'https://github.com/octo/app/issues/4#issuecomment-8'
+    };
+    const later = { user: { type: 'User' }, body: 'Looking at it.', html_url: 'https://github.com/octo/app/issues/4#issuecomment-9' };
+    const api = milestoneRepo({ issues: [{ number: 4, labels: [label('status:business-blocked')] }], comments: [question, later] });
+    await followUp(ctxFor({ task: 'readiness-review', milestone: 'JIRA:DEV-1', 'requested-by': 'alice' }), api, silent);
+    const { body } = posts(api, /issues\/4\/comments$/)[0].body;
+    assert.match(body, /stopped at \*\*business-refinement\*\*/);
+    // The readiness run's blocker comment is the question, not the newer comment of a person.
+    assert.match(body, /\*\*Questions\*\*\n\n> Blocked: the export currency is undecided\n>\n> @\u200balice two answers are needed\.\n>\n> 1\. USD or BRL\?\n> 2\. Round half up\?\n\nFull questions and details: https:\/\/github\.com\/octo\/app\/issues\/4#issuecomment-8\n/);
+    assert.equal(body.match(/^Reply `\/ai-resume`/gm).length, 1);
+  });
+
+  it('only links a question comment that is not a blocker comment', async () => {
+    const question = { user: { type: 'User' }, body: 'Which currency, @bob?', html_url: 'https://github.com/octo/app/issues/4#issuecomment-1' };
+    const api = milestoneRepo({ issues: [{ number: 4, labels: [label('status:technical-blocked')] }], comments: [question] });
+    await followUp(ctxFor({ task: 'technical-refinement', milestone: 'JIRA:DEV-1' }), api, silent);
+    const { body } = posts(api, /issues\/4\/comments$/)[0].body;
+    assert.doesNotMatch(body, /\*\*Questions\*\*|@bob/);
+    assert.match(body, /\nQuestions and details: https:\/\/github\.com\/octo\/app\/issues\/4#issuecomment-1\n/);
+  });
+
+  it('quotes the blocker comment of an escalated implement run', async () => {
+    const blocker = { user: { type: 'Bot' }, body: '<!-- ai-delivery blocker stage=implement -->\nBlocked: the API contract is ambiguous\n\n1. Keep the v1 field?', html_url: 'https://github.com/octo/app/issues/6#issuecomment-3' };
+    const api = milestoneRepo({
+      issues: [{ number: 6, milestone: { title: 'JIRA:DEV-1' }, labels: [label('status:in-progress'), label('ai:needs-human')] }],
+      comments: [blocker],
+      extra: [['GET', /^\/repos\/octo\/app\/pulls\?state=open&head=octo%3Afeat%2Fdev-1-6-login$/, []]]
+    });
+    await followUp(ctxFor({ task: 'implement', issue: '6', branch: 'feat/dev-1-6-login', 'base-branch': 'feat/dev-1', 'escalation-label': 'ai:needs-human' }), api, silent);
+    const { body } = posts(api, /issues\/6\/comments$/)[0].body;
+    assert.match(body, /The implementation of issue #6 was escalated to a human \(https:\/\/github\.com\/octo\/app\/actions\/runs\/42\)\./);
+    assert.match(body, /\*\*Questions\*\*\n\n> Blocked: the API contract is ambiguous\n>\n> 1\. Keep the v1 field\?\n\nFull questions and details: https:\/\/github\.com\/octo\/app\/issues\/6#issuecomment-3\n/);
   });
 
   it('on failure hands off the run and moves the stuck issue back to ready', async () => {
