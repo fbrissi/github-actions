@@ -87,8 +87,8 @@ already cancels an older review of the same pull request.
 | `claude-effort` | `CLAUDE_EFFORT_CODE_REVIEW`, then `CLAUDE_EFFORT` | Claude Code effort level. |
 | `prompt` | `""` | Overrides the generated prompt. |
 | `instructions` | `""` | Per-run instructions appended to the prompt under `Additional instructions for this run:`; with `opencode-command` they are part of the command arguments. |
-| `review-skill-source` | `ai-skills` | `ai-skills` (pinned `ai-skills-ref`), `base` (the PR base commit, for the skills repository itself), or `none`. |
-| `ai-skills-ref` | `v0.25.0` | `fbrissi/ai-skills` tag or SHA used with `ai-skills`. |
+| `review-skill-source` | `ai-skills` | `ai-skills` (at `ai-skills-ref`), `base` (the PR base commit, for the skills repository itself), or `none`. |
+| `ai-skills-ref` | `v1` | `fbrissi/ai-skills` tag or SHA used with `ai-skills`. |
 | `base-skills-path` | `.rulesync/skills` | Skills directory read from the base commit with `base`. |
 | `check-name` | `Code Review` | Check run name. |
 | `environment` | `code-review` | Environment of the review job; its secrets are visible to the job. |

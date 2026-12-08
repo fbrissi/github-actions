@@ -1,16 +1,17 @@
 name: Social Content
 description: >-
-  Deterministic steps of the social content workflows: fetch the pinned ai-skills scripts, install the media tools,
-  build the platform matrix and the agent prompt, gate /adjust and /aprove comments, find approved Instagram
-  batches, report publishing results, and open a review issue when the generate agent did not.
+  Deterministic steps of the social content workflows: fetch the ai-skills scripts at `skills-ref`, install the media
+  tools, build the platform matrix and the agent prompt, gate /adjust and /aprove comments, find approved batches to
+  publish or to confirm live, report publishing results, open a review issue when the generate agent did not, and
+  send the optional Slack notifications.
 author: Filipe Bojikian Rissi
 
 inputs:
   command:
-    description: "`fetch-skills`, `setup-media-tools`, `matrix`, `prompt`, `gate`, `target`, `pending`, `publish`, `save-state`, `report`, `adjust-report`, or `open-review`."
+    description: "`fetch-skills`, `setup-media-tools`, `matrix`, `prompt`, `gate`, `target`, `pending`, `publish`, `save-state`, `report`, `adjust-report`, `open-review`, `notify-review`, `rotate-secret`, or `secret-age`."
     required: true
   github-token:
-    description: GitHub token. `gate`, `publish`, `save-state`, `report`, `adjust-report`, and `open-review` need `issues` write; `target` and `pending` need `issues` read.
+    description: GitHub token. `gate`, `publish`, `save-state`, `report`, `adjust-report`, `open-review`, and `notify-review` need `issues` write; `target` and `pending` need `issues` read; `rotate-secret` and `secret-age` need a GitHub App token with `secrets` write or read.
     required: false
     default: ""
   skills:
@@ -22,9 +23,9 @@ inputs:
     required: false
     default: fbrissi/ai-skills
   skills-ref:
-    description: Tag or commit SHA of `skills-repository` (`fetch-skills`). Pin it; never use a branch.
+    description: Tag or commit SHA of `skills-repository` (`fetch-skills`). Use a release tag, such as the moving major tag `v1`, or a commit SHA; never a branch.
     required: false
-    default: v0.25.0
+    default: v1
   skills-path:
     description: Directory, inside `skills-repository`, with one folder per skill (`fetch-skills`).
     required: false
@@ -38,7 +39,7 @@ inputs:
     required: false
     default: 1.8.0
   platforms:
-    description: Whitespace- or comma-separated platforms (`matrix`), from `facebook`, `instagram`, `youtube`, and `linkedin`.
+    description: Whitespace- or comma-separated platforms (`matrix`), from `facebook`, `instagram`, `youtube`, `linkedin`, `x`, and `threads`.
     required: false
     default: ""
   platform:
@@ -46,7 +47,7 @@ inputs:
     required: false
     default: ""
   mode:
-    description: "`generate` or `adjust` (`prompt`); `adjust` also makes `gate` refuse an approved batch or one with a scheduled, published, or unknown item; `approve`, `resume`, or `sweep` (`publish`); `publish` or `approved` (`report`)."
+    description: "`generate` or `adjust` (`prompt`); `adjust` also makes `gate` refuse an approved batch or one with a scheduled, published, or unknown item; `approve`, `resume`, `sweep`, or `confirm` (`publish`); `confirm` also lets `target` accept a closed issue; `publish` or `approved` (`report`)."
     required: false
     default: ""
   start:
@@ -125,6 +126,66 @@ inputs:
     description: LinkedIn items published per batch and run, `--max` (`publish`).
     required: false
     default: "1"
+  x-max:
+    description: X items published per batch and run, `--max` (`publish`).
+    required: false
+    default: "1"
+  threads-max:
+    description: Threads items published per batch and run, `--max` (`publish`).
+    required: false
+    default: "1"
+  issues:
+    description: Review issue numbers in any form, such as JSON arrays or `7 9` (`notify-review`); empty uses `issue`.
+    required: false
+    default: ""
+  run-mode:
+    description: Mode of the publish run, `approve`, `resume`, `sweep`, or `confirm` (`report`); `approve` marks the Slack review message as approved.
+    required: false
+    default: ""
+  publishing:
+    description: Publishing mode of the platform, `api` or `manual` (`report`), the `publishing` output of `publish`.
+    required: false
+    default: ""
+  slack-approval-channel:
+    description: Slack channel ID of the review messages (`notify-review`, and `report` to mark an approval). Empty turns them off. Needs `SLACK_BOT_TOKEN` in the step environment.
+    required: false
+    default: ""
+  slack-published-channel:
+    description: Slack channel ID of the items that went live, failed, or did not go live (`report`). Empty turns them off.
+    required: false
+    default: ""
+  slack-manual-channel:
+    description: Slack channel ID that receives the ready-to-paste items of a platform in manual publishing mode (`publish`).
+    required: false
+    default: ""
+  secrets-writer:
+    description: "`true` when a GitHub App with Secrets write can save a rotated credential (`publish`); X publishing refuses to run without it."
+    required: false
+    default: "false"
+  secret-name:
+    description: Repository Actions secret to overwrite (`rotate-secret`), for example `X_REFRESH_TOKEN`.
+    required: false
+    default: ""
+  secret-file:
+    description: File with the rotated value (`rotate-secret`); missing or empty means nothing was rotated. It is deleted after reading.
+    required: false
+    default: ""
+  secret-optional:
+    description: "`true` turns a failed `rotate-secret` save into a warning (Threads: the stored token keeps working until it expires)."
+    required: false
+    default: "false"
+  threads-token-saved:
+    description: "`rotated` output of the Threads `rotate-secret` step (`report`): `failed` warns and notifies the published channel."
+    required: false
+    default: ""
+  threads-token-days-left:
+    description: "`days-left` output of the Threads `secret-age` step (`report`): at 7 or less, when this run saved no new token, a reminder goes to the published channel."
+    required: false
+    default: ""
+  secret-outcome:
+    description: Outcome of the `rotate-secret` step (`report`); `failure` comments and tells the published Slack channel that X needs a new authorization.
+    required: false
+    default: ""
   since:
     description: Epoch seconds or ISO time; only manifests written at or after it are opened (`open-review`).
     required: false
@@ -147,6 +208,30 @@ outputs:
   log:
     description: Publisher output file (`publish`).
     value: ${{ steps.publish.outputs.log }}
+  updated-at:
+    description: When `secret-name` was last updated, ISO time, empty when unknown (`secret-age`).
+    value: ${{ steps.age.outputs.updated-at }}
+  days-left:
+    description: Days left of a 60-day token stored in `secret-name`, empty when unknown (`secret-age`).
+    value: ${{ steps.age.outputs.days-left }}
+  rotated:
+    description: "`true` when a rotated value was saved, `false` when nothing was rotated, `failed` when it could not be saved (`rotate-secret`)."
+    value: ${{ steps.rotate.outputs.rotated }}
+  recorded:
+    description: "`true` when the approval only recorded the batch for the scheduled runs (`publish`)."
+    value: ${{ steps.publish.outputs.recorded }}
+  publishing:
+    description: Publishing mode of the platform in the profile, `api` or `manual` (`publish`, `pending`).
+    value: ${{ steps.publish.outputs.publishing || steps.run.outputs.publishing }}
+  mode:
+    description: "`sweep` (publish or hand over due items) or `confirm` (check natively scheduled items went live) (`pending`)."
+    value: ${{ steps.run.outputs.mode }}
+  tracked:
+    description: JSON array of the issues the generate agent opened itself (`open-review`).
+    value: ${{ steps.run.outputs.tracked }}
+  notified:
+    description: JSON array of the issues whose Slack review message was posted (`notify-review`).
+    value: ${{ steps.run.outputs.notified }}
   platforms:
     description: JSON array of platforms (`matrix`).
     value: ${{ steps.run.outputs.platforms }}
@@ -172,7 +257,7 @@ outputs:
     description: Batch revision (`gate`, `target`, `adjust-report`).
     value: ${{ steps.run.outputs.revision }}
   issues:
-    description: JSON array of approved issues with items left to publish (`pending`).
+    description: JSON array of approved issues with items left to publish, or to confirm live (`pending`).
     value: ${{ steps.run.outputs.issues }}
   count:
     description: Number of `issues` (`pending`).
@@ -230,7 +315,7 @@ runs:
 
     # Same repository ref as this action; keeps an installed gh, else installs a pinned one.
     - name: Setup GitHub CLI
-      if: ${{ inputs.command == 'publish' }}
+      if: ${{ inputs.command == 'publish' || inputs.command == 'rotate-secret' || inputs.command == 'secret-age' }}
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/../setup-gh/setup-gh.sh"
 
@@ -250,11 +335,37 @@ runs:
         SOCIAL_RETRY: ${{ inputs.retry }}
         SOCIAL_INSTAGRAM_MAX: ${{ inputs.instagram-max }}
         SOCIAL_LINKEDIN_MAX: ${{ inputs.linkedin-max }}
+        SOCIAL_X_MAX: ${{ inputs.x-max }}
+        SOCIAL_THREADS_MAX: ${{ inputs.threads-max }}
+        SOCIAL_SLACK_MANUAL_CHANNEL: ${{ inputs.slack-manual-channel }}
+        SOCIAL_SECRETS_WRITER: ${{ inputs.secrets-writer }}
       run: bash "$GITHUB_ACTION_PATH/publish.sh"
+
+    - name: Save rotated secret
+      id: rotate
+      if: ${{ inputs.command == 'rotate-secret' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        SOCIAL_SECRET_NAME: ${{ inputs.secret-name }}
+        SOCIAL_SECRET_FILE: ${{ inputs.secret-file }}
+        SOCIAL_SECRET_OPTIONAL: ${{ inputs.secret-optional }}
+      run: bash "$GITHUB_ACTION_PATH/rotate-secret.sh"
+
+    - name: Read secret age
+      id: age
+      if: ${{ inputs.command == 'secret-age' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        SOCIAL_SECRET_NAME: ${{ inputs.secret-name }}
+      run: bash "$GITHUB_ACTION_PATH/secret-age.sh"
 
     - name: Run ${{ inputs.command }}
       id: run
-      if: ${{ !contains(fromJSON('["fetch-skills", "setup-media-tools", "publish"]'), inputs.command) }}
+      if: ${{ !contains(fromJSON('["fetch-skills", "setup-media-tools", "publish", "rotate-secret", "secret-age"]'), inputs.command) }}
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
@@ -281,6 +392,14 @@ runs:
         SOCIAL_SKILLS_DIR: ${{ inputs.skills-dir }}
         SOCIAL_SINCE: ${{ inputs.since }}
         SOCIAL_AGENT_OUTCOME: ${{ inputs.agent-outcome }}
+        SOCIAL_ISSUES: ${{ inputs.issues }}
+        SOCIAL_RUN_MODE: ${{ inputs.run-mode }}
+        SOCIAL_PUBLISHING: ${{ inputs.publishing }}
+        SOCIAL_SLACK_APPROVAL_CHANNEL: ${{ inputs.slack-approval-channel }}
+        SOCIAL_SLACK_PUBLISHED_CHANNEL: ${{ inputs.slack-published-channel }}
+        SOCIAL_SECRET_OUTCOME: ${{ inputs.secret-outcome }}
+        SOCIAL_THREADS_TOKEN_SAVED: ${{ inputs.threads-token-saved }}
+        SOCIAL_THREADS_TOKEN_DAYS_LEFT: ${{ inputs.threads-token-days-left }}
       run: node "$GITHUB_ACTION_PATH/main.mjs"
 
 branding:

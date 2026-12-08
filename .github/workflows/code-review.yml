@@ -53,7 +53,7 @@ on:
         type: string
         default: ""
       review-skill-source:
-        description: Where the review-changes skill comes from, `ai-skills` (pinned `ai-skills-ref`), `base` (the PR base commit), or `none`.
+        description: Where the review-changes skill comes from, `ai-skills` (at `ai-skills-ref`), `base` (the PR base commit), or `none`.
         required: false
         type: string
         default: ai-skills
@@ -61,7 +61,7 @@ on:
         description: Tag or commit SHA of fbrissi/ai-skills used when `review-skill-source` is `ai-skills`.
         required: false
         type: string
-        default: v0.25.0
+        default: v1
       base-skills-path:
         description: Directory holding one folder per skill in the reviewed repository, used when `review-skill-source` is `base`.
         required: false

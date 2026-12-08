@@ -47,6 +47,9 @@ The AI workflows (`code-review.yml`, `qa.yml`, `pr-fix.yml`, `merge-decision.yml
 | `YOUTUBE_CLIENT_ID`, `YOUTUBE_DAILY_UPLOAD_LIMIT` | `social-content-publish.yml` | YouTube OAuth client ID and upload limit. |
 | `R2_ACCOUNT_ID`, `R2_ENDPOINT`, `R2_BUCKET`, `R2_PUBLIC_BASE_URL` | `social-content-publish.yml` | Public bucket of the Instagram media, when not kept as secrets. |
 | `LINKEDIN_ORGANIZATION_ID`, `LINKEDIN_CLIENT_ID`, `LINKEDIN_API_VERSION`, `LINKEDIN_DAILY_CALLS` | `social-content-publish.yml` | LinkedIn Page, app client ID, API version, and daily call budget. |
+| `THREADS_USER_ID` | `social-content-publish.yml` | Threads user ID of the publishing account, when not kept as a secret. |
+| `SECRETS_APP_CLIENT_ID` | `social-content-publish.yml` | Client ID of the GitHub App with only Secrets read and write, which saves the rotated `X_REFRESH_TOKEN`. |
+| `SLACK_APPROVAL_CHANNEL`, `SLACK_PUBLISHED_CHANNEL`, `SLACK_MANUAL_CHANNEL` | social content workflows | Slack channel IDs of the optional notifications (with the `SLACK_BOT_TOKEN` secret). |
 
 ### Model per stage
 

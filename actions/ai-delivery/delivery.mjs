@@ -475,6 +475,34 @@ export function resumeValues(fields, requestedBy = fields['requested-by'], instr
   };
 }
 
+// The questions of a blocker comment, quoted for a handoff: without HTML comments (so its markers are never parsed as
+// the handoff's own), without its resume line (the handoff has its own), with mentions defused (the handoff mentions
+// the requester once), and cut at a line boundary past `limit` characters, far below GitHub's comment limit. The
+// blockquote closes any code fence the cut leaves open. Empty when nothing is left.
+export const QUESTIONS_LIMIT = 6000;
+
+export function quoteQuestions(body = '', limit = QUESTIONS_LIMIT) {
+  const kept = String(body ?? '')
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+    .split(/\r?\n/)
+    .map((line) => line.trimEnd())
+    .filter((line) => !/^\s*(?:Reply `\/ai-resume`|Answer here and run\b)/.test(line))
+    .map((line) => line.replace(/(^|[^\w`/@.])@(?=[A-Za-z0-9])/g, '$1@​'))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (!kept) return { text: '', truncated: false };
+  let text = kept;
+  const truncated = text.length > limit;
+  if (truncated) {
+    const cut = text.lastIndexOf('\n', limit);
+    text = text.slice(0, cut > limit / 2 ? cut : limit);
+    if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
+    text = `${text.trimEnd()}\n…`;
+  }
+  return { text: text.split('\n').map((line) => (line ? `> ${line}` : '>')).join('\n'), truncated };
+}
+
 export function buildHandoff({
   stage,
   milestone = '',
@@ -488,9 +516,11 @@ export function buildHandoff({
   workflow,
   blocker = '',
   links = [],
+  questions = '',
   markers = [],
   issues = []
 }) {
+  const quoted = quoteQuestions(questions);
   const fields = { stage, milestone, issue: String(issue || ''), pr: String(pr || ''), 'requested-by': humanLogin(requestedBy), branch, base, jira, label, workflow, issues: formatIssueList(issues), state: 'open' };
   const blockedIssues = parseIssueList(fields.issues);
   const where = [
@@ -505,7 +535,10 @@ export function buildHandoff({
     `${mention ? `${mention}the` : 'The'} AI delivery flow stopped at **${stage}**${where ? ` (${where})` : ''} and needs a human.`,
     '',
     ...lines(blocker).slice(0, 3),
-    ...(links.length > 0 ? ['', `Questions and details: ${links.join(', ')}`] : []),
+    ...(quoted.text ? ['', '**Questions**', '', quoted.text] : []),
+    ...(links.length > 0
+      ? ['', `${quoted.text ? `${quoted.truncated ? 'Truncated; the full questions' : 'Full questions'} and details` : 'Questions and details'}: ${links.join(', ')}`]
+      : []),
     '',
     blockedIssues.length > 0 ? parentResumeLine(blockedIssues) : 'Answer where the questions are, then resume.',
     `Reply \`/ai-resume\` (optionally with instructions on the next lines) to continue: ${stage} -> ${NEXT_STEP[stage]}.`,

@@ -2,12 +2,16 @@
 // the comment gate, the Instagram schedule sweep, and the publishing report. No I/O, so every rule is testable.
 import { gunzipSync } from 'node:zlib';
 
-export const PLATFORMS = ['facebook', 'instagram', 'youtube', 'linkedin'];
-export const PLATFORM_NAMES = { facebook: 'Facebook', instagram: 'Instagram', youtube: 'YouTube', linkedin: 'LinkedIn' };
+export const PLATFORMS = ['facebook', 'instagram', 'youtube', 'linkedin', 'x', 'threads'];
+export const PLATFORM_NAMES = { facebook: 'Facebook', instagram: 'Instagram', youtube: 'YouTube', linkedin: 'LinkedIn', x: 'X', threads: 'Threads' };
 /** Platforms without a scheduling API: approval only records the batch and a scheduled sweep publishes it. */
-export const UNSCHEDULED_PLATFORMS = ['instagram', 'linkedin'];
+export const UNSCHEDULED_PLATFORMS = ['instagram', 'linkedin', 'x', 'threads'];
+/** Platforms the approval schedules natively; a scheduled run can confirm their items went live. */
+export const NATIVE_PLATFORMS = ['facebook', 'youtube'];
+export const PUBLISHING_MODES = ['api', 'manual'];
 export const WRITE_ROLES = ['admin', 'maintain', 'write'];
-export const DONE_STATUSES = ['scheduled', 'published', 'skipped'];
+/** `manual`: handed to a person as a ready-to-paste package (manual publishing mode); never handed out again. */
+export const DONE_STATUSES = ['scheduled', 'published', 'skipped', 'manual'];
 export const HEADER = /<!-- social-content:batch platform=(\S+) batch=(\S+) revision=(\d+) -->/;
 const MARKER = /<!-- social-content-manifest:v1:([A-Za-z0-9+/=]+) -->/g;
 
@@ -83,7 +87,7 @@ export function gateDecision({ comment, issue, permission, command, label, issue
   return locked ? reject('issue', locked) : decision;
 }
 
-export const LOCKED_STATUSES = ['scheduled', 'published', 'unknown'];
+export const LOCKED_STATUSES = ['scheduled', 'published', 'unknown', 'manual'];
 
 /**
  * Why a batch can no longer be adjusted, or null. Scheduled runs publish only approved batches, and an approval shares
@@ -98,15 +102,18 @@ export function adjustLock(manifest) {
   return null;
 }
 
-/** The issue half of the gate: an open review issue with the label, a known platform, and a matching marker. */
-export function issueDecision({ issue, label, issueNumber }) {
+/**
+ * The issue half of the gate: an open review issue with the label, a known platform, and a matching marker.
+ * `allowClosed` accepts a closed issue (the live check of natively scheduled items runs after the issue closed).
+ */
+export function issueDecision({ issue, label, issueNumber, allowClosed = false }) {
   const reject = (kind, reason) => ({ allowed: false, kind, reason });
   if (!issue) return reject('issue', `Issue #${issueNumber} was not found.`);
   if (issue.pull_request) return reject('issue', `#${issueNumber} is a pull request, not a review issue.`);
   const header = parseHeader(issue.body);
   const labeled = hasLabel(issue, label);
   if (!labeled && !header) return reject('unrelated', `Issue #${issueNumber} is not a social content review issue.`);
-  if (issue.state !== 'open') return reject('issue', `Issue #${issueNumber} is ${issue.state}.`);
+  if (issue.state !== 'open' && !allowClosed) return reject('issue', `Issue #${issueNumber} is ${issue.state}.`);
   if (!labeled) return reject('issue', `Issue #${issueNumber} does not have the ${label} label.`);
   if (!header) return reject('issue', `Issue #${issueNumber} has no social content batch header.`);
   if (!PLATFORMS.includes(header.platform)) return reject('issue', `Issue #${issueNumber} names an unknown platform '${header.platform}'.`);
@@ -189,6 +196,53 @@ export function pendingIssues(issues, { platform, label }) {
     .sort((a, b) => a - b);
 }
 
+/** Scheduled items whose time passed less than this ago are checked for being live. */
+export const LIVE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Items of a natively scheduled batch still `scheduled` whose `publish_at` is in the live-check window. */
+export function liveCandidates(manifest, now = Date.now()) {
+  return (manifest?.items ?? []).filter((item) => {
+    const entry = manifest.state?.[item.id];
+    const at = Date.parse(entry?.publish_at ?? item.publish_at ?? '');
+    return entry?.status === 'scheduled' && !Number.isNaN(at) && at <= now && now - at <= LIVE_WINDOW_MS;
+  });
+}
+
+/** Issues (open or closed) of one natively scheduled platform with an approved batch and items to confirm live. */
+export function confirmIssues(issues, { platform, label, now = Date.now() }) {
+  return issues
+    .filter((issue) => !issue.pull_request && hasLabel(issue, label))
+    .filter((issue) => {
+      const header = parseHeader(issue.body);
+      if (header?.platform !== platform) return false;
+      const manifest = decodeMarker(issue.body);
+      return manifest?.platform === platform && manifest.batch_id === header.batch && manifest.approval?.status === 'approved' && liveCandidates(manifest, now).length > 0;
+    })
+    .map((issue) => issue.number)
+    .sort((a, b) => a - b);
+}
+
+/** The JSON block under `## Parameters` of a profile text (same rule as ai-skills readProfileConfig), or null. */
+export function profileConfig(text) {
+  const source = String(text ?? '');
+  const heading = source.search(/^##\s+Parameters\b/m);
+  if (heading < 0) return null;
+  const match = source.slice(heading).match(/```json\s*\n([\s\S]*?)\n```/);
+  if (!match) return null;
+  try {
+    return JSON.parse(match[1]);
+  } catch {
+    return null;
+  }
+}
+
+/** `platforms.<platform>.publishing` of a profile config: `api` (default) or `manual`. Throws on any other value. */
+export function publishingMode(config, platform) {
+  const value = config?.platforms?.[platform]?.publishing ?? 'api';
+  if (!PUBLISHING_MODES.includes(value)) throw new Error(`platforms.${platform}.publishing must be ${PUBLISHING_MODES.join(' or ')}, got '${value}'.`);
+  return value;
+}
+
 const NOTE_LINES = /^(nothing due|publishing limit reached|daily upload limit reached|quota exceeded|call budget reached|thumbnail still pending|warning: LinkedIn returned a new refresh token)\b.*$/gim;
 
 /** An expired or revoked OAuth refresh token (Google `invalid_grant`, also LinkedIn's), explained for the issue. */
@@ -239,12 +293,12 @@ export function summarize({ manifest, before = null, log = '', outcome = 'succes
   lines.push('| Item | Type | Status | When | Link | Detail |', '|---|---|---|---|---|---|');
   for (const item of items) {
     const link = item.url ? `[open](${item.url})` : cell(item.remote);
-    const detail = manual.has(item.id) ? 'needs a manual check before a retry' : item.status === 'stale' ? 'publish time passed; move it to a new batch' : cell(item.error);
+    const detail = manual.has(item.id) ? 'needs a manual check before a retry' : item.status === 'stale' ? 'publish time passed; move it to a new batch' : item.status === 'manual' ? 'handed out for manual posting' : cell(item.error);
     lines.push(`| \`${cell(item.id)}\` | ${cell(item.type)} | ${item.status} | ${cell(item.when)} | ${link} | ${detail} |`);
   }
   if (notes.length) lines.push('', ...notes.map((note) => `- ${cell(note, 200)}`));
   lines.push('');
-  if (complete) lines.push('Every item is scheduled, published, or stale, so this issue is closed.');
+  if (complete) lines.push('Every item is scheduled, published, handed out, or stale, so this issue is closed.');
   else if (outcome !== 'success') {
     lines.push(UNSCHEDULED_PLATFORMS.includes(manifest?.platform)
       ? 'The publisher stopped with an error; the state of finished items is saved in the issue body. The next scheduled run retries failed items.'

@@ -88,8 +88,8 @@ jobs:
 | `agents` | `""` | Agents installed for the harness. |
 | `opencode-plugins`, `opencode-model`, `opencode-variant` | `""`, `OPENCODE_MODEL`, `OPENCODE_VARIANT` | OpenCode settings. |
 | `claude-model`, `claude-effort` | `CLAUDE_MODEL_COMPLEMENT`, `CLAUDE_EFFORT_COMPLEMENT`, then `CLAUDE_MODEL`, `CLAUDE_EFFORT` | Claude Code settings. |
-| `skill-source` | `ai-skills` | `ai-skills` (pinned `ai-skills-ref`), `base` (the pull request base, else the default branch), or `none`. |
-| `ai-skills-ref` | `v0.25.0` | fbrissi/ai-skills tag or SHA. |
+| `skill-source` | `ai-skills` | `ai-skills` (at `ai-skills-ref`), `base` (the pull request base, else the default branch), or `none`. |
+| `ai-skills-ref` | `v1` | fbrissi/ai-skills tag or SHA. |
 | `base-skills-path` | `.rulesync/skills` | Skills directory for `skill-source: base`. |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the App. |
 | `environment` | `""` | Environment of every job (where the App key and AI credentials live, for example `pr-fix`). |

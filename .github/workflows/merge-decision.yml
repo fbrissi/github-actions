@@ -149,7 +149,7 @@ on:
         type: string
         default: ""
       skill-source:
-        description: Where the skills come from, `ai-skills` (pinned `ai-skills-ref`), `base` (the tip of the PR base branch), or `none`.
+        description: Where the skills come from, `ai-skills` (at `ai-skills-ref`), `base` (the tip of the PR base branch), or `none`.
         required: false
         type: string
         default: ai-skills
@@ -157,7 +157,7 @@ on:
         description: Tag or commit SHA of fbrissi/ai-skills used when `skill-source` is `ai-skills`.
         required: false
         type: string
-        default: v0.25.0
+        default: v1
       base-skills-path:
         description: Directory holding one folder per skill in the repository, used when `skill-source` is `base`.
         required: false

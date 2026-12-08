@@ -300,13 +300,15 @@ flowchart LR
   adj --> issue
   issue -->|"/aprove"| pub["social-content-publish.yml"]
   pub -->|"Facebook, YouTube"| sch["Scheduled natively"]
-  pub -->|"Instagram, LinkedIn"| appr["Recorded as approved"]
-  sweep["Scheduled publish runs"] --> due["Publish due items,<br/>save state, close when done"]
+  pub -->|"Instagram, LinkedIn, X, Threads,<br/>manual mode"| appr["Recorded as approved"]
+  sweep["Scheduled publish runs"] --> due["Publish due items (manual mode:<br/>send them to Slack), save state"]
   appr --> due
+  sch --> live["Scheduled live check:<br/>mark published"]
 ```
 
 The review issue body is the batch's durable state; adjust and approve runs of one issue share a concurrency group, and
-an approved or partly published batch can no longer be adjusted. Details: [Social Content](workflows/social-content.md).
+an approved or partly published batch can no longer be adjusted. Optional Slack messages follow the flow (review,
+published, and manual channels), and X runs save the rotated refresh token through a secrets-only GitHub App. Details: [Social Content](workflows/social-content.md).
 
 ## Release
 

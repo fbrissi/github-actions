@@ -297,11 +297,19 @@ async function isParentIssue(api, repo, issueNumber, log) {
   }
 }
 
-// The newest blocker comment (`<!-- ai-delivery blocker stage=<stage>`) of a stage, else the newest comment that is not a handoff.
-function questionComment(comments, stage) {
-  const marker = new RegExp(`<!--\\s*ai-delivery blocker stage=${stage}\\b`);
-  return comments.filter((comment) => marker.test(comment.body ?? '')).at(-1)
-    ?? comments.filter((comment) => !parseResumeMarker(comment.body)).at(-1);
+// The newest blocker comment (`<!-- ai-delivery blocker stage=<stage>`) of one of the stages, in order.
+function blockerComment(comments, stages) {
+  for (const stage of stages) {
+    const marker = new RegExp(`<!--\\s*ai-delivery blocker stage=${stage}\\b`);
+    const found = comments.filter((comment) => marker.test(comment.body ?? '')).at(-1);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+// The blocker comment of the stage (or of the run that blocked it), else the newest comment that is not a handoff.
+function questionComment(comments, stages) {
+  return blockerComment(comments, stages) ?? comments.filter((comment) => !parseResumeMarker(comment.body)).at(-1);
 }
 
 // Whether an issue-resolve run left something for its issue: the issue closed, an open pull request that references it,
@@ -635,15 +643,17 @@ export async function followUp(input, api, log) {
     return trackingNumber;
   }
 
-  // The question on GitHub and, for a Jira source, the Jira ticket, where refinement asks the requester.
-  function questionLinks(comments, stage) {
+  // The question on GitHub and, for a Jira source, the Jira ticket, where refinement asks the requester. The text of a
+  // blocker comment is quoted in the handoff; any other comment (it may be a person's) is only linked.
+  function questionDetails(comments, stage) {
+    const stages = [...new Set([stage, ctx.task])];
     const links = [];
-    const question = questionComment(comments, stage);
+    const question = questionComment(comments, stages);
     if (question?.html_url) links.push(question.html_url);
     if (['business-refinement', 'technical-refinement'].includes(stage) && jiraKey && ctx['jira-base-url']) {
       links.push(`${ctx['jira-base-url'].replace(/\/$/, '')}/browse/${jiraKey}`);
     }
-    return links;
+    return { links, questions: blockerComment(comments, stages)?.body ?? '' };
   }
 
   // One handoff on the parent for its sub-issues blocked at a stage. An open one of the stage (also the parent's own,
@@ -676,7 +686,7 @@ export async function followUp(input, api, log) {
       jira: stage === 'business-refinement' ? jiraKey : '',
       workflow: config.workflowFor(stage),
       blocker: blockerText(reason, { stage, task: ctx.task, issue: parent, issues: blocked, labels: config.labels }),
-      links: questionLinks(comments, stage),
+      ...questionDetails(comments, stage),
       issues: blocked,
       markers: [BLOCKED_MARKER]
     });
@@ -691,7 +701,11 @@ export async function followUp(input, api, log) {
       summary.push(`#${target} already has an open ${stage} handoff.`);
       return;
     }
-    const links = reason.startsWith('blocked:') ? questionLinks(comments, stage) : [];
+    // An escalated run quotes the blocker comment it left, when it left one; the run link stays in the blocker line.
+    const escalation = reason === 'escalated' ? blockerComment(comments, [...new Set([ctx.task, stage])]) : undefined;
+    const { links, questions } = reason.startsWith('blocked:')
+      ? questionDetails(comments, stage)
+      : { links: escalation?.html_url ? [escalation.html_url] : [], questions: escalation?.body ?? '' };
     const blocker = blockerText(reason, {
       stage, task: ctx.task, issue: target, labels: config.labels, runUrl: ctx.runUrl, limit: config.limit, result, ...details
     });
@@ -708,6 +722,7 @@ export async function followUp(input, api, log) {
       workflow: config.workflowFor(stage),
       blocker,
       links,
+      questions,
       markers: reason.startsWith('blocked:') ? [BLOCKED_MARKER] : reason === 'idle' ? [IDLE_MARKER] : []
     });
     await api.request('POST', `/repos/${repo}/issues/${target}/comments`, { body });

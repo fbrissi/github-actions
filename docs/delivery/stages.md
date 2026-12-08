@@ -131,9 +131,11 @@ Each handoff is one comment per blocked issue (or a tracking issue `<milestone o
 none). Blocked [sub-issues](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-sub-issues)
 share one handoff per stage on their parent, where refinement asks their questions once: its marker lists them
 (`issues=4,5`), and a sub-issue blocked later is added to the open one. A handoff mentions the requester, gives the
-blocker in up to three lines, links the questions (the newest `ai-delivery blocker` comment of the stage on the issue
-or parent, else its last comment, and the Jira ticket for business and technical refinement of a Jira source), and
-ends with:
+blocker in up to three lines, quotes the questions under **Questions** (the text of the newest `ai-delivery blocker`
+comment of the stage, or of the run that blocked it, on the issue or parent: without its HTML comments and resume line,
+with mentions defused, and cut at a line boundary past 6000 characters), links them as the secondary evidence (that
+comment, else the issue's last comment, which is only linked, and the Jira ticket for business and technical refinement
+of a Jira source), and ends with:
 
 ```markdown
 Answer where the questions are, then resume.
