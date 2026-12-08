@@ -128,7 +128,7 @@ The fixer GitHub App needs `Contents: Read and write`, `Pull requests: Read and 
 | `prompt` | `""` | Overrides the generated prompt. |
 | `instructions` | `""` | Per-run instructions appended to the prompt under `Additional instructions for this run:`. |
 | `prompt-append` | `""` | Deprecated, use `instructions`. Appended to the prompt. |
-| `skill-source` | `ai-skills` | `ai-skills` (pinned `ai-skills-ref`), `base` (the PR base commit), or `none`. |
+| `skill-source` | `ai-skills` | `ai-skills` (at `ai-skills-ref`), `base` (the PR base commit), or `none`. |
 | `ai-skills-ref` | `v1` | `fbrissi/ai-skills` tag or SHA used with `ai-skills`. |
 | `base-skills-path` | `.rulesync/skills` | Skills directory read from the base commit with `base`. |
 | `check-name` | `PR Fix` | Check run name. |

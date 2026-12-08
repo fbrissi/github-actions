@@ -121,7 +121,7 @@ on:
         type: string
         default: ""
       skill-source:
-        description: Where the skills come from, `ai-skills` (pinned `ai-skills-ref`), `base` (the PR base commit), or `none`.
+        description: Where the skills come from, `ai-skills` (at `ai-skills-ref`), `base` (the PR base commit), or `none`.
         required: false
         type: string
         default: ai-skills

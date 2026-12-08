@@ -152,7 +152,7 @@ The review request uses the same App with `pull-requests: write`.
 | `prompt` | `""` | Overrides the generated prompt. |
 | `instructions` | `""` | Per-run instructions appended to the prompt under `Additional instructions for this run:`. |
 | `prompt-append` | `""` | Deprecated, use `instructions`. Appended to the prompt. |
-| `skill-source` | `ai-skills` | `ai-skills` (pinned `ai-skills-ref`), `base` (the base branch tip), or `none`. |
+| `skill-source` | `ai-skills` | `ai-skills` (at `ai-skills-ref`), `base` (the base branch tip), or `none`. |
 | `ai-skills-ref` | `v1` | `fbrissi/ai-skills` tag or SHA used with `ai-skills`. |
 | `base-skills-path` | `.rulesync/skills` | Skills directory read from the base branch tip with `base`. |
 | `environment` | `merge-decision` | Environment of the decision job; its secrets are visible to the job. |
