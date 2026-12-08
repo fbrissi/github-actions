@@ -8,7 +8,7 @@ merging a pull request that adds one tags the release and moves the major tag.
 
 ## v2.1.0
 
-- **Changed (`ai-skills-ref`, `skills-ref`):** the default is the moving major tag `v1` of fbrissi/ai-skills (was `v0.25.0`), which fbrissi/ai-skills moves to every compatible release from v1.0.0, so callers that keep the default or pin `v1` no longer bump the ref per release. Release fbrissi/ai-skills v1.0.0 before this version. The input descriptions now allow a release tag such as `v1` or a commit SHA, never a branch. `docs/security.md` and the `skill-source` descriptions no longer call the default a pin; set an exact release such as `v1.0.0` or a SHA to freeze the skills.
+- **Changed (`ai-skills-ref`, `skills-ref`):** the default is the moving major tag `v1` of fbrissi/ai-skills (was `v0.25.0`), which fbrissi/ai-skills moves to every compatible release from v1.0.0, so callers that keep the default or pin `v1` no longer bump the ref per release. Release fbrissi/ai-skills v1.0.0 before this version. The input descriptions now allow a release tag such as `v1` or a commit SHA, never a branch. `docs/security.md`, the `skill-source` descriptions, and the `social-content` and `ai-harness` descriptions no longer call the default a pin; set an exact release such as `v1.0.0` or a SHA to freeze the skills.
 - **social-content-generate, social-content-adjust, social-content-publish:** optional Slack notifications (#67). With
   the `SLACK_BOT_TOKEN` secret (`chat:write`, `files:write`) and channel IDs in the new `slack-approval-channel`,
   `slack-published-channel`, and `slack-manual-channel` inputs (or the `SLACK_APPROVAL_CHANNEL`,

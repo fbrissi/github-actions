@@ -1,6 +1,6 @@
 # ai-harness
 
-Installs a pinned coding-agent harness, optionally installs agent skills from a pinned source, and runs one
+Installs a pinned coding-agent harness, optionally installs agent skills from a chosen ref, and runs one
 non-interactive prompt in the current checkout.
 
 | Harness | What is installed |
