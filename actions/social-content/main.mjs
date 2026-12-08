@@ -18,6 +18,9 @@ import {
   issueDecision,
   isCommandName,
   isRepoPath,
+  itemArgument,
+  itemRetry,
+  itemDecision,
   liveCandidates,
   mergeState,
   parseHeader,
@@ -25,13 +28,16 @@ import {
   pendingIssues,
   profileConfig,
   publishingMode,
+  repeatChanges,
+  runRepeats,
   summarize
 } from './social-content.mjs';
 import { eventMessage, findReviewMarker, manualMessage, reauthorizeMessage, reviewMarker, reviewMessage, runFailureMessage, slackFor, tokenExpiryMessage, tokenNotSavedMessage, transitions } from './slack.mjs';
 
 const NAMES = ['command', 'platforms', 'platform', 'mode', 'start', 'profile', 'issue', 'comment-id', 'slash-command', 'label',
   'drive-root', 'instructions', 'manifest', 'before', 'log', 'outcome', 'save-outcome', 'save-reason', 'always-comment', 'before-revision', 'skills-dir', 'since',
-  'agent-outcome', 'issues', 'run-mode', 'publishing', 'slack-approval-channel', 'slack-published-channel', 'slack-manual-channel', 'secret-outcome', 'threads-token-saved', 'threads-token-days-left'];
+  'agent-outcome', 'issues', 'run-mode', 'publishing', 'slack-approval-channel', 'slack-published-channel', 'slack-manual-channel', 'secret-outcome', 'threads-token-saved', 'threads-token-days-left',
+  'item', 'repeat', 'approve-command', 'publish-command', 'republish-command', 'slack-media-max-mb'];
 
 export const envName = (name) => `SOCIAL_${name.toUpperCase().replaceAll('-', '_')}`;
 
@@ -44,6 +50,7 @@ export function readContext(env = process.env) {
   ctx.profile = ctx.profile || 'docs/ai/social-content.md';
   ctx.outcome = ctx.outcome || 'success';
   ctx['agent-outcome'] = ctx['agent-outcome'] || 'success';
+  ctx.repeat = ctx.repeat === 'true' ? 'true' : 'false';
   ctx.cwd = env.GITHUB_WORKSPACE || process.cwd();
   const server = env.GITHUB_SERVER_URL || 'https://github.com';
   ctx.runUrl = env.GITHUB_RUN_ID && ctx.repo ? `${server}/${ctx.repo}/actions/runs/${env.GITHUB_RUN_ID}` : '';
@@ -115,33 +122,51 @@ export async function gate(ctx, api, log) {
     ? await getOrNull(api, `/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`)
     : null;
   const issueData = await getOrNull(api, `/repos/${repo}/issues/${issue}`);
-  const decision = gateDecision({ comment: data, issue: issueData, permission, command, label: ctx.label, issueNumber: issue, adjust: ctx.mode === 'adjust' });
+  const forItem = ctx.mode === 'item';
+  let decision = gateDecision({ comment: data, issue: issueData, permission, command, label: ctx.label, issueNumber: issue, adjust: ctx.mode === 'adjust', allowClosed: forItem });
+  const item = forItem && decision.allowed ? itemArgument(data.body, command) : '';
+  if (forItem && decision.allowed) {
+    const checked = itemDecision({ manifest: decodeMarker(issueData.body), header: parseHeader(issueData.body), item, repeat: ctx.repeat === 'true', commands: commandNames(ctx) });
+    if (!checked.allowed) decision = { allowed: false, kind: 'issue', reason: checked.reason };
+  }
   if (!decision.allowed) {
     log.notice(`${command} ignored: ${decision.reason}`);
     if (decision.kind === 'issue' && issueData && !issueData.pull_request) {
       await comment(api, repo, issue, `\`${command}\` was not run: ${decision.reason}${ctx.runUrl ? ` ([run](${ctx.runUrl}))` : ''}`);
     }
-    return { allowed: 'false', reason: decision.reason, platform: '', batch: '', revision: '', actor: login };
+    return { allowed: 'false', reason: decision.reason, platform: '', batch: '', revision: '', actor: login, item: '', retry: '' };
   }
+  // `/republicar <id> retry`: the person checked that an unconfirmed repetition is not live.
+  const retry = item && ctx.repeat === 'true' && itemRetry(data.body, command) ? item : '';
   try {
     await api.request('POST', `/repos/${repo}/issues/comments/${ctx['comment-id']}/reactions`, { content: 'eyes' });
   } catch (error) {
     log.warning(`Could not react to the comment: ${error.message}`);
   }
-  log.info(`${command} by ${login} on #${issue}: ${decision.platform} batch ${decision.batch}, revision ${decision.revision}.`);
-  return { allowed: 'true', reason: '', platform: decision.platform, batch: decision.batch, revision: String(decision.revision), actor: login };
+  log.info(`${command} by ${login} on #${issue}: ${decision.platform} batch ${decision.batch}, revision ${decision.revision}${item ? `, item ${item}` : ''}.`);
+  return { allowed: 'true', reason: '', platform: decision.platform, batch: decision.batch, revision: String(decision.revision), actor: login, item, retry };
 }
 
-/** Checks a review issue named by a manual run (no comment): open, labeled, with a consistent batch marker. */
+/** The review commands named in replies: the workflow's command inputs, else the defaults. */
+const commandNames = (ctx) => Object.fromEntries(Object.entries({ approve: ctx['approve-command'], publish: ctx['publish-command'], republish: ctx['republish-command'] }).filter(([, value]) => value));
+
+/**
+ * Checks a review issue named by a manual run (no comment): open, labeled, with a consistent batch marker. In `item`
+ * mode (publish one item now or again) a closed issue is accepted, and `item` must pass the item rule.
+ */
 export async function target(ctx, api, log) {
   const issue = issueNumber(ctx.issue);
   const issueData = await getOrNull(api, `/repos/${ctx.repo}/issues/${issue}`);
-  const decision = issueDecision({ issue: issueData, label: ctx.label, issueNumber: issue, allowClosed: ctx.mode === 'confirm' });
+  let decision = issueDecision({ issue: issueData, label: ctx.label, issueNumber: issue, allowClosed: ctx.mode === 'confirm' || ctx.mode === 'item' });
+  if (decision.allowed && ctx.mode === 'item' && ctx.item) {
+    const checked = itemDecision({ manifest: decodeMarker(issueData.body), header: parseHeader(issueData.body), item: ctx.item, repeat: ctx.repeat === 'true', commands: commandNames(ctx) });
+    if (!checked.allowed) decision = { allowed: false, reason: `Item ${ctx.item} of #${issue}: ${checked.reason}` };
+  }
   if (!decision.allowed) {
     log.warning(decision.reason);
-    return { allowed: 'false', reason: decision.reason, platform: '', batch: '', revision: '' };
+    return { allowed: 'false', reason: decision.reason, platform: '', batch: '', revision: '', item: '' };
   }
-  return { allowed: 'true', reason: '', platform: decision.platform, batch: decision.batch, revision: String(decision.revision) };
+  return { allowed: 'true', reason: '', platform: decision.platform, batch: decision.batch, revision: String(decision.revision), item: ctx.mode === 'item' ? ctx.item : '' };
 }
 
 /** The profile's Parameters config, or null when the profile is missing or has none. */
@@ -227,11 +252,15 @@ async function notifyRun(ctx, api, log, { issue, manifest, before, outcome, unat
   if (published) {
     try {
       const platform = manifest?.platform ?? ctx.platform;
-      const events = manifest ? transitions(before, manifest) : [];
+      const events = manifest ? runEvents(ctx, before, manifest) : [];
+      const dir = ctx.manifest ? dirname(resolve(ctx.manifest)) : '';
       for (const event of events) {
-        await published.post(eventMessage({ platform, event, issueUrl: ctx.issueUrl(issue), issueNumber: issue, runUrl: ctx.runUrl }));
+        const live = event.kind === 'published' || event.kind === 'repeated';
+        const media = live && dir ? mediaFiles([event.item], dir, { maxBytes: mediaCap(ctx) }) : { files: [], large: [] };
+        const text = eventMessage({ platform, event, issueUrl: ctx.issueUrl(issue), issueNumber: issue, runUrl: ctx.runUrl, large: media.large.length > 0 });
+        await postWithMedia(published, text, media.files, log);
       }
-      if (unattributed && !events.some((event) => event.kind === 'failed' || event.kind === 'unknown')) {
+      if (unattributed && !events.some((event) => ['failed', 'unknown', 'repeat-failed', 'repeat-unknown'].includes(event.kind))) {
         const detail = readText(ctx.log).trim().split(/\r?\n/).filter(Boolean).slice(-3).join('\n');
         await published.post(runFailureMessage({ platform, issueUrl: ctx.issueUrl(issue), issueNumber: issue, runUrl: ctx.runUrl, detail }));
       }
@@ -251,10 +280,37 @@ async function notifyRun(ctx, api, log, { issue, manifest, before, outcome, unat
       return;
     }
     const commands = readProfile(ctx)?.review?.commands ?? {};
-    await channel.update(marker.ts, reviewMessage({ manifest, issueUrl: ctx.issueUrl(issue), issueNumber: issue, commands, approval }), { channel: marker.channel });
+    const text = reviewMessage({ manifest, issueUrl: ctx.issueUrl(issue), issueNumber: issue, commands, approval, large: marker.large });
+    try {
+      // The files stay attached to the message; they are passed again in case an edit without them would drop them.
+      await channel.update(marker.ts, text, { channel: marker.channel, fileIds: marker.files });
+    } catch (error) {
+      if (!marker.files.length) throw error;
+      log.warning(`Slack approval mark with the attached files failed (${error.message}); marking the text only.`);
+      await channel.update(marker.ts, text, { channel: marker.channel });
+    }
   } catch (error) {
     log.warning(`Slack approval mark failed: ${error.message}`);
   }
+}
+
+/**
+ * Published-channel events of a run: the state transitions, with the run's one item marked `extra` when it was
+ * published now outside its date; a repetition that only the publisher log reports (`repeat: <id> <url>`) is added.
+ */
+export function runEvents(ctx, before, manifest) {
+  const events = transitions(before, manifest);
+  const item = ctx['run-mode'] === 'item' ? ctx.item : '';
+  if (!item) return events;
+  if (ctx.repeat === 'true') {
+    const url = runRepeats({ manifest, before, log: readText(ctx.log) }).get(item);
+    const found = (manifest.items ?? []).find((entry) => entry.id === item);
+    if (url !== undefined && found && manifest.state?.[item]?.status !== 'manual' && !events.some((event) => event.item.id === item && event.kind.startsWith('repeat'))) {
+      events.push({ kind: 'repeated', item: found, entry: manifest.state?.[item] ?? {}, repeat: { url } });
+    }
+    return events;
+  }
+  return events.map((event) => (event.kind === 'published' && event.item.id === item ? { ...event, extra: true } : event));
 }
 
 /**
@@ -309,6 +365,7 @@ export async function report(ctx, api, log, { fetch = globalThis.fetch } = {}) {
   const manifest = readJson(ctx.manifest);
   const before = readJson(ctx.before);
   const outcome = ctx.outcome;
+  const only = ctx['run-mode'] === 'item' ? { item: ctx.item, repeat: ctx.repeat === 'true' } : {};
   const failedItems = outcome !== 'success' && manifest ? summarize({ manifest, before, outcome }).items : [];
   const runFailed = outcome !== 'success' && ctx.mode !== 'approved' && !failedItems.some((item) => item.error);
   await notifyRun(ctx, api, log, { issue, manifest, before, outcome, unattributed: runFailed, fetch });
@@ -344,7 +401,7 @@ export async function report(ctx, api, log, { fetch = globalThis.fetch } = {}) {
     await comment(api, ctx.repo, issue, `### Publishing failed\n\nThe batch was not restored, so nothing was published.${detail()}${run}\n`);
     return { complete: 'false', commented: 'true' };
   }
-  const result = summarize({ manifest, before, log: readText(ctx.log), outcome, runUrl: ctx.runUrl });
+  const result = summarize({ manifest, before, log: readText(ctx.log), outcome, runUrl: ctx.runUrl, ...only, commands: commandNames(ctx) });
   const always = ctx['always-comment'] === 'true';
   // A scheduled run that fails the same way again (an Instagram item stays failed with the same error) stays quiet;
   // a failure no item records is always reported.
@@ -373,31 +430,98 @@ export async function adjustReport(ctx, api) {
   return { revision: String(after || before), changed: String(after > before) };
 }
 
-const MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024;
-const MAX_THUMBNAILS = 10;
+/** Default size cap of one file shown in a Slack message (`slack-media-max-mb`); larger files get a Drive link. */
+export const DEFAULT_MEDIA_MAX_MB = 50;
+/** Files attached to one Slack message; the rest of a review batch goes to the message thread. */
+export const MAX_MESSAGE_FILES = 10;
 const IMAGE = /\.(jpe?g|png|gif|webp)$/i;
+const VIDEO = /\.(mp4|mov|m4v|webm)$/i;
+
+/** `slack-media-max-mb` in bytes: a positive number, else the default. */
+export function mediaCap(ctx) {
+  const value = Number(ctx['slack-media-max-mb']);
+  return Math.round((Number.isFinite(value) && value > 0 ? value : DEFAULT_MEDIA_MAX_MB) * 1024 * 1024);
+}
 
 /** Issue numbers in any form: JSON arrays, `#7`, spaces or commas. */
 export const issueList = (text) => [...new Set([...String(text ?? '').matchAll(/[1-9][0-9]*/g)].map((match) => Number(match[0])))];
 
-/** Local preview images of a batch (an item's thumbnail, else its first image), when the batch directory exists. */
-export function thumbnails(manifest, batchDir) {
+/**
+ * The local images and videos of items, for a Slack message: each item's media files (its thumbnail when it has
+ * none), inside `batchDir` and present on disk. A file over `maxBytes` is left out and its item listed in `large`,
+ * so the message links it on Drive instead.
+ */
+export function mediaFiles(items, batchDir, { maxBytes = DEFAULT_MEDIA_MAX_MB * 1024 * 1024 } = {}) {
   const files = [];
-  for (const item of manifest?.items ?? []) {
-    const image = item.thumbnail ?? item.media?.find((media) => media.kind === 'image' || IMAGE.test(media.path ?? ''))?.path;
-    if (!image || !IMAGE.test(image)) continue;
-    const full = resolve(batchDir, image);
-    if (!full.startsWith(`${resolve(batchDir)}/`) || !existsSync(full) || statSync(full).size > MAX_THUMBNAIL_BYTES) continue;
-    files.push({ item, path: full });
-    if (files.length >= MAX_THUMBNAILS) break;
+  const large = [];
+  const root = resolve(batchDir);
+  for (const item of items ?? []) {
+    const media = (item.media ?? []).map((entry) => entry?.path).filter((path) => IMAGE.test(path ?? '') || VIDEO.test(path ?? ''));
+    const paths = media.length ? media : [item.thumbnail].filter((path) => IMAGE.test(path ?? ''));
+    for (const path of paths) {
+      const full = resolve(root, path);
+      if (!full.startsWith(`${root}/`) || !existsSync(full)) continue;
+      if (statSync(full).size > maxBytes) {
+        if (!large.includes(item.id)) large.push(item.id);
+        continue;
+      }
+      files.push({ item, path: full, name: `${item.id}--${full.split('/').at(-1)}` });
+    }
   }
-  return files;
+  return { files, large };
 }
 
 /**
- * Posts one approval-channel message per review issue (batch week, revision, captions, issue and Drive links), the
- * thumbnails in its thread, and a hidden comment on the issue that records it so the approval can mark it. Opt-in:
- * without `SLACK_BOT_TOKEN` or the channel it does nothing; a Slack failure only warns.
+ * Posts a message with its images and videos in the message itself: `chat.postMessage` (the message `ts` stays the
+ * bot's own, so `chat.update` can edit it later), private uploads (`files.getUploadURLExternal` and
+ * `files.completeUploadExternal` without a channel), then `chat.update` with `file_ids` attaches them. Files beyond
+ * MAX_MESSAGE_FILES, or all of them when the attach fails (the private copies are then deleted with `files.delete`), are
+ * uploaded to the thread instead. A file error only warns.
+ */
+export async function postWithMedia(slack, text, files, log) {
+  const posted = await slack.post(text);
+  const attached = [];
+  const thread = files.slice(MAX_MESSAGE_FILES);
+  for (const file of files.slice(0, MAX_MESSAGE_FILES)) {
+    try {
+      attached.push({ file, id: await slack.upload({ bytes: readFileSync(file.path), filename: file.name, title: file.item.id, share: false }) });
+    } catch (error) {
+      log.warning(`Slack upload of ${file.name} failed: ${error.message}`);
+    }
+  }
+  let ids = attached.map((entry) => entry.id);
+  if (attached.length) {
+    try {
+      await slack.update(posted.ts, text, { channel: posted.channel, fileIds: ids });
+    } catch (error) {
+      log.warning(`Slack could not attach the files to the message (${error.message}); they go to its thread.`);
+      // A completed upload cannot be shared again, so the private copies are deleted and the files sent to the thread.
+      for (const entry of attached) {
+        try {
+          await slack.remove(entry.id);
+        } catch (removeError) {
+          log.warning(`Slack could not delete the unattached file ${entry.id}: ${removeError.message}`);
+        }
+      }
+      thread.unshift(...attached.map((entry) => entry.file));
+      ids = [];
+    }
+  }
+  for (const file of thread) {
+    try {
+      await slack.upload({ bytes: readFileSync(file.path), filename: file.name, title: file.item.id, threadTs: posted.ts });
+    } catch (error) {
+      log.warning(`Slack upload of ${file.name} to the thread failed: ${error.message}`);
+    }
+  }
+  return { ...posted, files: ids };
+}
+
+/**
+ * Posts one approval-channel message per review issue (batch week, revision, captions, issue and Drive links) with the
+ * items' images and videos in the message (see postWithMedia; over `slack-media-max-mb` a Drive link instead), and a
+ * hidden comment on the issue that records it so the approval can mark it. Opt-in: without `SLACK_BOT_TOKEN` or the
+ * channel it does nothing; a Slack failure only warns.
  */
 export async function notifyReview(ctx, api, log, { fetch = globalThis.fetch } = {}) {
   const slack = slackFor(ctx.slackToken, ctx['slack-approval-channel'], { fetch });
@@ -419,16 +543,11 @@ export async function notifyReview(ctx, api, log, { fetch = globalThis.fetch } =
         continue;
       }
       const issueUrl = data.html_url ?? ctx.issueUrl(number);
-      const posted = await slack.post(reviewMessage({ manifest, issueUrl, issueNumber: number, commands: config?.review?.commands ?? {} }));
       const dir = isRepoPath(batchesDir) && isRepoPath(manifest.batch_id) ? resolve(ctx.cwd, batchesDir, manifest.platform, manifest.batch_id) : '';
-      for (const file of dir ? thumbnails(manifest, dir) : []) {
-        try {
-          await slack.upload({ bytes: readFileSync(file.path), filename: file.path.split('/').at(-1), title: file.item.id, threadTs: posted.ts });
-        } catch (error) {
-          log.warning(`Slack thumbnail of ${file.item.id} failed: ${error.message}`);
-        }
-      }
-      await comment(api, ctx.repo, number, `Sent to Slack for review (revision ${header.revision}).\n\n${reviewMarker({ channel: posted.channel, ts: posted.ts, revision: header.revision })}`);
+      const media = dir ? mediaFiles(manifest.items, dir, { maxBytes: mediaCap(ctx) }) : { files: [], large: [] };
+      const text = reviewMessage({ manifest, issueUrl, issueNumber: number, commands: config?.review?.commands ?? {}, large: media.large });
+      const posted = await postWithMedia(slack, text, media.files, log);
+      await comment(api, ctx.repo, number, `Sent to Slack for review (revision ${header.revision}).\n\n${reviewMarker({ channel: posted.channel, ts: posted.ts, revision: header.revision, files: posted.files, large: media.large })}`);
       notified.push(number);
       log.info(`Slack review message for #${number} posted.`);
     } catch (error) {
@@ -442,9 +561,11 @@ const saveManifest = (path, manifest) => writeFileSync(path, `${JSON.stringify(m
 
 /**
  * Manual publishing mode, after the platform publisher ran with `--manual`: it wrote one ai-skills package per due item
- * (`extra.package`, relative to the batch) and recorded the item as `manual`. Sends each newly handed-out package to the
- * Slack manual channel with its media in the thread. A package that cannot be delivered gets its previous state back,
- * with every later one, so the next run hands it out again, and the run fails.
+ * (`extra.package`, relative to the batch) and recorded the item as `manual`. With `--item --repeat` it handed a done
+ * item out again and appended a history entry (its package in `extra.package` or `package`). Sends each newly
+ * handed-out package to the Slack manual channel with its media in the thread, marked extra or repeated for a run
+ * on one item. A package that cannot be delivered gets its previous state back, with every later one, so the next run
+ * hands it out again, and the run fails.
  */
 export async function deliverManual(ctx, log, { fetch = globalThis.fetch } = {}) {
   const manifest = readJson(ctx.manifest);
@@ -453,7 +574,9 @@ export async function deliverManual(ctx, log, { fetch = globalThis.fetch } = {})
   const slack = slackFor(ctx.slackToken, ctx['slack-manual-channel'], { fetch });
   const issue = issueNumber(ctx.issue);
   const dir = dirname(resolve(ctx.manifest));
-  const handed = (manifest.items ?? []).filter((item) => manifest.state?.[item.id]?.status === 'manual' && before.state?.[item.id]?.status !== 'manual');
+  const handedAgain = (item) => repeatChanges(before.state?.[item.id], manifest.state?.[item.id]).filter((change) => change.outcome === 'out').at(-1)?.entry ?? null;
+  const repeated = (item) => manifest.state?.[item.id]?.status === 'manual' && Boolean(handedAgain(item));
+  const handed = (manifest.items ?? []).filter((item) => manifest.state?.[item.id]?.status === 'manual' && (before.state?.[item.id]?.status !== 'manual' || repeated(item)));
   if (!handed.length) return {};
   const inside = (path) => {
     const full = resolve(dir, path);
@@ -463,15 +586,23 @@ export async function deliverManual(ctx, log, { fetch = globalThis.fetch } = {})
   for (const [index, item] of handed.entries()) {
     try {
       if (!slack) throw new Error(`${PLATFORM_NAMES[manifest.platform] ?? manifest.platform} is in manual publishing mode, which needs the SLACK_BOT_TOKEN secret and the slack-manual-channel input.`);
-      const pkg = JSON.parse(readFileSync(inside(manifest.state[item.id].extra?.package ?? ''), 'utf8'));
-      const posted = await slack.post(manualMessage({ pkg, issueUrl: ctx.issueUrl(issue), issueNumber: issue }));
+      const again = repeated(item) ? handedAgain(item) : null;
+      const pkgPath = again?.extra?.package ?? again?.package ?? manifest.state[item.id].extra?.package ?? '';
+      const pkg = JSON.parse(readFileSync(inside(pkgPath), 'utf8'));
+      const trigger = again ? 'repeat' : ctx.item === item.id && ctx.repeat !== 'true' ? 'extra' : '';
+      const posted = await slack.post(manualMessage({ pkg, issueUrl: ctx.issueUrl(issue), issueNumber: issue, trigger }));
       for (const file of [...(pkg.media ?? []), pkg.thumbnail].filter(Boolean)) {
         const full = inside(file.path);
         if (!existsSync(full)) throw new Error(`${item.id}: media not found: ${file.path}`);
         await slack.upload({ bytes: readFileSync(full), filename: `${item.id}--${file.path.split('/').at(-1)}`, title: `${item.id}: ${file.path.split('/').at(-1)}`, threadTs: posted.ts });
       }
       const entry = manifest.state[item.id];
-      manifest.state[item.id] = { ...entry, extra: { ...(entry.extra ?? {}), slack_channel: posted.channel, slack_ts: posted.ts } };
+      if (again) {
+        const history = entry.history.map((added) => (added === again ? { ...again, extra: { ...(again.extra ?? {}), slack_channel: posted.channel, slack_ts: posted.ts } } : added));
+        manifest.state[item.id] = { ...entry, history };
+      } else {
+        manifest.state[item.id] = { ...entry, extra: { ...(entry.extra ?? {}), slack_channel: posted.channel, slack_ts: posted.ts } };
+      }
       saveManifest(ctx.manifest, manifest);
       console.log(`sent to Slack: ${item.id}`);
     } catch (error) {

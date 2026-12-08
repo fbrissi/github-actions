@@ -2,7 +2,7 @@ name: Social Content
 description: >-
   Deterministic steps of the social content workflows: fetch the ai-skills scripts at `skills-ref`, install the media
   tools, build the platform matrix and the agent prompt, gate /adjust and /aprove comments, find approved batches to
-  publish or to confirm live, report publishing results, open a review issue when the generate agent did not, and
+  publish or to confirm live, publish one approved item now or again, report publishing results, open a review issue when the generate agent did not, and
   send the optional Slack notifications.
 author: Filipe Bojikian Rissi
 
@@ -47,7 +47,7 @@ inputs:
     required: false
     default: ""
   mode:
-    description: "`generate` or `adjust` (`prompt`); `adjust` also makes `gate` refuse an approved batch or one with a scheduled, published, or unknown item; `approve`, `resume`, `sweep`, or `confirm` (`publish`); `confirm` also lets `target` accept a closed issue; `publish` or `approved` (`report`)."
+    description: "`generate` or `adjust` (`prompt`); `adjust` also makes `gate` refuse an approved batch or one with a scheduled, published, or unknown item; `item` makes `gate` and `target` accept a closed issue and check `item` (approved batch, item rule); `approve`, `resume`, `sweep`, `confirm`, or `item` (`publish`); `confirm` also lets `target` accept a closed issue; `publish` or `approved` (`report`)."
     required: false
     default: ""
   start:
@@ -67,7 +67,27 @@ inputs:
     required: false
     default: ""
   slash-command:
-    description: Command the comment must start with (`gate`), for example `/adjust` or `/aprove`.
+    description: Command the comment must start with (`gate`), for example `/adjust`, `/aprove`, `/publicar`, or `/republicar`.
+    required: false
+    default: ""
+  item:
+    description: Item id to publish now or again (`target`, `publish`, `report` in `item` mode). `gate` reads it from the comment instead (`/publicar <id>`).
+    required: false
+    default: ""
+  repeat:
+    description: "`true` publishes `item` again as a new post (`--repeat`) instead of now (`gate`, `target`, `publish`, `report` in `item` mode)."
+    required: false
+    default: "false"
+  approve-command:
+    description: Approve command named in replies to the item commands (`gate`, `target`, `report`); empty uses `/aprove`.
+    required: false
+    default: ""
+  publish-command:
+    description: Publish-now command named in replies (`gate`, `target`, `report`); empty uses `/publicar`.
+    required: false
+    default: ""
+  republish-command:
+    description: Publish-again command named in replies (`gate`, `target`, `report`); empty uses `/republicar`.
     required: false
     default: ""
   label:
@@ -115,7 +135,7 @@ inputs:
     required: false
     default: ""
   retry:
-    description: Comma-separated item ids passed to the Facebook or YouTube publisher as `--retry` (`publish`).
+    description: Comma-separated item ids passed to the Facebook or YouTube publisher as `--retry` (`publish`). In `item` mode with `repeat`, the item id passes `--retry <item>` to post again a repetition the publisher could not confirm, after checking it is not live.
     required: false
     default: ""
   instagram-max:
@@ -139,7 +159,7 @@ inputs:
     required: false
     default: ""
   run-mode:
-    description: Mode of the publish run, `approve`, `resume`, `sweep`, or `confirm` (`report`); `approve` marks the Slack review message as approved.
+    description: Mode of the publish run, `approve`, `resume`, `sweep`, `confirm`, or `item` (`report`); `approve` marks the Slack review message as approved; `item` marks `item` as an extra or repeated publication.
     required: false
     default: ""
   publishing:
@@ -156,6 +176,10 @@ inputs:
     default: ""
   slack-manual-channel:
     description: Slack channel ID that receives the ready-to-paste items of a platform in manual publishing mode (`publish`).
+    required: false
+    default: ""
+  slack-media-max-mb:
+    description: Largest image or video, in MB, attached to a Slack review or published message (`notify-review`, `report`); a larger one gets a Drive link instead. Empty uses 50.
     required: false
     default: ""
   secrets-writer:
@@ -250,6 +274,12 @@ outputs:
   actor:
     description: Login of the commenter (`gate`).
     value: ${{ steps.run.outputs.actor }}
+  retry:
+    description: The item id when a publish-again comment asks to retry an unconfirmed repetition (`/republicar <id> retry`) (`gate`).
+    value: ${{ steps.run.outputs.retry }}
+  item:
+    description: Item id of an item command (`gate` in `item` mode, from the comment) or of `item` (`target` in `item` mode).
+    value: ${{ steps.run.outputs.item }}
   batch:
     description: Batch ID of the review issue (`gate`, `target`).
     value: ${{ steps.run.outputs.batch }}
@@ -333,6 +363,8 @@ runs:
         SOCIAL_PROFILE: ${{ inputs.profile }}
         SOCIAL_SKILLS_DIR: ${{ inputs.skills-dir }}
         SOCIAL_RETRY: ${{ inputs.retry }}
+        SOCIAL_ITEM: ${{ inputs.item }}
+        SOCIAL_REPEAT: ${{ inputs.repeat }}
         SOCIAL_INSTAGRAM_MAX: ${{ inputs.instagram-max }}
         SOCIAL_LINKEDIN_MAX: ${{ inputs.linkedin-max }}
         SOCIAL_X_MAX: ${{ inputs.x-max }}
@@ -400,6 +432,12 @@ runs:
         SOCIAL_SECRET_OUTCOME: ${{ inputs.secret-outcome }}
         SOCIAL_THREADS_TOKEN_SAVED: ${{ inputs.threads-token-saved }}
         SOCIAL_THREADS_TOKEN_DAYS_LEFT: ${{ inputs.threads-token-days-left }}
+        SOCIAL_ITEM: ${{ inputs.item }}
+        SOCIAL_REPEAT: ${{ inputs.repeat }}
+        SOCIAL_APPROVE_COMMAND: ${{ inputs.approve-command }}
+        SOCIAL_PUBLISH_COMMAND: ${{ inputs.publish-command }}
+        SOCIAL_REPUBLISH_COMMAND: ${{ inputs.republish-command }}
+        SOCIAL_SLACK_MEDIA_MAX_MB: ${{ inputs.slack-media-max-mb }}
       run: node "$GITHUB_ACTION_PATH/main.mjs"
 
 branding:

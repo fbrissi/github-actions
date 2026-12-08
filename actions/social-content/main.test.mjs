@@ -90,7 +90,7 @@ describe('gate', () => {
   it('allows a writer and reacts to the comment', async () => {
     const api = fakeApi(routes());
     const result = await gate(ctx, api, silent);
-    assert.deepEqual(result, { allowed: 'true', reason: '', platform: 'instagram', batch: '2026-11-30-instagram', revision: '1', actor: 'ana' });
+    assert.deepEqual(result, { allowed: 'true', reason: '', platform: 'instagram', batch: '2026-11-30-instagram', revision: '1', actor: 'ana', item: '', retry: '' });
     assert.equal(posted(api, /\/reactions$/)[0].body.content, 'eyes');
   });
 
@@ -149,6 +149,65 @@ describe('gate', () => {
     assert.equal(posted(api).length, 0);
   });
 
+  describe('item commands', () => {
+    const approved = manifestOf({ approval: { status: 'approved', by: 'ana', revision: 1 }, state: { a: { status: 'published', url: 'https://instagram.com/p/1' } } });
+    const open = { ...issue, body: bodyOf(approved) };
+    const itemCtx = (command, repeat = 'false') => ctxFor({ issue: '7', 'comment-id': '55', 'slash-command': command, mode: 'item', repeat, 'approve-command': '/ok' });
+
+    it('allows /publicar <id> on a pending item of an approved batch, even on a closed issue', async () => {
+      const api = fakeApi(routes({ comment: commentOf('ana', '/publicar b'), issueData: { ...open, state: 'closed' } }));
+      const result = await gate(itemCtx('/publicar'), api, silent);
+      assert.equal(result.allowed, 'true');
+      assert.equal(result.item, 'b');
+      assert.equal(posted(api, /\/reactions$/).length, 1);
+    });
+
+    it('passes retry for /republicar <id> retry only', async () => {
+      const retried = await gate(itemCtx('/republicar', 'true'), fakeApi(routes({ comment: commentOf('ana', '/republicar a retry'), issueData: open })), silent);
+      assert.deepEqual([retried.item, retried.retry], ['a', 'a']);
+      const plain = await gate(itemCtx('/publicar'), fakeApi(routes({ comment: commentOf('ana', '/publicar b retry'), issueData: open })), silent);
+      assert.deepEqual([plain.item, plain.retry], ['b', '']);
+      const noRetry = await gate(itemCtx('/republicar', 'true'), fakeApi(routes({ comment: commentOf('ana', '/republicar a'), issueData: open })), silent);
+      assert.deepEqual([noRetry.allowed, noRetry.item, noRetry.retry], ['true', 'a', '']);
+    });
+
+    it('allows /republicar <id> on a published item only', async () => {
+      assert.equal((await gate(itemCtx('/republicar', 'true'), fakeApi(routes({ comment: commentOf('ana', '/republicar a'), issueData: open })), silent)).item, 'a');
+      const api = fakeApi(routes({ comment: commentOf('ana', '/republicar b'), issueData: open }));
+      assert.equal((await gate(itemCtx('/republicar', 'true'), api, silent)).allowed, 'false');
+      assert.match(posted(api, /\/issues\/7\/comments$/)[0].body.body, /`\/republicar` was not run: `b` is pending, not published.*`\/publicar b`/);
+    });
+
+    it('answers a publish of an already published item with the republish command', async () => {
+      const api = fakeApi(routes({ comment: commentOf('ana', '/publicar a'), issueData: open }));
+      assert.equal((await gate(itemCtx('/publicar'), api, silent)).allowed, 'false');
+      assert.match(posted(api, /\/issues\/7\/comments$/)[0].body.body, /`a` is already published\. Use `\/republicar a`/);
+    });
+
+    it('answers when the batch is not approved, or the item is missing or unknown', async () => {
+      let api = fakeApi(routes({ comment: commentOf('ana', '/publicar a') }));
+      assert.equal((await gate(itemCtx('/publicar'), api, silent)).allowed, 'false');
+      assert.match(posted(api, /\/issues\/7\/comments$/)[0].body.body, /revision 1 of this batch is not approved yet\. Approve it with `\/ok` first\./);
+      assert.equal(posted(api, /\/reactions$/).length, 0);
+      api = fakeApi(routes({ comment: commentOf('ana', '/publicar zz'), issueData: open }));
+      await gate(itemCtx('/publicar'), api, silent);
+      assert.match(posted(api, /\/issues\/7\/comments$/)[0].body.body, /`zz` is not an item of this batch/);
+      api = fakeApi(routes({ comment: commentOf('ana', '/publicar'), issueData: open }));
+      await gate(itemCtx('/publicar'), api, silent);
+      assert.match(posted(api, /\/issues\/7\/comments$/)[0].body.body, /name one item id/);
+      const unknown = { ...issue, body: bodyOf(manifestOf({ approval: { status: 'approved', revision: 1 }, state: { b: { status: 'unknown' } } })) };
+      api = fakeApi(routes({ comment: commentOf('ana', '/publicar b'), issueData: unknown }));
+      await gate(itemCtx('/publicar'), api, silent);
+      assert.match(posted(api, /\/issues\/7\/comments$/)[0].body.body, /may already be live/);
+    });
+
+    it('applies the same permission rule as the approval', async () => {
+      const api = fakeApi(routes({ comment: commentOf('ana', '/publicar b'), role: 'read', issueData: open }));
+      assert.equal((await gate(itemCtx('/publicar'), api, silent)).allowed, 'false');
+      assert.equal(posted(api).length, 0);
+    });
+  });
+
   it('validates its inputs', async () => {
     await assert.rejects(gate(ctxFor({ issue: 'x', 'comment-id': '55', 'slash-command': '/aprove' }), fakeApi([]), silent), /issue number/);
     await assert.rejects(gate(ctxFor({ issue: '7', 'comment-id': 'x', 'slash-command': '/aprove' }), fakeApi([]), silent), /comment-id/);
@@ -160,7 +219,7 @@ describe('target', () => {
   it('accepts a review issue and refuses others without a comment', async () => {
     const issue = { number: 7, state: 'open', labels: ['marketing-content'], body: bodyOf(manifestOf({ platform: 'youtube', batch_id: 'y' })) };
     let api = fakeApi([['GET', /\/issues\/7$/, issue]]);
-    assert.deepEqual(await target(ctxFor({ issue: '7' }), api, silent), { allowed: 'true', reason: '', platform: 'youtube', batch: 'y', revision: '1' });
+    assert.deepEqual(await target(ctxFor({ issue: '7' }), api, silent), { allowed: 'true', reason: '', platform: 'youtube', batch: 'y', revision: '1', item: '' });
     api = fakeApi([['GET', /\/issues\/7$/, { ...issue, state: 'closed' }]]);
     const refused = await target(ctxFor({ issue: '7' }), api, silent);
     assert.equal(refused.allowed, 'false');
@@ -204,6 +263,23 @@ describe('pending', () => {
   it('refuses an unknown publishing mode', async () => {
     const ctx = ctxFor({ platform: 'x' }, { GITHUB_WORKSPACE: workspace({ platforms: { x: { publishing: 'paste' } } }) });
     await assert.rejects(pending(ctx, fakeApi([]), silent), /platforms\.x\.publishing must be api or manual/);
+  });
+});
+
+describe('target for one item', () => {
+  const approved = manifestOf({ approval: { status: 'approved', revision: 1 }, state: { a: { status: 'published' } } });
+  const api = () => fakeApi([['GET', /\/issues\/7$/, { number: 7, state: 'closed', labels: ['marketing-content'], body: bodyOf(approved) }]]);
+
+  it('accepts a closed issue and checks the item of a manual run', async () => {
+    assert.deepEqual(await target(ctxFor({ issue: '7', mode: 'item', item: 'b' }), api(), silent), { allowed: 'true', reason: '', platform: 'instagram', batch: '2026-11-30-instagram', revision: '1', item: 'b' });
+    assert.equal((await target(ctxFor({ issue: '7', mode: 'item', item: 'a', repeat: 'true' }), api(), silent)).item, 'a');
+    const refused = await target(ctxFor({ issue: '7', mode: 'item', item: 'a' }), api(), silent);
+    assert.equal(refused.allowed, 'false');
+    assert.match(refused.reason, /^Item a of #7: `a` is already published/);
+  });
+
+  it('only reads the platform when no item is given (the comment carries it)', async () => {
+    assert.equal((await target(ctxFor({ issue: '7', mode: 'item' }), api(), silent)).platform, 'instagram');
   });
 });
 
@@ -282,6 +358,89 @@ describe('report', () => {
     const api = fakeApi(routes);
     await report(ctxFor({ issue: '7', manifest: join(dir, 'missing.json') }), api, silent);
     assert.match(posted(api)[0].body.body, /was not restored, so nothing was published/);
+  });
+
+  it('marks an extra publication and a repetition, keeping the original link', async () => {
+    const before = manifestOf({ approval: { status: 'approved', revision: 1 }, state: { a: { status: 'published', url: 'https://instagram.com/p/old' } } });
+    let api = fakeApi(routes);
+    const extra = write('extra.json', { ...before, state: { ...before.state, b: { status: 'published', url: 'https://instagram.com/p/b' } } });
+    await report(ctxFor({ issue: '7', manifest: extra, before: write('extra-before.json', before), log: write('extra.log', 'published: b\n'), 'run-mode': 'item', item: 'b', 'always-comment': 'true' }), api, silent);
+    assert.match(posted(api)[0].body.body, /Extra publication of `b`: published now, outside its date\./);
+    assert.match(posted(api)[0].body.body, /\| `b` \| reel \| published \|.*\| extra publication, outside its date \|/);
+    api = fakeApi(routes);
+    const history = [{ post_id: '2', url: 'https://instagram.com/p/new', published_at: '2026-12-08T12:00:00Z', trigger: 'repeat' }];
+    const repeated = write('repeat.json', { ...before, state: { a: { ...before.state.a, history } } });
+    await report(ctxFor({ issue: '7', manifest: repeated, before: write('repeat-before.json', before), log: write('repeat.log', 'repeat: a https://instagram.com/p/new\n'), 'run-mode': 'item', item: 'a', repeat: 'true', 'always-comment': 'true' }), api, silent);
+    const body = posted(api)[0].body.body;
+    assert.match(body, /Repeated publication of `a`: a new post \(\[open\]\(https:\/\/instagram\.com\/p\/new\)\); the original link stays/);
+    assert.match(body, /\| `a` \| photo \| published \|.*\| \[open\]\(https:\/\/instagram\.com\/p\/old\) \| published again \(repeat\): \[new post\]\(https:\/\/instagram\.com\/p\/new\); original link kept \|/);
+  });
+
+  it('reports a manual repetition with its package and a repetition with only a media id', async () => {
+    const before = manifestOf({ platform: 'x', batch_id: 'b', approval: { status: 'approved', revision: 1 }, state: { a: { status: 'manual', extra: { package: 'manual/a.json' } } } });
+    let api = fakeApi(routes);
+    const manual = write('manual-repeat.json', { ...before, state: { a: { ...before.state.a, history: [{ trigger: 'repeat', published_at: '2026-12-08T12:00:00Z', package: 'manual/a.repeat-1.json' }] } } });
+    await report(ctxFor({ issue: '7', manifest: manual, before: write('manual-repeat-before.json', before), log: write('manual-repeat.log', 'repeat: a /tmp/w/manual/a.repeat-1.json\n'), 'run-mode': 'item', item: 'a', repeat: 'true', 'always-comment': 'true' }), api, silent);
+    assert.match(posted(api)[0].body.body, /Repeated publication of `a`: handed out again for manual posting \(`manual\/a\.repeat-1\.json`\)/);
+    assert.match(posted(api)[0].body.body, /handed out again \(repeat\): `manual\/a\.repeat-1\.json`; original link kept/);
+    api = fakeApi(routes);
+    const ig = manifestOf({ approval: { status: 'approved', revision: 1 }, state: { a: { status: 'published', url: 'https://instagram.com/p/1' } } });
+    const media = write('media-repeat.json', { ...ig, state: { a: { ...ig.state.a, history: [{ trigger: 'repeat', post_id: '1789', url: '1789' }] } } });
+    await report(ctxFor({ issue: '7', manifest: media, before: write('media-repeat-before.json', ig), log: write('media-repeat.log', 'repeat: a 1789\n'), 'run-mode': 'item', item: 'a', repeat: 'true', 'always-comment': 'true' }), api, silent);
+    assert.match(posted(api)[0].body.body, /a new post \(`1789`\)/);
+  });
+
+  it('surfaces a publisher refusal of one item (a scheduled Facebook Reel) on the issue and in Slack', async () => {
+    const api = fakeApi(routes);
+    const slack = fakeSlack();
+    const reel = manifestOf({ platform: 'facebook', items: [{ id: 'r', type: 'reel', publish_at: '2026-12-20T09:00:00-03:00' }], approval: { status: 'approved', revision: 1 }, state: { r: { status: 'scheduled', remote_id: 'v1' } } });
+    const manifest = write('reel.json', reel);
+    const log = write('reel.log', 'r: a scheduled Reel cannot be published early through the API; publish it in Meta Business Suite\n');
+    await report(ctxFor({ issue: '7', manifest, before: manifest, log, outcome: 'failure', 'run-mode': 'item', item: 'r', 'always-comment': 'true', 'slack-published-channel': 'C1' }, { SLACK_BOT_TOKEN: 'xoxb-test' }), api, silent, { fetch: slack.fetch });
+    const body = posted(api)[0].body.body;
+    assert.match(body, /### Facebook publishing failed\n\nExtra publication of `r` requested; it was not published\./);
+    assert.match(body, /```text\nr: a scheduled Reel cannot be published early.*Meta Business Suite\n```/);
+    const message = slack.calls.find((call) => call.method === 'chat.postMessage').body.text;
+    assert.match(message, /^\*Facebook: publishing run failed\* .*\n> r: a scheduled Reel cannot be published early/);
+  });
+
+  it('asks for a check of a repetition that got no response and says how to continue', async () => {
+    const api = fakeApi(routes);
+    const slack = fakeSlack();
+    const yt = manifestOf({ platform: 'youtube', items: [{ id: 'v', type: 'short' }], approval: { status: 'approved', revision: 1 }, state: { v: { status: 'published', url: 'https://youtu.be/1' } } });
+    const manifest = write('open-repeat.json', { ...yt, state: { v: { ...yt.state.v, history: [{ trigger: 'repeat', status: 'unknown', post_id: null, url: null, published_at: '2026-12-08T12:00:00Z', error: 'socket hang up' }] } } });
+    const log = write('open-repeat.log', 'needs a manual check: v repeat of 2026-12-08T12:00:00Z may already be live (socket hang up); confirm on the platform, then rerun with --item v --repeat --retry v if it is not\n');
+    await report(ctxFor({ issue: '7', manifest, before: write('open-repeat-before.json', yt), log, 'run-mode': 'item', item: 'v', repeat: 'true', 'always-comment': 'true', 'republish-command': '/again', 'slack-published-channel': 'C1' }, { SLACK_BOT_TOKEN: 'xoxb-test' }), api, silent, { fetch: slack.fetch });
+    const body = posted(api)[0].body.body;
+    assert.match(body, /Repetition of `v` may already be live \(`unknown`/);
+    assert.match(body, /\| `v` \|.*\| needs a manual check before a retry \|/);
+    assert.match(body, /if it is not live, comment `\/again <id> retry` \(or run the publish workflow with `issue`, `item`, `repeat`, and `retry`/);
+    assert.doesNotMatch(body, /on the platform before retrying, since the last call/);
+    const message = slack.calls.find((call) => call.method === 'chat.postMessage').body.text;
+    assert.match(message, /^\*YouTube: repeat uncertain\* `v` may already be live \(`unknown`.*\n> socket hang up\n.*<https:\/\/youtu\.be\/1\|original post>/s);
+  });
+
+  it('quotes a duplicate-copy refusal and points to a new batch', async () => {
+    const api = fakeApi(routes);
+    const slack = fakeSlack();
+    const x = manifestOf({ platform: 'x', items: [{ id: 'a', type: 'post' }], approval: { status: 'approved', revision: 1 }, state: { a: { status: 'published', url: 'https://x.com/i/1' } } });
+    const manifest = write('dup.json', { ...x, state: { a: { ...x.state.a, history: [{ trigger: 'repeat', status: 'failed', error: 'duplicate content' }] } } });
+    const log = write('dup.log', 'a: repeat refused: the platform rejects copy identical to an earlier post (X 403 duplicate content). Put the new copy in a new batch\n');
+    await report(ctxFor({ issue: '7', manifest, before: write('dup-before.json', x), log, outcome: 'failure', 'run-mode': 'item', item: 'a', repeat: 'true', 'always-comment': 'true', 'slack-published-channel': 'C1' }, { SLACK_BOT_TOKEN: 'xoxb-test' }), api, silent, { fetch: slack.fetch });
+    const body = posted(api)[0].body.body;
+    assert.match(body, /Repetition of `a` failed: duplicate content\./);
+    assert.match(body, /`a` cannot be repeated with the same text.*put the new copy in a new batch/);
+    assert.match(body, /```text\na: repeat refused: the platform rejects copy identical/);
+    const messages = slack.calls.filter((call) => call.method === 'chat.postMessage').map((call) => call.body.text);
+    assert.equal(messages.length, 1);
+    assert.match(messages[0], /^\*X: repeat failed\* `a` was not published again\.\n> duplicate content/);
+  });
+
+  it('says when the item was already published', async () => {
+    const api = fakeApi(routes);
+    const manifest = write('already.json', manifestOf({ state: { a: { status: 'published' } } }));
+    await report(ctxFor({ issue: '7', manifest, before: manifest, log: write('already.log', 'already published: a\n'), 'run-mode': 'item', item: 'a', 'always-comment': 'true' }), api, silent);
+    assert.match(posted(api)[0].body.body, /`a` was already published; nothing was published again\./);
   });
 
   it('confirms an Instagram approval or its failure', async () => {
@@ -580,21 +739,95 @@ describe('Slack notifications', () => {
     assert.match(posted(api)[0].body.body, /X is published by hand: each scheduled run sends the items whose time has come to the Slack manual channel/);
   });
 
-  it('posts one review message per issue with thumbnails and records it on the issue', async () => {
+  const reviewBatch = () => {
     const cwd = mkdtempSync(join(tmpdir(), 'social-review-'));
     const batch = join(cwd, 'social', 'batches', 'instagram', '2026-11-30-instagram');
     mkdirSync(join(batch, 'media'), { recursive: true });
     writeFileSync(join(batch, 'media', 'a.jpg'), 'jpeg');
-    const manifest = manifestOf({ items: [{ id: 'a', type: 'photo', date: '2026-11-30', caption: 'Hi', media: [{ path: 'media/a.jpg', kind: 'image' }] }, { id: 'b', type: 'reel', date: '2026-12-02', media: [{ path: 'media/b.mp4', kind: 'video' }] }] });
+    writeFileSync(join(batch, 'media', 'b.mp4'), 'video-bytes-over-the-cap');
+    writeFileSync(join(batch, 'media', 'c.mp4'), 'mp4');
+    const manifest = manifestOf({ items: [
+      { id: 'a', type: 'photo', date: '2026-11-30', caption: 'Hi', media: [{ path: 'media/a.jpg', kind: 'image' }] },
+      { id: 'b', type: 'reel', date: '2026-12-02', media: [{ path: 'media/b.mp4', kind: 'video' }], drive: { folder_url: 'https://drive.google.com/drive/folders/B' } },
+      { id: 'c', type: 'reel', date: '2026-12-03', media: [{ path: 'media/c.mp4', kind: 'video' }, { path: 'media/missing.mp4', kind: 'video' }] }
+    ] });
     const api = fakeApi([['GET', /\/issues\/7$/, { number: 7, html_url: 'https://github.com/octo/app/issues/7', body: bodyOf(manifest) }], ['POST', /\/issues\/7\/comments$/, {}]]);
+    // 20 bytes: a.jpg and c.mp4 fit, b.mp4 does not.
+    const ctx = ctxFor({ issues: '[7] []', 'slack-approval-channel': 'C2', 'slack-media-max-mb': String(20 / 1024 / 1024) }, { ...slackEnv, GITHUB_WORKSPACE: cwd });
+    return { api, ctx };
+  };
+
+  it('posts one review message per issue with its images and videos in the message and records it on the issue', async () => {
+    const { api, ctx } = reviewBatch();
     const slack = fakeSlack();
-    const result = await notifyReview(ctxFor({ issues: '[7] []', 'slack-approval-channel': 'C2' }, { ...slackEnv, GITHUB_WORKSPACE: cwd }), api, silent, { fetch: slack.fetch });
+    const result = await notifyReview(ctx, api, silent, { fetch: slack.fetch });
     assert.deepEqual(result, { notified: '[7]' });
     assert.match(posts(slack)[0].body.text, /^\*Instagram batch ready for review\*/);
-    const complete = slack.calls.find((call) => call.method === 'files.completeUploadExternal');
-    assert.equal(complete.body.thread_ts, '100.1');
-    assert.equal(complete.body.channel_id, 'C2');
-    assert.match(posted(api)[0].body.body, /<!-- social-content:slack-review channel=C2 ts=100\.1 revision=1 -->/);
+    assert.match(posts(slack)[0].body.text, /Too large for Slack, open on Drive: `b` <https:\/\/drive\.google\.com\/drive\/folders\/B\|Drive>/);
+    const uploads = slack.calls.filter((call) => call.method === 'files.getUploadURLExternal').map((call) => call.body.filename);
+    assert.deepEqual(uploads, ['a--a.jpg', 'c--c.mp4']);
+    // Private uploads (no channel, no thread), then attached to the posted message itself.
+    assert.ok(slack.calls.filter((call) => call.method === 'files.completeUploadExternal').every((call) => call.body.channel_id === undefined && call.body.thread_ts === undefined));
+    const update = slack.calls.find((call) => call.method === 'chat.update');
+    assert.deepEqual({ channel: update.body.channel, ts: update.body.ts, files: update.body.file_ids }, { channel: 'C2', ts: '100.1', files: ['F2', 'F5'] });
+    assert.equal(update.body.text, posts(slack)[0].body.text);
+    assert.match(posted(api)[0].body.body, /<!-- social-content:slack-review channel=C2 ts=100\.1 revision=1 files=F2,F5 large=b -->/);
+  });
+
+  it('puts the files in the thread when they cannot be attached to the message', async () => {
+    const { api, ctx } = reviewBatch();
+    const slack = fakeSlack({ 'chat.update': { ok: false, error: 'invalid_arguments' } });
+    const warnings = [];
+    await notifyReview(ctx, api, { ...silent, warning: (message) => warnings.push(message) }, { fetch: slack.fetch });
+    const shared = slack.calls.filter((call) => call.method === 'files.completeUploadExternal' && call.body.channel_id === 'C2');
+    assert.deepEqual(shared.map((call) => call.body.thread_ts), ['100.1', '100.1']);
+    assert.match(warnings[0], /could not attach the files to the message \(Slack chat\.update failed: invalid_arguments\)/);
+    // The private copies are deleted instead of being left orphaned.
+    assert.deepEqual(slack.calls.filter((call) => call.method === 'files.delete').map((call) => call.body.file), ['F2', 'F5']);
+    assert.match(posted(api)[0].body.body, /ts=100\.1 revision=1 large=b -->/);
+  });
+
+  it('keeps the attached files and the large-file note when the approval marks the message', async () => {
+    const slack = fakeSlack();
+    const marker = '<!-- social-content:slack-review channel=C2 ts=5.5 revision=1 files=F1,F2 large=b -->';
+    const api = fakeApi([...routes, ['GET', /\/issues\/7\/comments$/, [{ body: marker }]]]);
+    const manifest = write('approved-media.json', x);
+    await report(ctxFor({ issue: '7', manifest, before: manifest, mode: 'approved', 'run-mode': 'approve', 'slack-approval-channel': 'C2' }, slackEnv), api, silent, { fetch: slack.fetch });
+    const update = slack.calls.find((call) => call.method === 'chat.update');
+    assert.deepEqual(update.body.file_ids, ['F1', 'F2']);
+    assert.match(update.body.text, /Too large for Slack, open on Drive: `b`/);
+    const retry = fakeSlack({ 'chat.update': { ok: false, error: 'cant_update_message' } });
+    const warnings = [];
+    await report(ctxFor({ issue: '7', manifest, before: manifest, mode: 'approved', 'run-mode': 'approve', 'slack-approval-channel': 'C2' }, slackEnv), api, { ...silent, warning: (message) => warnings.push(message) }, { fetch: retry.fetch });
+    assert.deepEqual(retry.calls.filter((call) => call.method === 'chat.update').map((call) => call.body.file_ids), [['F1', 'F2'], undefined]);
+  });
+
+  it('shows the published item media in the published message and marks an extra or repeated publication', async () => {
+    const work = mkdtempSync(join(tmpdir(), 'social-pubmedia-'));
+    mkdirSync(join(work, 'media'));
+    writeFileSync(join(work, 'media', 'a.jpg'), 'jpeg');
+    const withMedia = { ...x, items: [{ ...x.items[0], media: [{ path: 'media/a.jpg', kind: 'image' }] }, x.items[1]] };
+    const before = join(work, 'before.json');
+    writeFileSync(before, JSON.stringify(withMedia));
+    const manifest = join(work, 'manifest.json');
+    writeFileSync(manifest, JSON.stringify({ ...withMedia, state: { a: { status: 'published', url: 'https://x.com/i/1', at: '2026-12-08T12:00:00Z' } } }));
+    let slack = fakeSlack();
+    await report(ctxFor({ issue: '7', manifest, before, 'run-mode': 'item', item: 'a', 'slack-published-channel': 'C1' }, slackEnv), fakeApi(routes), silent, { fetch: slack.fetch });
+    assert.match(posts(slack)[0].body.text, /^\*X: published now \(extra, outside its date\)\* `a`/);
+    assert.deepEqual(slack.calls.find((call) => call.method === 'chat.update').body.file_ids, ['F2']);
+
+    writeFileSync(before, JSON.stringify({ ...withMedia, state: { a: { status: 'published', url: 'https://x.com/i/1' } } }));
+    writeFileSync(manifest, JSON.stringify({ ...withMedia, state: { a: { status: 'published', url: 'https://x.com/i/1', history: [{ post_id: '2', url: 'https://x.com/i/2', published_at: '2026-12-08T13:00:00Z', trigger: 'repeat' }] } } }));
+    slack = fakeSlack();
+    await report(ctxFor({ issue: '7', manifest, before, 'run-mode': 'item', item: 'a', repeat: 'true', 'slack-published-channel': 'C1' }, slackEnv), fakeApi(routes), silent, { fetch: slack.fetch });
+    assert.equal(posts(slack).length, 1);
+    assert.match(posts(slack)[0].body.text, /^\*X: published again \(repeat\)\* `a` \(post\) at 2026-12-08T13:00:00Z\n.*<https:\/\/x\.com\/i\/2\|open new post> \| <https:\/\/x\.com\/i\/1\|original post>$/s);
+
+    // A repetition only the publisher log reports still reaches the channel.
+    writeFileSync(manifest, JSON.stringify({ ...withMedia, state: { a: { status: 'published', url: 'https://x.com/i/1' } } }));
+    slack = fakeSlack();
+    await report(ctxFor({ issue: '7', manifest, before, log: write('rep.log', 'repeat: a https://x.com/i/3\n'), 'run-mode': 'item', item: 'a', repeat: 'true', 'slack-published-channel': 'C1' }, slackEnv), fakeApi(routes), silent, { fetch: slack.fetch });
+    assert.match(posts(slack)[0].body.text, /<https:\/\/x\.com\/i\/3\|open new post>/);
   });
 
   it('asks for a new X authorization when the rotated refresh token was not saved', async () => {
@@ -658,6 +891,32 @@ describe('manual hand-over', () => {
     assert.equal(state.a.status, 'manual');
     assert.deepEqual(state.a.extra, { package: 'manual/a.json', slack_channel: 'C3', slack_ts: '100.1' });
     assert.equal(state.c.extra.slack_ts, undefined);
+  });
+
+  it('hands a repeated item out again and records the delivery in its history entry', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'social-manual-repeat-'));
+    mkdirSync(join(dir, 'manual'));
+    writeFileSync(join(dir, 'manual', 'a-2.json'), JSON.stringify({ schema: 'social-manual-package/v1', platform: 'x', item_id: 'a', type: 'post', date: '2026-12-01', text: 'Again', media: [] }));
+    const before = manifestOf({ platform: 'x', items: [{ id: 'a', type: 'post' }], state: { a: { status: 'manual', extra: { package: 'manual/a.json', slack_ts: '1.1' } } } });
+    const after = { ...before, state: { a: { ...before.state.a, history: [{ trigger: 'repeat', extra: { package: 'manual/a-2.json' } }] } } };
+    const path = join(dir, 'manifest.json');
+    writeFileSync(path, JSON.stringify(after));
+    writeFileSync(join(dir, 'before.json'), JSON.stringify(before));
+    const slack = fakeSlack();
+    await deliverManual(ctxFor({ issue: '7', manifest: path, before: join(dir, 'before.json'), 'slack-manual-channel': 'C3', item: 'a', repeat: 'true' }, slackEnv), silent, { fetch: slack.fetch });
+    assert.match(slack.calls[0].body.text, /^\*X: time to post again \(repeat, a new post\)\* `a`/);
+    const state = JSON.parse(readFileSync(path, 'utf8')).state.a;
+    assert.equal(state.extra.slack_ts, '1.1');
+    assert.deepEqual(state.history[0].extra, { package: 'manual/a-2.json', slack_channel: 'C3', slack_ts: '100.1' });
+  });
+
+  it('marks an item handed out now by an item run as extra', async () => {
+    const { path, beforePath } = setup();
+    const slack = fakeSlack();
+    await deliverManual(ctxFor({ issue: '7', manifest: path, before: beforePath, 'slack-manual-channel': 'C3', item: 'a' }, slackEnv), silent, { fetch: slack.fetch });
+    const messages = slack.calls.filter((call) => call.method === 'chat.postMessage');
+    assert.match(messages[0].body.text, /^\*X: time to post now \(extra, outside its date\)\* `a`/);
+    assert.match(messages[1].body.text, /^\*X: time to post\* `b`/);
   });
 
   it('gives an undelivered package and the later ones their previous state back', async () => {

@@ -8,13 +8,33 @@ on:
         required: false
         type: string
         default: /aprove
+      publish-command:
+        description: Slash command `<command> <item id>` that publishes one item of an approved batch now, outside its date or cadence (an extra publication); keep it equal to the profile's `review.commands.publish`.
+        required: false
+        type: string
+        default: /publicar
+      republish-command:
+        description: Slash command `<command> <item id>` that publishes an already published item again as a new post (the original link stays); keep it equal to the profile's `review.commands.republish`.
+        required: false
+        type: string
+        default: /republicar
       issue:
         description: Review issue to publish again without a comment (manual run), for example to retry failed items. Empty on approval comments and scheduled runs.
         required: false
         type: string
         default: ""
+      item:
+        description: Manual run with `issue` only. Item id of the approved batch to publish now, outside its date (`--item`); Facebook and YouTube publish it at once instead of scheduling. Empty publishes the due items.
+        required: false
+        type: string
+        default: ""
+      repeat:
+        description: Manual run with `issue` and `item` only. Publish the already published `item` again as a new post (`--repeat`); the original link stays and the repetition is added to the item history.
+        required: false
+        type: boolean
+        default: false
       retry:
-        description: Comma-separated Facebook or YouTube item ids left `unknown`, retried with `--retry` once you confirmed they are not live (manual run with `issue`). Instagram, LinkedIn, X, and Threads resolve unknown items on their own.
+        description: Comma-separated Facebook or YouTube item ids left `unknown`, retried with `--retry` once you confirmed they are not live (manual run with `issue`). Instagram, LinkedIn, X, and Threads resolve unknown items on their own. With `item` and `repeat`, set it to the item to post again a repetition that got no response once you confirmed it is not live (same as commenting `/republicar <id> retry`).
         required: false
         type: string
         default: ""
@@ -60,6 +80,11 @@ on:
         default: ""
       slack-manual-channel:
         description: Slack channel ID that receives the ready-to-paste items of a platform in manual publishing mode. Empty uses the `SLACK_MANUAL_CHANNEL` variable; required (with `SLACK_BOT_TOKEN`) only for manual mode.
+        required: false
+        type: string
+        default: ""
+      slack-media-max-mb:
+        description: Largest image or video, in MB, attached to a published-channel message; a larger one gets a Drive link instead. Empty uses the `SLACK_MEDIA_MAX_MB` variable, then 50.
         required: false
         type: string
         default: ""
@@ -237,11 +262,13 @@ permissions: {}
 jobs:
   select:
     name: Select Social Content
-    # Approval comments, manual runs with an issue, and scheduled runs; any other comment is skipped here.
+    # Approval and item comments, manual runs with an issue, and scheduled runs; any other comment is skipped here.
     if: >-
       ${{ github.event_name != 'issue_comment'
       || (github.event.action == 'created' && !github.event.issue.pull_request
-      && startsWith(github.event.comment.body, inputs.command)
+      && ((inputs.command != '' && startsWith(github.event.comment.body, inputs.command))
+      || (inputs.publish-command != '' && startsWith(github.event.comment.body, inputs.publish-command))
+      || (inputs.republish-command != '' && startsWith(github.event.comment.body, inputs.republish-command)))
       && github.event.comment.user.type != 'Bot') }}
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
@@ -251,23 +278,63 @@ jobs:
     outputs:
       mode: ${{ steps.pending.outputs.mode || steps.mode.outputs.mode }}
       issues: ${{ steps.mode.outputs.issues || steps.pending.outputs.issues }}
-      # Known for scheduled and manual runs; an approval only records an X batch, so it needs no X group.
+      # Known for scheduled, manual, and item runs; an approval only records an X batch, so it needs no X group.
       platform: ${{ steps.mode.outputs.mode == 'sweep' && inputs.scheduled-platform || steps.manual-target.outputs.platform }}
+      # The command a comment matched, and whether an item run publishes again.
+      command: ${{ steps.mode.outputs.command }}
+      repeat: ${{ steps.mode.outputs.repeat }}
     steps:
       - name: Resolve mode
         id: mode
         env:
           EVENT_NAME: ${{ github.event_name }}
           EVENT_ISSUE: ${{ github.event.issue.number }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          APPROVE_COMMAND: ${{ inputs.command }}
+          PUBLISH_COMMAND: ${{ inputs.publish-command }}
+          REPUBLISH_COMMAND: ${{ inputs.republish-command }}
           ISSUE: ${{ inputs.issue }}
+          ITEM: ${{ inputs.item }}
+          REPEAT: ${{ inputs.repeat }}
         run: |
           set -euo pipefail
+          repeat=false
+          command=''
           if [ "$EVENT_NAME" = 'issue_comment' ]; then
-            mode=approve
             issue="$EVENT_ISSUE"
+            word=''
+            read -r word _ <<< "$COMMENT_BODY" || true
+            word="${word%$'\r'}"
+            word="${word,,}"
+            if [ -n "$APPROVE_COMMAND" ] && [ "$word" = "${APPROVE_COMMAND,,}" ]; then
+              mode=approve
+              command="$APPROVE_COMMAND"
+            elif [ -n "$PUBLISH_COMMAND" ] && [ "$word" = "${PUBLISH_COMMAND,,}" ]; then
+              mode=item
+              command="$PUBLISH_COMMAND"
+            elif [ -n "$REPUBLISH_COMMAND" ] && [ "$word" = "${REPUBLISH_COMMAND,,}" ]; then
+              mode=item
+              command="$REPUBLISH_COMMAND"
+              repeat=true
+            else
+              echo "::notice::The comment does not start with ${APPROVE_COMMAND}, ${PUBLISH_COMMAND}, or ${REPUBLISH_COMMAND}; nothing to do."
+              echo 'mode=skip' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           elif [ -n "$ISSUE" ]; then
-            mode=resume
             issue="${ISSUE#\#}"
+            if [ -n "$ITEM" ]; then
+              mode=item
+              repeat="$REPEAT"
+            elif [ "$REPEAT" = 'true' ]; then
+              echo '::error::repeat needs item: the id of the published item to publish again.'
+              exit 1
+            else
+              mode=resume
+            fi
+          elif [ -n "$ITEM" ] || [ "$REPEAT" = 'true' ]; then
+            echo '::error::item and repeat need issue: the review issue of the item.'
+            exit 1
           else
             echo 'mode=sweep' >> "$GITHUB_OUTPUT"
             exit 0
@@ -278,18 +345,23 @@ jobs:
           fi
           {
             echo "mode=$mode"
+            echo "issue=$issue"
             echo "issues=[$issue]"
+            echo "command=$command"
+            echo "repeat=$repeat"
           } >> "$GITHUB_OUTPUT"
 
+      # An item run may publish X, so its platform picks the X concurrency group; item runs accept a closed issue.
       - name: Read manual run platform
         id: manual-target
-        if: ${{ steps.mode.outputs.mode == 'resume' }}
+        if: ${{ steps.mode.outputs.mode == 'resume' || steps.mode.outputs.mode == 'item' }}
         uses: fbrissi/github-actions/actions/social-content@v2
         with:
           command: target
           github-token: ${{ github.token }}
-          issue: ${{ inputs.issue }}
+          issue: ${{ steps.mode.outputs.issue }}
           label: ${{ inputs.label }}
+          mode: ${{ steps.mode.outputs.mode }}
 
       # The profile says whether the platform publishes through its API or by hand (`platforms.<p>.publishing`).
       - uses: actions/checkout@v7
@@ -326,7 +398,7 @@ jobs:
       max-parallel: 1
       matrix:
         issue: ${{ fromJSON(needs.select.outputs.issues) }}
-    # Approve and manual runs share the issue group with Social Content Adjust, so human commands run one at a time.
+    # Approve, item, and manual runs share the issue group with Social Content Adjust, so human commands run one at a time.
     # Scheduled sweeps use their own group: GitHub keeps one waiting job per group and a newer one cancels it, so a
     # sweep must never displace a waiting command. A sweep can therefore overlap an adjust or approve; save-state
     # re-reads the body and merges per item, and skips the write when the revision moved.
@@ -366,21 +438,28 @@ jobs:
           permission-contents: read
           permission-issues: write
 
-      - name: Check approval
+      # Comments (approval, publish now, publish again): who wrote it, the issue, and for an item command the item rule
+      # (approved batch, item in it, not `unknown`; done only with publish again). A refusal gets a reply on the issue.
+      - name: Check comment
         id: gate
-        if: ${{ needs.select.outputs.mode == 'approve' }}
+        if: ${{ github.event_name == 'issue_comment' && (needs.select.outputs.mode == 'approve' || needs.select.outputs.mode == 'item') }}
         uses: fbrissi/github-actions/actions/social-content@v2
         with:
           command: gate
           github-token: ${{ steps.app-token.outputs.token || github.token }}
           issue: ${{ matrix.issue }}
           comment-id: ${{ github.event.comment.id }}
-          slash-command: ${{ inputs.command }}
+          slash-command: ${{ needs.select.outputs.command }}
           label: ${{ inputs.label }}
+          mode: ${{ needs.select.outputs.mode }}
+          repeat: ${{ needs.select.outputs.repeat }}
+          approve-command: ${{ inputs.command }}
+          publish-command: ${{ inputs.publish-command }}
+          republish-command: ${{ inputs.republish-command }}
 
       - name: Check issue
         id: target
-        if: ${{ needs.select.outputs.mode != 'approve' }}
+        if: ${{ steps.gate.outcome == 'skipped' }}
         uses: fbrissi/github-actions/actions/social-content@v2
         with:
           command: target
@@ -388,25 +467,35 @@ jobs:
           issue: ${{ matrix.issue }}
           label: ${{ inputs.label }}
           mode: ${{ needs.select.outputs.mode }}
+          item: ${{ needs.select.outputs.mode == 'item' && inputs.item || '' }}
+          repeat: ${{ needs.select.outputs.repeat }}
+          approve-command: ${{ inputs.command }}
+          publish-command: ${{ inputs.publish-command }}
+          republish-command: ${{ inputs.republish-command }}
 
       - name: Resolve target
         id: resolved
         env:
+          GATE_RAN: ${{ steps.gate.outcome == 'success' }}
           GATE_ALLOWED: ${{ steps.gate.outputs.allowed }}
           GATE_PLATFORM: ${{ steps.gate.outputs.platform }}
+          GATE_ITEM: ${{ steps.gate.outputs.item }}
           TARGET_ALLOWED: ${{ steps.target.outputs.allowed }}
           TARGET_PLATFORM: ${{ steps.target.outputs.platform }}
+          TARGET_ITEM: ${{ steps.target.outputs.item }}
           TARGET_REASON: ${{ steps.target.outputs.reason }}
           MODE: ${{ needs.select.outputs.mode }}
         run: |
           set -euo pipefail
-          if [ "$MODE" = 'approve' ]; then
+          if [ "$GATE_RAN" = 'true' ]; then
             allowed="$GATE_ALLOWED"
             platform="$GATE_PLATFORM"
+            item="$GATE_ITEM"
           else
             allowed="$TARGET_ALLOWED"
             platform="$TARGET_PLATFORM"
-            if [ "$allowed" != 'true' ] && [ "$MODE" = 'resume' ]; then
+            item="$TARGET_ITEM"
+            if [ "$allowed" != 'true' ] && { [ "$MODE" = 'resume' ] || [ "$MODE" = 'item' ]; }; then
               echo "::error::${TARGET_REASON}"
               exit 1
             fi
@@ -414,6 +503,7 @@ jobs:
           {
             echo "allowed=$allowed"
             echo "platform=$platform"
+            echo "item=$item"
           } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v7
@@ -496,7 +586,10 @@ jobs:
           platform: ${{ steps.resolved.outputs.platform }}
           profile: ${{ inputs.profile }}
           skills-dir: ${{ steps.skills.outputs.skills-dir }}
-          retry: ${{ inputs.retry }}
+          # A comment retries only through `/republicar <id> retry`; the `retry` input belongs to manual runs.
+          retry: ${{ github.event_name == 'issue_comment' && steps.gate.outputs.retry || github.event_name != 'issue_comment' && inputs.retry || '' }}
+          item: ${{ steps.resolved.outputs.item }}
+          repeat: ${{ needs.select.outputs.mode == 'item' && needs.select.outputs.repeat || 'false' }}
           instagram-max: ${{ inputs.instagram-max }}
           linkedin-max: ${{ inputs.linkedin-max }}
           x-max: ${{ inputs.x-max }}
@@ -570,10 +663,16 @@ jobs:
           # decides, an approval on a platform without a scheduling API is reported the same way.
           mode: ${{ needs.select.outputs.mode == 'approve' && (steps.publish.outputs.recorded == 'true' || (steps.publish.outputs.recorded == '' && contains(fromJSON('["instagram", "linkedin", "x", "threads"]'), steps.resolved.outputs.platform))) && 'approved' || 'publish' }}
           run-mode: ${{ needs.select.outputs.mode }}
+          approve-command: ${{ inputs.command }}
+          publish-command: ${{ inputs.publish-command }}
+          republish-command: ${{ inputs.republish-command }}
+          item: ${{ steps.resolved.outputs.item }}
+          repeat: ${{ needs.select.outputs.mode == 'item' && needs.select.outputs.repeat || 'false' }}
           publishing: ${{ steps.publish.outputs.publishing }}
           profile: ${{ inputs.profile }}
           slack-approval-channel: ${{ inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL }}
           slack-published-channel: ${{ inputs.slack-published-channel || vars.SLACK_PUBLISHED_CHANNEL }}
+          slack-media-max-mb: ${{ inputs.slack-media-max-mb || vars.SLACK_MEDIA_MAX_MB }}
           secret-outcome: ${{ steps.rotate.outcome }}
           threads-token-saved: ${{ steps.rotate-threads.outputs.rotated }}
           threads-token-days-left: ${{ steps.threads-age.outputs.days-left }}

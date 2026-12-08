@@ -216,9 +216,56 @@ describe('publish.sh', () => {
     assert.equal(setup('x').run({ SOCIAL_MODE: 'confirm' }).status, 1);
   });
 
+  it('publishes one item now, or again, on every platform, without the per-run limit', () => {
+    for (const platform of ['facebook', 'youtube', 'instagram', 'linkedin', 'x', 'threads']) {
+      const now = setup(platform).run({ SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a', SOCIAL_SECRETS_WRITER: 'true', SOCIAL_RETRY: 'a' });
+      assert.equal(now.status, 0, now.stderr);
+      assert.deepEqual(now.calls.map(([name, command]) => `${name} ${command}`).slice(0, 2), ['social-review/scripts/review-batch.mjs marker', 'social-review/scripts/review-batch.mjs fetch']);
+      assert.ok(now.calls[2][0].startsWith(`${platform}-publish/`));
+      assert.deepEqual(now.calls[2].slice(2), ['--execute', '--item', 'a']);
+      assert.match(now.stdout, /retry is ignored when publishing one item/);
+      const again = setup(platform).run({ SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a', SOCIAL_REPEAT: 'true', SOCIAL_SECRETS_WRITER: 'true' });
+      assert.equal(again.status, 0, again.stderr);
+      assert.deepEqual(again.calls[2].slice(2), ['--execute', '--item', 'a', '--repeat']);
+    }
+  });
+
+  it('passes retry for an unconfirmed repetition only with repeat and the same item', () => {
+    const retried = setup('youtube').run({ SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a', SOCIAL_REPEAT: 'true', SOCIAL_RETRY: 'a' });
+    assert.equal(retried.status, 0, retried.stderr);
+    assert.deepEqual(retried.calls[2].slice(2), ['--execute', '--item', 'a', '--repeat', '--retry', 'a']);
+    const facebook = setup('facebook').run({ SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a', SOCIAL_REPEAT: 'true', SOCIAL_RETRY: 'a' });
+    assert.deepEqual(facebook.calls[2].slice(2), ['--execute', '--item', 'a', '--repeat', '--retry', 'a']);
+    for (const platform of ['instagram', 'linkedin', 'x', 'threads']) {
+      const result = setup(platform).run({ SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a', SOCIAL_REPEAT: 'true', SOCIAL_RETRY: 'a', SOCIAL_SECRETS_WRITER: 'true' });
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(result.calls[2].slice(2), ['--execute', '--item', 'a', '--repeat'], platform);
+      assert.match(result.stdout, /resolves an unconfirmed repetition on its own; retry is ignored/);
+    }
+    const other = setup('youtube').run({ SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a', SOCIAL_REPEAT: 'true', SOCIAL_RETRY: 'b' });
+    assert.deepEqual(other.calls[2].slice(2), ['--execute', '--item', 'a', '--repeat']);
+    assert.match(other.stdout, /retry is ignored when publishing one item/);
+  });
+
+  it('keeps the X token rotation for one item and refuses it without the secrets App', () => {
+    const ok = setup('x').run({ SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a', SOCIAL_SECRETS_WRITER: 'true' });
+    assert.equal(readFileSync(join(ok.work, 'x-refresh-token'), 'utf8'), 'rotated-token\n');
+    const refused = setup('x').run({ SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a' });
+    assert.equal(refused.status, 1);
+    assert.equal(refused.calls.some(([name]) => name.startsWith('x-publish/')), false);
+  });
+
+  it('hands one item out now or again in manual mode, never with retry', () => {
+    const { dir, run } = setup('facebook');
+    const result = run({ SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a', SOCIAL_REPEAT: 'true', SOCIAL_RETRY: 'a', SLACK_BOT_TOKEN: 'xoxb-test', SOCIAL_SLACK_MANUAL_CHANNEL: 'C3', SOCIAL_PROFILE: withProfile(dir, { platforms: { facebook: { publishing: 'manual' } } }) });
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.deepEqual(result.calls[2].slice(2), ['--execute', '--item', 'a', '--repeat', '--manual', '--package-dir', join(result.work, 'manual')]);
+    assert.match(result.stdout, /Facebook is in manual publishing mode; retry is ignored/);
+  });
+
   it('rejects unsafe values before doing anything', () => {
     const { run } = setup('facebook');
-    for (const env of [{ SOCIAL_MODE: 'sweep', SOCIAL_X_MAX: '0' }, { SOCIAL_MODE: 'sweep', SOCIAL_THREADS_MAX: 'x' }, { SOCIAL_MODE: 'publish' }, { SOCIAL_MODE: 'resume', SOCIAL_RETRY: 'a;b' }, { SOCIAL_MODE: 'resume', SOCIAL_ISSUE: '7x' }, { SOCIAL_MODE: 'approve', SOCIAL_COMMENT_ID: 'x' }, { SOCIAL_MODE: 'sweep', SOCIAL_INSTAGRAM_MAX: '0' }, { SOCIAL_MODE: 'sweep', SOCIAL_LINKEDIN_MAX: 'x' }]) {
+    for (const env of [{ SOCIAL_MODE: 'item' }, { SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a;b' }, { SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a', SOCIAL_REPEAT: 'yes' }, { SOCIAL_MODE: 'sweep', SOCIAL_ITEM: 'a' }, { SOCIAL_MODE: 'resume', SOCIAL_REPEAT: 'true' }, { SOCIAL_MODE: 'sweep', SOCIAL_X_MAX: '0' }, { SOCIAL_MODE: 'sweep', SOCIAL_THREADS_MAX: 'x' }, { SOCIAL_MODE: 'publish' }, { SOCIAL_MODE: 'resume', SOCIAL_RETRY: 'a;b' }, { SOCIAL_MODE: 'resume', SOCIAL_ISSUE: '7x' }, { SOCIAL_MODE: 'approve', SOCIAL_COMMENT_ID: 'x' }, { SOCIAL_MODE: 'sweep', SOCIAL_INSTAGRAM_MAX: '0' }, { SOCIAL_MODE: 'sweep', SOCIAL_LINKEDIN_MAX: 'x' }]) {
       const result = run(env);
       assert.equal(result.status, 1, JSON.stringify(env));
       assert.equal(result.calls.length, 0);
