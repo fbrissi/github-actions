@@ -6,6 +6,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v2.1.0
+
+- **social-content-generate, social-content-adjust, social-content-publish:** optional Slack notifications (#67). With
+  the `SLACK_BOT_TOKEN` secret (`chat:write`, `files:write`) and channel IDs in the new `slack-approval-channel`,
+  `slack-published-channel`, and `slack-manual-channel` inputs (or the `SLACK_APPROVAL_CHANNEL`,
+  `SLACK_PUBLISHED_CHANNEL`, and `SLACK_MANUAL_CHANNEL` variables): one review message per issue when a batch or a new
+  `/adjust` revision is ready (batch week, captions, thumbnails in the thread, Drive and issue links), edited to show
+  the approval after `/aprove`; one published-channel message per item that goes live, fails, may be live, or did not
+  go live, and per run that fails without an item error. Without the secret or a channel nothing changes.
+- **social-content-publish:** manual publishing mode (#67). A platform whose profile sets
+  `platforms.<name>.publishing: "manual"` is never sent to its API: the approval only records the batch, and that
+  platform's scheduled caller sends each due item (text to paste, title, UTM link, media) to the Slack manual channel
+  and records it as `published` with `extra.manual`. `scheduled-platform` now also accepts `facebook` and `youtube`:
+  in API mode the run checks that natively scheduled items went live (YouTube oEmbed, Facebook Graph API), marks them
+  `published` with their link, and reports items still not live an hour later. The `select` job now checks out the
+  profile (`contents: read`, already granted by the documented callers), and each publish job fetches only its
+  platform's publisher skill.
+- **social-content-generate, social-content-adjust, social-content-publish:** X and Threads platforms (#68). `x` and
+  `threads` are accepted in `platforms` and `scheduled-platform`; they have no scheduling API, so approval records the
+  batch and their scheduled callers publish up to `x-max` or `threads-max` (1) due items per batch and run with the
+  `x-publish` and `threads-publish` skills of `skills-ref` (needs an ai-skills release with those skills and the
+  `x-content` and `threads-content` agents). New optional secrets `X_CLIENT_ID`, `X_CLIENT_SECRET`, `X_REFRESH_TOKEN`
+  (OAuth 2.0 user context), `THREADS_ACCESS_TOKEN`, `THREADS_USER_ID` (also the `threads-user-id` input or variable),
+  and `SECRETS_APP_PRIVATE_KEY` with the `secrets-app-client-id` input (or `SECRETS_APP_CLIENT_ID` variable). X rotates
+  the refresh token on every refresh: a step outside any agent masks the new token and saves it to the `X_REFRESH_TOKEN`
+  repository secret through a GitHub App with only Secrets read and write; every X run shares one concurrency group per
+  repository; a token that cannot be saved fails the run, comments on the issue, and tells the published Slack channel
+  that X needs a new authorization. X publishing refuses to run without that App.
+- **social-content action:** new commands `notify-review` and `rotate-secret`; new inputs `issues`, `run-mode`,
+  `publishing`, `x-max`, `threads-max`, `secrets-writer`, `secret-name`, `secret-file`, `secret-outcome`, and the
+  three Slack channels; new outputs `recorded`, `publishing`, `mode`, `tracked`, `notified`, and `rotated`.
+
 ## v2.0.1
 
 - **Chore:** the default `ai-skills-ref` of the reusable workflows and actions (and the pinned examples in the docs and action READMEs) moves from `v0.24.0` to `v0.25.0`: `pr-fix` verifies before pushing and has a diagnostic round, `dev` and `task-implementer` do not reduce coverage, review can use the local diff, and QA reports an environment-only failure as a known gap.
