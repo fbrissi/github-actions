@@ -230,6 +230,15 @@ describe('publish.sh', () => {
     }
   });
 
+  it('passes retry for an unconfirmed repetition only with repeat and the same item', () => {
+    const retried = setup('youtube').run({ SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a', SOCIAL_REPEAT: 'true', SOCIAL_RETRY: 'a' });
+    assert.equal(retried.status, 0, retried.stderr);
+    assert.deepEqual(retried.calls[2].slice(2), ['--execute', '--item', 'a', '--repeat', '--retry', 'a']);
+    const other = setup('youtube').run({ SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a', SOCIAL_REPEAT: 'true', SOCIAL_RETRY: 'b' });
+    assert.deepEqual(other.calls[2].slice(2), ['--execute', '--item', 'a', '--repeat']);
+    assert.match(other.stdout, /retry is ignored when publishing one item/);
+  });
+
   it('keeps the X token rotation for one item and refuses it without the secrets App', () => {
     const ok = setup('x').run({ SOCIAL_MODE: 'item', SOCIAL_ITEM: 'a', SOCIAL_SECRETS_WRITER: 'true' });
     assert.equal(readFileSync(join(ok.work, 'x-refresh-token'), 'utf8'), 'rotated-token\n');

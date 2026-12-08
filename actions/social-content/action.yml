@@ -79,15 +79,15 @@ inputs:
     required: false
     default: "false"
   approve-command:
-    description: Approve command named in replies to the item commands (`gate`, `target`); empty uses `/aprove`.
+    description: Approve command named in replies to the item commands (`gate`, `target`, `report`); empty uses `/aprove`.
     required: false
     default: ""
   publish-command:
-    description: Publish-now command named in replies (`gate`, `target`); empty uses `/publicar`.
+    description: Publish-now command named in replies (`gate`, `target`, `report`); empty uses `/publicar`.
     required: false
     default: ""
   republish-command:
-    description: Publish-again command named in replies (`gate`, `target`); empty uses `/republicar`.
+    description: Publish-again command named in replies (`gate`, `target`, `report`); empty uses `/republicar`.
     required: false
     default: ""
   label:
@@ -135,7 +135,7 @@ inputs:
     required: false
     default: ""
   retry:
-    description: Comma-separated item ids passed to the Facebook or YouTube publisher as `--retry` (`publish`).
+    description: Comma-separated item ids passed to the Facebook or YouTube publisher as `--retry` (`publish`). In `item` mode with `repeat`, the item id passes `--retry <item>` to post again a repetition the publisher could not confirm, after checking it is not live.
     required: false
     default: ""
   instagram-max:
@@ -274,6 +274,9 @@ outputs:
   actor:
     description: Login of the commenter (`gate`).
     value: ${{ steps.run.outputs.actor }}
+  retry:
+    description: The item id when a publish-again comment asks to retry an unconfirmed repetition (`/republicar <id> retry`) (`gate`).
+    value: ${{ steps.run.outputs.retry }}
   item:
     description: Item id of an item command (`gate` in `item` mode, from the comment) or of `item` (`target` in `item` mode).
     value: ${{ steps.run.outputs.item }}

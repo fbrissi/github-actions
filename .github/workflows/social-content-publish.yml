@@ -34,7 +34,7 @@ on:
         type: boolean
         default: false
       retry:
-        description: Comma-separated Facebook or YouTube item ids left `unknown`, retried with `--retry` once you confirmed they are not live (manual run with `issue`). Instagram, LinkedIn, X, and Threads resolve unknown items on their own.
+        description: Comma-separated Facebook or YouTube item ids left `unknown`, retried with `--retry` once you confirmed they are not live (manual run with `issue`). Instagram, LinkedIn, X, and Threads resolve unknown items on their own. With `item` and `repeat`, set it to the item to post again a repetition that got no response once you confirmed it is not live (same as commenting `/republicar <id> retry`).
         required: false
         type: string
         default: ""
@@ -266,9 +266,9 @@ jobs:
     if: >-
       ${{ github.event_name != 'issue_comment'
       || (github.event.action == 'created' && !github.event.issue.pull_request
-      && (startsWith(github.event.comment.body, inputs.command)
-      || startsWith(github.event.comment.body, inputs.publish-command)
-      || startsWith(github.event.comment.body, inputs.republish-command))
+      && ((inputs.command != '' && startsWith(github.event.comment.body, inputs.command))
+      || (inputs.publish-command != '' && startsWith(github.event.comment.body, inputs.publish-command))
+      || (inputs.republish-command != '' && startsWith(github.event.comment.body, inputs.republish-command)))
       && github.event.comment.user.type != 'Bot') }}
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
@@ -306,13 +306,13 @@ jobs:
             read -r word _ <<< "$COMMENT_BODY" || true
             word="${word%$'\r'}"
             word="${word,,}"
-            if [ "$word" = "${APPROVE_COMMAND,,}" ]; then
+            if [ -n "$APPROVE_COMMAND" ] && [ "$word" = "${APPROVE_COMMAND,,}" ]; then
               mode=approve
               command="$APPROVE_COMMAND"
-            elif [ "$word" = "${PUBLISH_COMMAND,,}" ]; then
+            elif [ -n "$PUBLISH_COMMAND" ] && [ "$word" = "${PUBLISH_COMMAND,,}" ]; then
               mode=item
               command="$PUBLISH_COMMAND"
-            elif [ "$word" = "${REPUBLISH_COMMAND,,}" ]; then
+            elif [ -n "$REPUBLISH_COMMAND" ] && [ "$word" = "${REPUBLISH_COMMAND,,}" ]; then
               mode=item
               command="$REPUBLISH_COMMAND"
               repeat=true
@@ -586,7 +586,7 @@ jobs:
           platform: ${{ steps.resolved.outputs.platform }}
           profile: ${{ inputs.profile }}
           skills-dir: ${{ steps.skills.outputs.skills-dir }}
-          retry: ${{ inputs.retry }}
+          retry: ${{ steps.gate.outputs.retry || inputs.retry }}
           item: ${{ steps.resolved.outputs.item }}
           repeat: ${{ needs.select.outputs.mode == 'item' && needs.select.outputs.repeat || 'false' }}
           instagram-max: ${{ inputs.instagram-max }}
@@ -662,6 +662,9 @@ jobs:
           # decides, an approval on a platform without a scheduling API is reported the same way.
           mode: ${{ needs.select.outputs.mode == 'approve' && (steps.publish.outputs.recorded == 'true' || (steps.publish.outputs.recorded == '' && contains(fromJSON('["instagram", "linkedin", "x", "threads"]'), steps.resolved.outputs.platform))) && 'approved' || 'publish' }}
           run-mode: ${{ needs.select.outputs.mode }}
+          approve-command: ${{ inputs.command }}
+          publish-command: ${{ inputs.publish-command }}
+          republish-command: ${{ inputs.republish-command }}
           item: ${{ steps.resolved.outputs.item }}
           repeat: ${{ needs.select.outputs.mode == 'item' && needs.select.outputs.repeat || 'false' }}
           publishing: ${{ steps.publish.outputs.publishing }}

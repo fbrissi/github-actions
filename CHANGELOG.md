@@ -14,8 +14,10 @@ merging a pull request that adds one tags the release and moves the major tag.
   manual-run inputs `item` and `repeat` (with `issue`). Publishing now is an extra publication outside the item's date
   or cadence (Facebook and YouTube publish at once instead of scheduling); publishing again makes a new post, keeps the
   original link, and adds the repetition to the item history. The batch must be approved at its current revision, the
-  item must exist and not be `unknown`, and a closed review issue is accepted; a refused command gets a reply on the
-  issue. Works on every platform, X (its concurrency group and token rotation) and Threads included, and in manual
+  item must exist and not be `unknown` (an item natively scheduled whose time passed counts as published), and a
+  closed review issue is accepted; a refused command gets a reply on the issue. A repetition that got no response is
+  reported as needing a check and continues with `/republicar <id> retry` (or `retry` set to the item in a manual run);
+  a duplicate-copy refusal says to put the new copy in a new batch. Works on every platform, X (its concurrency group and token rotation) and Threads included, and in manual
   mode (the package goes to the Slack manual channel, marked extra or repeat). The issue comment and the published
   Slack message mark the item as an extra or repeated publication, with the new and the original link. Needs
   fbrissi/ai-skills v1.1.0 (`--item`, `--repeat`; fbrissi/ai-skills#56). **Callers:** add the two commands to the
@@ -25,7 +27,7 @@ merging a pull request that adds one tags the release and moves the major tag.
 - **social-content-generate, social-content-adjust, social-content-publish:** the Slack review and published messages
   carry the items' images and videos in the message itself instead of only in the thread: `chat.postMessage`, private
   uploads, then `chat.update` with `file_ids`, so the message `ts` stays the bot's own and the approval mark still
-  edits it (keeping the files); files that cannot be attached go to the thread. New `slack-media-max-mb` input (or
+  edits it (keeping the files); files that cannot be attached go to the thread (the private copies are deleted). New `slack-media-max-mb` input (or
   `SLACK_MEDIA_MAX_MB` variable, default 50): a larger file gets a Drive link in the message. Scopes stay
   `chat:write` and `files:write`.
 

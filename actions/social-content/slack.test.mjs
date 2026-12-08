@@ -109,6 +109,12 @@ describe('Slack messages', () => {
     const events = transitions(before, after);
     assert.deepEqual(events.map((event) => `${event.kind}:${event.item.id}`), ['repeated:a']);
     assert.equal(events[0].repeat.url, 'https://x.com/i/2');
+    const open = { ...before, state: { ...before.state, a: { status: 'published', history: [{ trigger: 'repeat', status: 'pending' }] } } };
+    assert.deepEqual(transitions(before, open).map((event) => event.kind), ['repeat-unknown']);
+    const failed = { ...before, state: { ...before.state, a: { status: 'published', history: [{ trigger: 'repeat', status: 'failed', error: 'x' }] } } };
+    assert.deepEqual(transitions(before, failed).map((event) => event.kind), ['repeat-failed']);
+    const settled = { ...before, state: { ...before.state, a: { status: 'published', history: [{ trigger: 'repeat', status: 'published', url: 'https://x.com/i/3' }] } } };
+    assert.deepEqual(transitions(open, settled).map((event) => `${event.kind}:${event.repeat.url}`), ['repeated:https://x.com/i/3']);
   });
 
   it('names items too large for Slack with their Drive link', () => {

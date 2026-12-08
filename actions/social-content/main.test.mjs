@@ -90,7 +90,7 @@ describe('gate', () => {
   it('allows a writer and reacts to the comment', async () => {
     const api = fakeApi(routes());
     const result = await gate(ctx, api, silent);
-    assert.deepEqual(result, { allowed: 'true', reason: '', platform: 'instagram', batch: '2026-11-30-instagram', revision: '1', actor: 'ana', item: '' });
+    assert.deepEqual(result, { allowed: 'true', reason: '', platform: 'instagram', batch: '2026-11-30-instagram', revision: '1', actor: 'ana', item: '', retry: '' });
     assert.equal(posted(api, /\/reactions$/)[0].body.content, 'eyes');
   });
 
@@ -160,6 +160,13 @@ describe('gate', () => {
       assert.equal(result.allowed, 'true');
       assert.equal(result.item, 'b');
       assert.equal(posted(api, /\/reactions$/).length, 1);
+    });
+
+    it('passes retry for /republicar <id> retry only', async () => {
+      const retried = await gate(itemCtx('/republicar', 'true'), fakeApi(routes({ comment: commentOf('ana', '/republicar a retry'), issueData: open })), silent);
+      assert.deepEqual([retried.item, retried.retry], ['a', 'a']);
+      const plain = await gate(itemCtx('/publicar'), fakeApi(routes({ comment: commentOf('ana', '/publicar b retry'), issueData: open })), silent);
+      assert.deepEqual([plain.item, plain.retry], ['b', '']);
     });
 
     it('allows /republicar <id> on a published item only', async () => {
@@ -393,6 +400,38 @@ describe('report', () => {
     assert.match(body, /```text\nr: a scheduled Reel cannot be published early.*Meta Business Suite\n```/);
     const message = slack.calls.find((call) => call.method === 'chat.postMessage').body.text;
     assert.match(message, /^\*Facebook: publishing run failed\* .*\n> r: a scheduled Reel cannot be published early/);
+  });
+
+  it('asks for a check of a repetition that got no response and says how to continue', async () => {
+    const api = fakeApi(routes);
+    const slack = fakeSlack();
+    const yt = manifestOf({ platform: 'youtube', items: [{ id: 'v', type: 'short' }], approval: { status: 'approved', revision: 1 }, state: { v: { status: 'published', url: 'https://youtu.be/1' } } });
+    const manifest = write('open-repeat.json', { ...yt, state: { v: { ...yt.state.v, history: [{ trigger: 'repeat', status: 'unknown', post_id: null, url: null, published_at: '2026-12-08T12:00:00Z', error: 'socket hang up' }] } } });
+    const log = write('open-repeat.log', 'needs a manual check: v repeat of 2026-12-08T12:00:00Z may already be live (socket hang up); confirm on the platform, then rerun with --item v --repeat --retry v if it is not\n');
+    await report(ctxFor({ issue: '7', manifest, before: write('open-repeat-before.json', yt), log, 'run-mode': 'item', item: 'v', repeat: 'true', 'always-comment': 'true', 'republish-command': '/again', 'slack-published-channel': 'C1' }, { SLACK_BOT_TOKEN: 'xoxb-test' }), api, silent, { fetch: slack.fetch });
+    const body = posted(api)[0].body.body;
+    assert.match(body, /Repetition of `v` may already be live \(`unknown`/);
+    assert.match(body, /\| `v` \|.*\| needs a manual check before a retry \|/);
+    assert.match(body, /if it is not live, comment `\/again <id> retry` \(or run the publish workflow with `issue`, `item`, `repeat`, and `retry`/);
+    assert.doesNotMatch(body, /on the platform before retrying, since the last call/);
+    const message = slack.calls.find((call) => call.method === 'chat.postMessage').body.text;
+    assert.match(message, /^\*YouTube: repeat uncertain\* `v` may already be live \(`unknown`.*\n> socket hang up\n.*<https:\/\/youtu\.be\/1\|original post>/s);
+  });
+
+  it('quotes a duplicate-copy refusal and points to a new batch', async () => {
+    const api = fakeApi(routes);
+    const slack = fakeSlack();
+    const x = manifestOf({ platform: 'x', items: [{ id: 'a', type: 'post' }], approval: { status: 'approved', revision: 1 }, state: { a: { status: 'published', url: 'https://x.com/i/1' } } });
+    const manifest = write('dup.json', { ...x, state: { a: { ...x.state.a, history: [{ trigger: 'repeat', status: 'failed', error: 'duplicate content' }] } } });
+    const log = write('dup.log', 'a: repeat refused: the platform rejects copy identical to an earlier post (X 403 duplicate content). Change the text with /adjust, approve the new revision, then run --item a --repeat again\n');
+    await report(ctxFor({ issue: '7', manifest, before: write('dup-before.json', x), log, outcome: 'failure', 'run-mode': 'item', item: 'a', repeat: 'true', 'always-comment': 'true', 'slack-published-channel': 'C1' }, { SLACK_BOT_TOKEN: 'xoxb-test' }), api, silent, { fetch: slack.fetch });
+    const body = posted(api)[0].body.body;
+    assert.match(body, /Repetition of `a` failed: duplicate content\./);
+    assert.match(body, /`a` cannot be repeated with the same text.*put the new copy in a new batch/);
+    assert.match(body, /```text\na: repeat refused: the platform rejects copy identical/);
+    const messages = slack.calls.filter((call) => call.method === 'chat.postMessage').map((call) => call.body.text);
+    assert.equal(messages.length, 1);
+    assert.match(messages[0], /^\*X: repeat failed\* `a` was not published again\.\n> duplicate content/);
   });
 
   it('says when the item was already published', async () => {
@@ -741,6 +780,8 @@ describe('Slack notifications', () => {
     const shared = slack.calls.filter((call) => call.method === 'files.completeUploadExternal' && call.body.channel_id === 'C2');
     assert.deepEqual(shared.map((call) => call.body.thread_ts), ['100.1', '100.1']);
     assert.match(warnings[0], /could not attach the files to the message \(Slack chat\.update failed: invalid_arguments\)/);
+    // The private copies are deleted instead of being left orphaned.
+    assert.deepEqual(slack.calls.filter((call) => call.method === 'files.delete').map((call) => call.body.file), ['F2', 'F5']);
     assert.match(posted(api)[0].body.body, /ts=100\.1 revision=1 large=b -->/);
   });
 

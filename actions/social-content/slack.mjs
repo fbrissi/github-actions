@@ -1,7 +1,7 @@
 // Optional Slack notifications of the social content workflows: a small Web API client (bot token, `chat.postMessage`,
 // `chat.update` with `file_ids`, and the `files.getUploadURLExternal` / `files.completeUploadExternal` upload flow) and
 // the pure message builders. Scopes: `chat:write` and `files:write` only. The token never leaves the Authorization header and never appears in errors or logs.
-import { PLATFORM_NAMES, addedHistory } from './social-content.mjs';
+import { PLATFORM_NAMES, repeatChanges } from './social-content.mjs';
 
 export class SlackError extends Error {}
 
@@ -42,6 +42,10 @@ export function createSlack({ token, channel, fetch = globalThis.fetch, api = AP
     /** Edits a message of the bot; `fileIds` (uploaded with `share: false`) are attached to the message itself. */
     async update(ts, text, { channel: target = channel, fileIds } = {}) {
       await call('chat.update', { channel: target, ts, text, ...(fileIds?.length ? { file_ids: fileIds } : {}) });
+    },
+    /** Deletes a file the bot uploaded (`files.delete`, `files:write`). */
+    async remove(id) {
+      await call('files.delete', { file: id }, { form: true });
     },
     /**
      * Uploads bytes: get an upload URL, send, complete. Shared to the channel (in a thread when `threadTs` is set), or,
@@ -180,8 +184,9 @@ export function findReviewMarker(comments, revision) {
 
 /**
  * Published-channel events of one run: each item whose status changed to `published`, `failed`, or `unknown`, each
- * item published again (`repeated`: a `trigger: "repeat"` history entry the run added), and each item whose live check
- * newly reported it missing. Manual hand-overs (`manual`) go to the manual channel instead.
+ * item published again (`repeated`: a `trigger: "repeat"` history entry the run added or settled as out), or whose
+ * repetition may be live (`repeat-unknown`: `pending` or `unknown`) or failed (`repeat-failed`), and each item whose
+ * live check newly reported it missing. Manual hand-overs (`manual`) go to the manual channel instead.
  */
 export function transitions(before, manifest) {
   const events = [];
@@ -189,9 +194,10 @@ export function transitions(before, manifest) {
     const entry = manifest.state?.[item.id];
     const previous = before?.state?.[item.id];
     if (!entry) continue;
-    const repeat = addedHistory(previous, entry).filter((added) => !added?.trigger || added.trigger === 'repeat').at(-1);
-    if (repeat && entry.status !== 'manual') {
-      events.push({ kind: 'repeated', item, entry, repeat });
+    const change = entry.status === 'manual' ? null : repeatChanges(previous, entry).at(-1);
+    if (change) {
+      const kind = change.outcome === 'out' ? 'repeated' : change.outcome === 'check' ? 'repeat-unknown' : 'repeat-failed';
+      events.push({ kind, item, entry, repeat: change.entry });
     } else if (entry.status !== previous?.status) {
       if (entry.status === 'published') events.push({ kind: 'published', item, entry });
       else if (entry.status === 'failed' || entry.status === 'unknown') events.push({ kind: entry.status, item, entry });
@@ -218,6 +224,14 @@ export function eventMessage({ platform, event, issueUrl, issueNumber, runUrl = 
     const fresh = /^https?:\/\//.test(String(event.repeat?.url ?? '')) ? ` | ${link(event.repeat.url, 'open new post')}` : event.repeat?.url ? ` | new post \`${escape(event.repeat.url)}\`` : '';
     const original = entry.url ? ` | ${link(entry.url, 'original post')}` : '';
     return `*${name}: published again (repeat)* ${id} (${escape(item.type ?? '')}) at ${escape(event.repeat?.published_at ?? event.repeat?.at ?? '')}\n${escape(headline(item))}\n${issue}${fresh}${original}${tooLarge}`;
+  }
+  if (event.kind === 'repeat-unknown' || event.kind === 'repeat-failed') {
+    const original = entry.url ? ` | ${link(entry.url, 'original post')}` : '';
+    const error = event.repeat?.error ? `\n${quote(clip(event.repeat.error, 300))}` : '';
+    const what = event.kind === 'repeat-unknown'
+      ? `*${name}: repeat uncertain* ${id} may already be live (\`${escape(event.repeat?.status ?? 'unknown')}\`: no response to the final call); check it on ${name} before repeating it again.`
+      : `*${name}: repeat failed* ${id} was not published again.`;
+    return `${what}${error}\n${issue}${original}${run}`;
   }
   if (event.kind === 'published') {
     const post = entry.url ? ` | ${link(entry.url, 'open post')}` : '';

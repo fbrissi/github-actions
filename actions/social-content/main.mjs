@@ -19,8 +19,8 @@ import {
   isCommandName,
   isRepoPath,
   itemArgument,
+  itemRetry,
   itemDecision,
-  addedHistory,
   liveCandidates,
   mergeState,
   parseHeader,
@@ -28,6 +28,7 @@ import {
   pendingIssues,
   profileConfig,
   publishingMode,
+  repeatChanges,
   runRepeats,
   summarize
 } from './social-content.mjs';
@@ -133,15 +134,17 @@ export async function gate(ctx, api, log) {
     if (decision.kind === 'issue' && issueData && !issueData.pull_request) {
       await comment(api, repo, issue, `\`${command}\` was not run: ${decision.reason}${ctx.runUrl ? ` ([run](${ctx.runUrl}))` : ''}`);
     }
-    return { allowed: 'false', reason: decision.reason, platform: '', batch: '', revision: '', actor: login, item: '' };
+    return { allowed: 'false', reason: decision.reason, platform: '', batch: '', revision: '', actor: login, item: '', retry: '' };
   }
+  // `/republicar <id> retry`: the person checked that an unconfirmed repetition is not live.
+  const retry = item && ctx.repeat === 'true' && itemRetry(data.body, command) ? item : '';
   try {
     await api.request('POST', `/repos/${repo}/issues/comments/${ctx['comment-id']}/reactions`, { content: 'eyes' });
   } catch (error) {
     log.warning(`Could not react to the comment: ${error.message}`);
   }
   log.info(`${command} by ${login} on #${issue}: ${decision.platform} batch ${decision.batch}, revision ${decision.revision}${item ? `, item ${item}` : ''}.`);
-  return { allowed: 'true', reason: '', platform: decision.platform, batch: decision.batch, revision: String(decision.revision), actor: login, item };
+  return { allowed: 'true', reason: '', platform: decision.platform, batch: decision.batch, revision: String(decision.revision), actor: login, item, retry };
 }
 
 /** The review commands named in replies: the workflow's command inputs, else the defaults. */
@@ -257,7 +260,7 @@ async function notifyRun(ctx, api, log, { issue, manifest, before, outcome, unat
         const text = eventMessage({ platform, event, issueUrl: ctx.issueUrl(issue), issueNumber: issue, runUrl: ctx.runUrl, large: media.large.length > 0 });
         await postWithMedia(published, text, media.files, log);
       }
-      if (unattributed && !events.some((event) => event.kind === 'failed' || event.kind === 'unknown')) {
+      if (unattributed && !events.some((event) => ['failed', 'unknown', 'repeat-failed', 'repeat-unknown'].includes(event.kind))) {
         const detail = readText(ctx.log).trim().split(/\r?\n/).filter(Boolean).slice(-3).join('\n');
         await published.post(runFailureMessage({ platform, issueUrl: ctx.issueUrl(issue), issueNumber: issue, runUrl: ctx.runUrl, detail }));
       }
@@ -302,7 +305,7 @@ export function runEvents(ctx, before, manifest) {
   if (ctx.repeat === 'true') {
     const url = runRepeats({ manifest, before, log: readText(ctx.log) }).get(item);
     const found = (manifest.items ?? []).find((entry) => entry.id === item);
-    if (url !== undefined && found && manifest.state?.[item]?.status !== 'manual' && !events.some((event) => event.kind === 'repeated' && event.item.id === item)) {
+    if (url !== undefined && found && manifest.state?.[item]?.status !== 'manual' && !events.some((event) => event.item.id === item && event.kind.startsWith('repeat'))) {
       events.push({ kind: 'repeated', item: found, entry: manifest.state?.[item] ?? {}, repeat: { url } });
     }
     return events;
@@ -398,7 +401,7 @@ export async function report(ctx, api, log, { fetch = globalThis.fetch } = {}) {
     await comment(api, ctx.repo, issue, `### Publishing failed\n\nThe batch was not restored, so nothing was published.${detail()}${run}\n`);
     return { complete: 'false', commented: 'true' };
   }
-  const result = summarize({ manifest, before, log: readText(ctx.log), outcome, runUrl: ctx.runUrl, ...only });
+  const result = summarize({ manifest, before, log: readText(ctx.log), outcome, runUrl: ctx.runUrl, ...only, commands: commandNames(ctx) });
   const always = ctx['always-comment'] === 'true';
   // A scheduled run that fails the same way again (an Instagram item stays failed with the same error) stays quiet;
   // a failure no item records is always reported.
@@ -472,7 +475,8 @@ export function mediaFiles(items, batchDir, { maxBytes = DEFAULT_MEDIA_MAX_MB * 
  * Posts a message with its images and videos in the message itself: `chat.postMessage` (the message `ts` stays the
  * bot's own, so `chat.update` can edit it later), private uploads (`files.getUploadURLExternal` and
  * `files.completeUploadExternal` without a channel), then `chat.update` with `file_ids` attaches them. Files beyond
- * MAX_MESSAGE_FILES, or all of them when the attach fails, are uploaded to the thread instead. A file error only warns.
+ * MAX_MESSAGE_FILES, or all of them when the attach fails (the private copies are then deleted with `files.delete`), are
+ * uploaded to the thread instead. A file error only warns.
  */
 export async function postWithMedia(slack, text, files, log) {
   const posted = await slack.post(text);
@@ -491,6 +495,14 @@ export async function postWithMedia(slack, text, files, log) {
       await slack.update(posted.ts, text, { channel: posted.channel, fileIds: ids });
     } catch (error) {
       log.warning(`Slack could not attach the files to the message (${error.message}); they go to its thread.`);
+      // A completed upload cannot be shared again, so the private copies are deleted and the files sent to the thread.
+      for (const entry of attached) {
+        try {
+          await slack.remove(entry.id);
+        } catch (removeError) {
+          log.warning(`Slack could not delete the unattached file ${entry.id}: ${removeError.message}`);
+        }
+      }
       thread.unshift(...attached.map((entry) => entry.file));
       ids = [];
     }
@@ -562,7 +574,8 @@ export async function deliverManual(ctx, log, { fetch = globalThis.fetch } = {})
   const slack = slackFor(ctx.slackToken, ctx['slack-manual-channel'], { fetch });
   const issue = issueNumber(ctx.issue);
   const dir = dirname(resolve(ctx.manifest));
-  const repeated = (item) => manifest.state?.[item.id]?.status === 'manual' && addedHistory(before.state?.[item.id], manifest.state[item.id]).length > 0;
+  const handedAgain = (item) => repeatChanges(before.state?.[item.id], manifest.state?.[item.id]).filter((change) => change.outcome === 'out').at(-1)?.entry ?? null;
+  const repeated = (item) => manifest.state?.[item.id]?.status === 'manual' && Boolean(handedAgain(item));
   const handed = (manifest.items ?? []).filter((item) => manifest.state?.[item.id]?.status === 'manual' && (before.state?.[item.id]?.status !== 'manual' || repeated(item)));
   if (!handed.length) return {};
   const inside = (path) => {
@@ -573,7 +586,7 @@ export async function deliverManual(ctx, log, { fetch = globalThis.fetch } = {})
   for (const [index, item] of handed.entries()) {
     try {
       if (!slack) throw new Error(`${PLATFORM_NAMES[manifest.platform] ?? manifest.platform} is in manual publishing mode, which needs the SLACK_BOT_TOKEN secret and the slack-manual-channel input.`);
-      const again = repeated(item) ? addedHistory(before.state?.[item.id], manifest.state[item.id]).at(-1) : null;
+      const again = repeated(item) ? handedAgain(item) : null;
       const pkgPath = again?.extra?.package ?? again?.package ?? manifest.state[item.id].extra?.package ?? '';
       const pkg = JSON.parse(readFileSync(inside(pkgPath), 'utf8'));
       const trigger = again ? 'repeat' : ctx.item === item.id && ctx.repeat !== 'true' ? 'extra' : '';
@@ -585,8 +598,7 @@ export async function deliverManual(ctx, log, { fetch = globalThis.fetch } = {})
       }
       const entry = manifest.state[item.id];
       if (again) {
-        const history = [...entry.history];
-        history[history.length - 1] = { ...again, extra: { ...(again.extra ?? {}), slack_channel: posted.channel, slack_ts: posted.ts } };
+        const history = entry.history.map((added) => (added === again ? { ...again, extra: { ...(again.extra ?? {}), slack_channel: posted.channel, slack_ts: posted.ts } } : added));
         manifest.state[item.id] = { ...entry, history };
       } else {
         manifest.state[item.id] = { ...entry, extra: { ...(entry.extra ?? {}), slack_channel: posted.channel, slack_ts: posted.ts } };

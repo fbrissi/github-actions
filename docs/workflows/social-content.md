@@ -194,8 +194,13 @@ It has these entry points:
   approved batch now, outside its date or cadence (an extra publication; Facebook and YouTube publish it at once instead
   of scheduling, or publish their scheduled post now); `/republicar` publishes an item that is already `published` (or
   handed out in manual mode) again as a new post, keeping the original link and adding the repetition to the item's
-  history. The same permission rule as `/aprove`; the batch must be approved at its current revision, the item must
-  exist and not be `unknown`, and a closed review issue is accepted. A refused command gets a reply on the issue (a
+  history. An item counts as out when it is `published`, handed out, or natively `scheduled` with its time passed. The
+  same permission rule as `/aprove`; the batch must be approved at its current revision, the item must exist and not
+  be `unknown`, and a closed review issue is accepted. When a repetition gets no response (Facebook, YouTube) it may
+  already be live: the issue and the published channel say so; check it on the platform and, if it is not live,
+  comment `/republicar <id> retry` (or a manual run with `issue`, `item`, `repeat`, and `retry` set to the item). A
+  platform that refuses identical copy fails the repetition; an approved batch cannot be adjusted, so put the new
+  copy in a new batch. A refused command gets a reply on the issue (a
   refused manual run fails with the reason). It works on every platform: X runs in the X concurrency group and saves
   the rotated token, Threads refreshes its token as usual, and a platform in manual mode hands the item to the Slack
   manual channel (marked extra or repeat). The issue comment and the published Slack message say whether it was an
@@ -454,8 +459,8 @@ them, while the message stays a normal bot message that the approval can edit: t
 and `files.completeUploadExternal` without a channel, then attaches them with `chat.update` and `file_ids`. The approval
 edit passes the same file ids again (and retries with the text only if Slack refuses). Sharing the files with
 `channel_id` and `initial_comment` instead was not used: Slack does not document a message `ts` in that response, and
-reading it back would need extra scopes. Up to 10 files go in the message; more, or all when the attach fails, go to
-its thread. A file over `slack-media-max-mb` (input or `SLACK_MEDIA_MAX_MB` variable, default 50 MB, well under Slack's
+reading it back would need extra scopes. Up to 10 files go in the message; more, or all when the attach fails (the
+private copies are then deleted with `files.delete`), go to its thread. A file over `slack-media-max-mb` (input or `SLACK_MEDIA_MAX_MB` variable, default 50 MB, well under Slack's
 limit) is not uploaded; the message names the item with its Drive link. Published messages use the media the run
 downloaded from Drive (natively scheduled items confirmed live by the check carry text only). The bot scopes stay
 `chat:write` and `files:write`.
