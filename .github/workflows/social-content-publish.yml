@@ -220,10 +220,10 @@ on:
         description: OAuth 2.0 refresh token of the X account that posts (`tweet.read`, `tweet.write`, `users.read`, `media.write`, `offline.access`). X rotates it on every refresh; the workflow saves the new one to the repository secret of the same name.
         required: false
       SECRETS_APP_PRIVATE_KEY:
-        description: Private key of the GitHub App with only the "Secrets" read and write repository permission, which saves the rotated `X_REFRESH_TOKEN`. Required for X publishing.
+        description: Private key of the GitHub App with only the "Secrets" read and write repository permission, which saves the rotated `X_REFRESH_TOKEN` and the refreshed `THREADS_ACCESS_TOKEN`. Required for X publishing; recommended for Threads.
         required: false
       THREADS_ACCESS_TOKEN:
-        description: Long-lived Threads user access token (`threads_basic`, `threads_content_publish`).
+        description: Long-lived Threads user access token (`threads_basic`, `threads_content_publish`). With the secrets App, the publisher refreshes it when it is at least 24 hours old and the workflow saves the new one to the repository secret of the same name.
         required: false
       THREADS_USER_ID:
         description: Threads user ID, when it is kept as a secret instead of an input or variable.
@@ -431,6 +431,26 @@ jobs:
           skills: social-review ${{ steps.resolved.outputs.platform }}-publish
           skills-ref: ${{ inputs.skills-ref }}
 
+      # Threads: the publisher refreshes the 60-day token only when it is at least 24 hours old, judged by the time the
+      # THREADS_ACCESS_TOKEN secret was last updated (metadata only; the value is never read here).
+      - name: Generate Threads secrets App token
+        id: threads-secrets-token
+        if: ${{ steps.resolved.outputs.platform == 'threads' && needs.select.outputs.mode != 'approve' && steps.skills.outcome == 'success' && steps.settings.outputs.secrets-app == 'true' }}
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.secrets-app-client-id || vars.SECRETS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SECRETS_APP_PRIVATE_KEY }}
+          permission-secrets: write
+
+      - name: Read Threads token age
+        id: threads-age
+        if: ${{ steps.threads-secrets-token.outcome == 'success' }}
+        uses: fbrissi/github-actions/actions/social-content@v2
+        with:
+          command: secret-age
+          github-token: ${{ steps.threads-secrets-token.outputs.token }}
+          secret-name: THREADS_ACCESS_TOKEN
+
       - name: Publish
         id: publish
         if: ${{ steps.skills.outcome == 'success' }}
@@ -465,6 +485,7 @@ jobs:
           X_REFRESH_TOKEN: ${{ secrets.X_REFRESH_TOKEN }}
           THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
           THREADS_USER_ID: ${{ inputs.threads-user-id || vars.THREADS_USER_ID || secrets.THREADS_USER_ID }}
+          THREADS_TOKEN_REFRESHED_AT: ${{ steps.threads-age.outputs.updated-at }}
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
         with:
           command: publish
@@ -504,6 +525,18 @@ jobs:
           secret-name: X_REFRESH_TOKEN
           secret-file: ${{ runner.temp }}/social-batch/${{ matrix.issue }}/x-refresh-token
 
+      # A refreshed Threads token that cannot be saved is only a warning: the stored one works until it expires.
+      - name: Save refreshed Threads token
+        id: rotate-threads
+        if: ${{ always() && steps.resolved.outputs.platform == 'threads' && needs.select.outputs.mode != 'approve' && steps.skills.outcome == 'success' }}
+        uses: fbrissi/github-actions/actions/social-content@v2
+        with:
+          command: rotate-secret
+          github-token: ${{ steps.threads-secrets-token.outputs.token }}
+          secret-name: THREADS_ACCESS_TOKEN
+          secret-file: ${{ runner.temp }}/social-batch/${{ matrix.issue }}/threads-access-token
+          secret-optional: "true"
+
       # Always, even after a failed publisher: it saves each success before moving on, so dropping the state would
       # publish those items again on the next run. The paths are the fixed ones publish.sh writes, not outputs of a
       # step that may have failed; save-state does nothing when the manifest was never restored.
@@ -542,6 +575,8 @@ jobs:
           slack-approval-channel: ${{ inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL }}
           slack-published-channel: ${{ inputs.slack-published-channel || vars.SLACK_PUBLISHED_CHANNEL }}
           secret-outcome: ${{ steps.rotate.outcome }}
+          threads-token-saved: ${{ steps.rotate-threads.outputs.rotated }}
+          threads-token-days-left: ${{ steps.threads-age.outputs.days-left }}
           manifest: ${{ runner.temp }}/social-batch/${{ matrix.issue }}/manifest.json
           before: ${{ runner.temp }}/social-batch/${{ matrix.issue }}/before.json
           log: ${{ runner.temp }}/social-batch/${{ matrix.issue }}/publisher.log

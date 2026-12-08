@@ -8,10 +8,10 @@ author: Filipe Bojikian Rissi
 
 inputs:
   command:
-    description: "`fetch-skills`, `setup-media-tools`, `matrix`, `prompt`, `gate`, `target`, `pending`, `publish`, `save-state`, `report`, `adjust-report`, `open-review`, `notify-review`, or `rotate-secret`."
+    description: "`fetch-skills`, `setup-media-tools`, `matrix`, `prompt`, `gate`, `target`, `pending`, `publish`, `save-state`, `report`, `adjust-report`, `open-review`, `notify-review`, `rotate-secret`, or `secret-age`."
     required: true
   github-token:
-    description: GitHub token. `gate`, `publish`, `save-state`, `report`, `adjust-report`, `open-review`, and `notify-review` need `issues` write; `target` and `pending` need `issues` read; `rotate-secret` needs a GitHub App token with `secrets` write.
+    description: GitHub token. `gate`, `publish`, `save-state`, `report`, `adjust-report`, `open-review`, and `notify-review` need `issues` write; `target` and `pending` need `issues` read; `rotate-secret` and `secret-age` need a GitHub App token with `secrets` write or read.
     required: false
     default: ""
   skills:
@@ -170,6 +170,18 @@ inputs:
     description: File with the rotated value (`rotate-secret`); missing or empty means nothing was rotated. It is deleted after reading.
     required: false
     default: ""
+  secret-optional:
+    description: "`true` turns a failed `rotate-secret` save into a warning (Threads: the stored token keeps working until it expires)."
+    required: false
+    default: "false"
+  threads-token-saved:
+    description: "`rotated` output of the Threads `rotate-secret` step (`report`): `failed` warns and notifies the published channel."
+    required: false
+    default: ""
+  threads-token-days-left:
+    description: "`days-left` output of the Threads `secret-age` step (`report`): at 7 or less, when this run saved no new token, a reminder goes to the published channel."
+    required: false
+    default: ""
   secret-outcome:
     description: Outcome of the `rotate-secret` step (`report`); `failure` comments and tells the published Slack channel that X needs a new authorization.
     required: false
@@ -196,6 +208,12 @@ outputs:
   log:
     description: Publisher output file (`publish`).
     value: ${{ steps.publish.outputs.log }}
+  updated-at:
+    description: When `secret-name` was last updated, ISO time, empty when unknown (`secret-age`).
+    value: ${{ steps.age.outputs.updated-at }}
+  days-left:
+    description: Days left of a 60-day token stored in `secret-name`, empty when unknown (`secret-age`).
+    value: ${{ steps.age.outputs.days-left }}
   rotated:
     description: "`true` when a rotated value was saved, `false` when nothing was rotated, `failed` when it could not be saved (`rotate-secret`)."
     value: ${{ steps.rotate.outputs.rotated }}
@@ -297,7 +315,7 @@ runs:
 
     # Same repository ref as this action; keeps an installed gh, else installs a pinned one.
     - name: Setup GitHub CLI
-      if: ${{ inputs.command == 'publish' || inputs.command == 'rotate-secret' }}
+      if: ${{ inputs.command == 'publish' || inputs.command == 'rotate-secret' || inputs.command == 'secret-age' }}
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/../setup-gh/setup-gh.sh"
 
@@ -332,11 +350,22 @@ runs:
         GH_REPO: ${{ github.repository }}
         SOCIAL_SECRET_NAME: ${{ inputs.secret-name }}
         SOCIAL_SECRET_FILE: ${{ inputs.secret-file }}
+        SOCIAL_SECRET_OPTIONAL: ${{ inputs.secret-optional }}
       run: bash "$GITHUB_ACTION_PATH/rotate-secret.sh"
+
+    - name: Read secret age
+      id: age
+      if: ${{ inputs.command == 'secret-age' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        SOCIAL_SECRET_NAME: ${{ inputs.secret-name }}
+      run: bash "$GITHUB_ACTION_PATH/secret-age.sh"
 
     - name: Run ${{ inputs.command }}
       id: run
-      if: ${{ !contains(fromJSON('["fetch-skills", "setup-media-tools", "publish", "rotate-secret"]'), inputs.command) }}
+      if: ${{ !contains(fromJSON('["fetch-skills", "setup-media-tools", "publish", "rotate-secret", "secret-age"]'), inputs.command) }}
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
@@ -369,6 +398,8 @@ runs:
         SOCIAL_SLACK_APPROVAL_CHANNEL: ${{ inputs.slack-approval-channel }}
         SOCIAL_SLACK_PUBLISHED_CHANNEL: ${{ inputs.slack-published-channel }}
         SOCIAL_SECRET_OUTCOME: ${{ inputs.secret-outcome }}
+        SOCIAL_THREADS_TOKEN_SAVED: ${{ inputs.threads-token-saved }}
+        SOCIAL_THREADS_TOKEN_DAYS_LEFT: ${{ inputs.threads-token-days-left }}
       run: node "$GITHUB_ACTION_PATH/main.mjs"
 
 branding:

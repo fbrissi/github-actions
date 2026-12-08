@@ -343,8 +343,15 @@ If X ever answers `invalid_grant`, or a run reports that the token was not saved
 ### Threads
 
 Threads uses a long-lived user access token (`threads_basic`, `threads_content_publish`) as `THREADS_ACCESS_TOKEN` and
-the account's `THREADS_USER_ID` (secret, `threads-user-id` input, or variable). A long-lived token lasts 60 days:
-refresh it and update the secret before then.
+the account's `THREADS_USER_ID` (secret, `threads-user-id` input, or variable). A long-lived token lasts 60 days
+from its last refresh and can be refreshed once it is 24 hours old. With the secrets App of [X](#x) (same
+`secrets-app-client-id` and `SECRETS_APP_PRIVATE_KEY`), each Threads run reads when the `THREADS_ACCESS_TOKEN` secret
+was last updated (metadata only) and passes it as `THREADS_TOKEN_REFRESHED_AT`; the publisher refreshes the token when
+it is at least 24 hours old and writes it to `THREADS_ACCESS_TOKEN_OUT`, and **Save refreshed Threads token** stores it
+in the repository secret. A save that fails is only a warning plus a published-channel notice, since the stored token
+works until it expires; when the stored token has 7 days or less left and the run saved no new one, the published
+channel gets a reminder. Without the App the token is not refreshed: renew it by hand within 60 days. Run the Threads
+cron at least weekly.
 
 ```yaml
 # .github/workflows/social-content-x.yml
@@ -376,14 +383,16 @@ handle manual runs of those batches; an approval itself only records the batch.
 ## Manual publishing mode
 
 A platform whose profile sets `"publishing": "manual"` in its `platforms.<name>` object (default `"api"`) is never
-sent to the platform API. The approval only validates and records the batch, and each run of that platform's
-scheduled caller (`scheduled-platform: <name>`, Facebook and YouTube included) sends every due item (its
-`publish_at` passed, or, without one, its `date` came in the batch time zone) to the Slack manual channel: the
-ready-to-paste text (ai-skills `social-manifest.mjs text`, so the same text the review issue shows), the title, the
-UTM link, and the media files in the thread. The item is then recorded as `published` with
-`extra.manual: "slack"` (the issue table says "sent to Slack for manual posting") and never sent again. Manual mode
-needs `SLACK_BOT_TOKEN` and `slack-manual-channel`: without them an approval warns, and a run fails without recording
-anything, so the next run sends the items once both are set.
+sent to the platform API. The approval only validates and records the batch. Each run of that platform's scheduled
+caller (`scheduled-platform: <name>`, Facebook and YouTube included) runs the platform publisher with `--manual
+--package-dir`: the ai-skills publisher picks the due items, writes a ready-to-paste package per item
+(`manual/<id>.json` and `.md`: the exact text, the X self-reply with the link, the link and where it goes, the media,
+and the AI label to switch on) and records the item as `manual`, which is never handed out again. The workflow then
+sends each new package to the Slack manual channel, with the media files in the thread. A package that cannot be
+delivered gets its previous state back (with the ones after it) and the run fails, so the next run hands it out
+again. Manual mode needs `SLACK_BOT_TOKEN` and `slack-manual-channel`: without them an approval warns, and a run
+fails before the publisher records anything. Which items are due is the publisher's rule (see each ai-skills
+publisher).
 
 ```json
 "platforms": {
@@ -400,7 +409,7 @@ and pass the channel **IDs** (`C0123456789`, not names; file uploads need the ID
 | Channel | Input / variable | Workflows | Messages |
 |---|---|---|---|
 | Approval | `slack-approval-channel` / `SLACK_APPROVAL_CHANNEL` | generate, adjust, publish | One message per review issue when a batch or a new `/adjust` revision is ready: platform, batch week, revision, item ids with captions, the review issue and Drive folder links, the commands, and the item thumbnails in the thread. Approval stays on the issue; when `/aprove` succeeds, the message of that revision is edited to say who approved it. A hidden comment on the issue records the message. |
-| Published | `slack-published-channel` / `SLACK_PUBLISHED_CHANNEL` | publish | One message per item when it goes live (platform, time, title or first line, post link), confirmed for natively scheduled items by the live check; one per item that fails, may be live (`unknown`), or did not go live an hour after its time; one for a run that failed without any item recording the error; and one when X needs a new authorization. |
+| Published | `slack-published-channel` / `SLACK_PUBLISHED_CHANNEL` | publish | One message per item when it goes live (platform, time, title or first line, post link), confirmed for natively scheduled items by the live check; one per item that fails, may be live (`unknown`), or did not go live an hour after its time; one for a run that failed without any item recording the error; one when X needs a new authorization; and the Threads token notices (refreshed but not saved, expiring within 7 days). |
 | Manual | `slack-manual-channel` / `SLACK_MANUAL_CHANNEL` | publish | The ready-to-paste package of each due item of a platform in manual mode. |
 
 Slack errors on the approval and published channels only add a warning to the run; a failed manual hand-over fails

@@ -17,8 +17,10 @@ merging a pull request that adds one tags the release and moves the major tag.
   go live, and per run that fails without an item error. Without the secret or a channel nothing changes.
 - **social-content-publish:** manual publishing mode (#67). A platform whose profile sets
   `platforms.<name>.publishing: "manual"` is never sent to its API: the approval only records the batch, and that
-  platform's scheduled caller sends each due item (text to paste, title, UTM link, media) to the Slack manual channel
-  and records it as `published` with `extra.manual`. `scheduled-platform` now also accepts `facebook` and `youtube`:
+  platform's scheduled caller runs the ai-skills publisher with `--manual --package-dir`, which writes a ready-to-paste
+  package per due item (text, X self-reply, link, media, AI label) and records it as `manual`; the workflow sends each
+  new package to the Slack manual channel with the media in the thread (an undelivered package is handed out again).
+  `scheduled-platform` now also accepts `facebook` and `youtube`:
   in API mode the run checks that natively scheduled items went live (YouTube oEmbed, Facebook Graph API), marks them
   `published` with their link, and reports items still not live an hour later. The `select` job now checks out the
   profile (`contents: read`, already granted by the documented callers), and each publish job fetches only its
@@ -33,10 +35,15 @@ merging a pull request that adds one tags the release and moves the major tag.
   the refresh token on every refresh: a step outside any agent masks the new token and saves it to the `X_REFRESH_TOKEN`
   repository secret through a GitHub App with only Secrets read and write; every X run shares one concurrency group per
   repository; a token that cannot be saved fails the run, comments on the issue, and tells the published Slack channel
-  that X needs a new authorization. X publishing refuses to run without that App.
-- **social-content action:** new commands `notify-review` and `rotate-secret`; new inputs `issues`, `run-mode`,
-  `publishing`, `x-max`, `threads-max`, `secrets-writer`, `secret-name`, `secret-file`, `secret-outcome`, and the
-  three Slack channels; new outputs `recorded`, `publishing`, `mode`, `tracked`, `notified`, and `rotated`.
+  that X needs a new authorization. X publishing refuses to run without that App. With the same App, Threads runs pass
+  the `THREADS_ACCESS_TOKEN` secret's update time as `THREADS_TOKEN_REFRESHED_AT`, and the publisher's refreshed token
+  (`THREADS_ACCESS_TOKEN_OUT`) is saved back to the secret; a failed save only warns and notifies Slack, and a token
+  with 7 days or less left that was not renewed gets a published-channel reminder.
+- **social-content action:** new commands `notify-review`, `rotate-secret`, and `secret-age`; new inputs `issues`,
+  `run-mode`, `publishing`, `x-max`, `threads-max`, `secrets-writer`, `secret-name`, `secret-file`, `secret-optional`,
+  `secret-outcome`, `threads-token-saved`, `threads-token-days-left`, and the three Slack channels; new outputs
+  `recorded`, `publishing`, `mode`, `tracked`, `notified`, `rotated`, `updated-at`, and `days-left`. `manual` counts as
+  a done item status (pending, completion, and the adjust lock).
 
 ## v2.0.1
 
