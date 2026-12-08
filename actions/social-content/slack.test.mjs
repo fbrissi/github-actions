@@ -5,6 +5,7 @@ import {
   escape,
   eventMessage,
   findReviewMarker,
+  largeNote,
   link,
   manualMessage,
   reviewMarker,
@@ -32,7 +33,11 @@ describe('Slack client', () => {
     assert.deepEqual(posted, { channel: 'C1', ts: '100.1' });
     await client.update('100.1', 'edited', { channel: 'C2' });
     await client.upload({ bytes: Buffer.from('abc'), filename: 'a.jpg', title: 'a', threadTs: '100.1' });
-    assert.deepEqual(slack.calls.map((call) => call.method === call.url ? call.url : call.method), ['chat.postMessage', 'chat.update', 'files.getUploadURLExternal', 'https://files.example/a.jpg', 'files.completeUploadExternal']);
+    await client.upload({ bytes: Buffer.from('abcd'), filename: 'b.mp4', share: false });
+    await client.update('100.1', 'with files', { fileIds: ['F7'] });
+    assert.deepEqual(slack.calls.map((call) => call.method === call.url ? call.url : call.method), ['chat.postMessage', 'chat.update', 'files.getUploadURLExternal', 'https://files.example/a.jpg', 'files.completeUploadExternal', 'files.getUploadURLExternal', 'https://files.example/b.mp4', 'files.completeUploadExternal', 'chat.update']);
+    assert.deepEqual(slack.calls[7].body, { files: JSON.stringify([{ id: 'F6', title: 'b.mp4' }]) });
+    assert.deepEqual(slack.calls[8].body, { channel: 'C1', ts: '100.1', text: 'with files', file_ids: ['F7'] });
     assert.ok(slack.calls.filter((call) => !call.url.startsWith('https://files.example/')).every((call) => call.authorization === `Bearer ${TOKEN}`));
     assert.equal(slack.calls[3].authorization, undefined);
     assert.deepEqual(slack.calls[1].body, { channel: 'C2', ts: '100.1', text: 'edited' });
@@ -88,8 +93,28 @@ describe('Slack messages', () => {
 
   it('records and finds the review message of a revision', () => {
     const comments = [{ body: reviewMarker({ channel: 'C1', ts: '1.1', revision: 1 }) }, { body: `Sent\n\n${reviewMarker({ channel: 'C1', ts: '2.2', revision: 2 })}` }, { body: 'other' }];
-    assert.deepEqual(findReviewMarker(comments, 2), { channel: 'C1', ts: '2.2', revision: 2 });
+    assert.deepEqual(findReviewMarker(comments, 2), { channel: 'C1', ts: '2.2', revision: 2, files: [], large: [] });
     assert.equal(findReviewMarker(comments, 3), null);
+    const withMedia = [{ body: reviewMarker({ channel: 'C1', ts: '3.3', revision: 3, files: ['F1', 'F2'], large: ['b.1'] }) }];
+    assert.equal(withMedia[0].body, '<!-- social-content:slack-review channel=C1 ts=3.3 revision=3 files=F1,F2 large=b.1 -->');
+    assert.deepEqual(findReviewMarker(withMedia, 3), { channel: 'C1', ts: '3.3', revision: 3, files: ['F1', 'F2'], large: ['b.1'] });
+  });
+
+  it('turns a repetition the run added to the item history into a repeated event', () => {
+    const before = manifestOf({ items: [{ id: 'a' }, { id: 'm' }], state: { a: { status: 'published', url: 'https://x.com/i/1' }, m: { status: 'manual' } } });
+    const after = { ...before, state: {
+      a: { status: 'published', url: 'https://x.com/i/1', history: [{ url: 'https://x.com/i/2', trigger: 'repeat' }] },
+      m: { status: 'manual', history: [{ trigger: 'repeat' }] }
+    } };
+    const events = transitions(before, after);
+    assert.deepEqual(events.map((event) => `${event.kind}:${event.item.id}`), ['repeated:a']);
+    assert.equal(events[0].repeat.url, 'https://x.com/i/2');
+  });
+
+  it('names items too large for Slack with their Drive link', () => {
+    const manifest = manifestOf({ items: [{ id: 'a', media: [{ path: 'a.mp4', drive: { url: 'https://drive.google.com/file/d/A' } }] }, { id: 'b', drive: { folder_url: 'https://drive.google.com/drive/folders/B' } }, { id: 'c' }] });
+    assert.equal(largeNote(manifest, ['a', 'b', 'c']), 'Too large for Slack, open on Drive: `a` <https://drive.google.com/file/d/A|Drive>, `b` <https://drive.google.com/drive/folders/B|Drive>, `c`');
+    assert.equal(largeNote(manifest, []), '');
   });
 
   it('turns state changes into published-channel events', () => {
@@ -112,6 +137,9 @@ describe('Slack messages', () => {
     assert.match(eventMessage({ ...common, event: { kind: 'failed', item, entry: { error: 'HTTP 403' } } }), /^\*X: publishing failed\* `a` failed\.\n> HTTP 403\n.*\| <https:\/\/github\.com\/o\/r\/actions\/runs\/1\|run>$/);
     assert.match(eventMessage({ ...common, event: { kind: 'unknown', item, entry: {} } }), /may be live/);
     assert.match(eventMessage({ ...common, platform: 'youtube', event: { kind: 'not-live', item, entry: { publish_at: item.publish_at } } }), /^\*YouTube: not live yet\* `a` was scheduled for 2026-12-02T09:00:00-03:00/);
+    assert.match(eventMessage({ ...common, event: { kind: 'published', extra: true, item, entry: { at: 'now' } }, large: true }), /^\*X: published now \(extra, outside its date\)\* `a`.*\nToo large for Slack, open on Drive: `a`$/s);
+    assert.match(eventMessage({ ...common, event: { kind: 'repeated', item, entry: { url: 'https://x.com/i/1' }, repeat: { url: 'https://x.com/i/2', published_at: 'later' } } }), /^\*X: published again \(repeat\)\* `a` \(post\) at later\n.*\| <https:\/\/x\.com\/i\/2\|open new post> \| <https:\/\/x\.com\/i\/1\|original post>$/s);
+    assert.match(eventMessage({ ...common, event: { kind: 'repeated', item, entry: {}, repeat: { url: '1789' } } }), /\| new post `1789`$/);
     assert.match(runFailureMessage({ platform: 'threads', issueUrl: common.issueUrl, issueNumber: 7, runUrl: common.runUrl, detail: 'boom' }), /^\*Threads: publishing run failed\* for <.*\|issue #7>\.\n> boom\n<.*\|Workflow run>$/);
   });
 

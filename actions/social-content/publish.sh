@@ -4,6 +4,9 @@
 #            right away (native scheduling), Instagram, LinkedIn, X, Threads, and any platform in manual publishing
 #            mode are only validated and recorded for the scheduled runs.
 #   resume   restore the manifest from the issue marker and publish (manual run, optionally with --retry ids).
+#   item     restore the manifest and publish one approved item now, outside its date (`--item <id>`), or a done item
+#            again as a new post (`--item <id> --repeat`): the publish and republish commands and manual runs with
+#            `item`. Facebook and YouTube publish it at once instead of scheduling; manual mode hands it out now.
 #   sweep    same as resume, for the scheduled runs. A platform whose profile sets `platforms.<p>.publishing: manual`
 #            runs its publisher with --manual (a ready-to-paste package per due item, recorded as `manual`, no API),
 #            then main.mjs deliver-manual sends the packages to the Slack manual channel.
@@ -17,6 +20,8 @@ platform="${SOCIAL_PLATFORM:?SOCIAL_PLATFORM is required}"
 skills="${SOCIAL_SKILLS_DIR:?SOCIAL_SKILLS_DIR is required}"
 profile="${SOCIAL_PROFILE:-docs/ai/social-content.md}"
 retry="${SOCIAL_RETRY:-}"
+item="${SOCIAL_ITEM:-}"
+repeat="${SOCIAL_REPEAT:-false}"
 instagram_max="${SOCIAL_INSTAGRAM_MAX:-1}"
 linkedin_max="${SOCIAL_LINKEDIN_MAX:-1}"
 x_max="${SOCIAL_X_MAX:-1}"
@@ -24,7 +29,7 @@ threads_max="${SOCIAL_THREADS_MAX:-1}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="${SOCIAL_WORK_DIR:-${RUNNER_TEMP:?RUNNER_TEMP is required}/social-batch}/${issue}"
 
-case "$mode" in approve | resume | sweep | confirm) ;; *) echo "::error::Unknown mode '${mode}'."; exit 1 ;; esac
+case "$mode" in approve | resume | sweep | confirm | item) ;; *) echo "::error::Unknown mode '${mode}'."; exit 1 ;; esac
 case "$platform" in
   facebook) platform_name=Facebook ;;
   instagram) platform_name=Instagram ;;
@@ -40,6 +45,16 @@ if ! [[ "$issue" =~ ^[1-9][0-9]*$ ]]; then
 fi
 if [ -n "$retry" ] && ! [[ "$retry" =~ ^[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*$ ]]; then
   echo "::error::retry must be comma-separated item ids, got '${retry}'."
+  exit 1
+fi
+case "$repeat" in true | false) ;; *) echo "::error::repeat must be true or false, got '${repeat}'."; exit 1 ;; esac
+if [ "$mode" = 'item' ]; then
+  if ! [[ "$item" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "::error::item mode needs one item id (letters, digits, '.', '_', '-'), got '${item}'."
+    exit 1
+  fi
+elif [ -n "$item" ] || [ "$repeat" = 'true' ]; then
+  echo "::error::item and repeat are only used in item mode, not ${mode}."
   exit 1
 fi
 if ! [[ "$instagram_max" =~ ^[1-9][0-9]*$ ]]; then
@@ -188,11 +203,18 @@ fi
 
 run_step node "$review" fetch "$manifest"
 
+max=()
 case "$platform" in
   facebook) publisher=(node "$skills/facebook-publish/scripts/publish-facebook.mjs" "$manifest" --execute) ;;
   youtube) publisher=(node "$skills/youtube-publish/scripts/publish-youtube.mjs" "$manifest" --execute) ;;
-  instagram) publisher=(node "$skills/instagram-publish/scripts/publish-instagram.mjs" "$manifest" --execute --max "$instagram_max") ;;
-  linkedin) publisher=(node "$skills/linkedin-publish/scripts/publish-linkedin.mjs" "$manifest" --execute --max "$linkedin_max") ;;
+  instagram)
+    publisher=(node "$skills/instagram-publish/scripts/publish-instagram.mjs" "$manifest" --execute)
+    max=(--max "$instagram_max")
+    ;;
+  linkedin)
+    publisher=(node "$skills/linkedin-publish/scripts/publish-linkedin.mjs" "$manifest" --execute)
+    max=(--max "$linkedin_max")
+    ;;
   x)
     # X rotates its OAuth 2.0 refresh token on every refresh: the publisher writes the new one to this file (it
     # refuses to run without it) and the rotate-secret step saves it to the X_REFRESH_TOKEN secret. Without a way to
@@ -202,7 +224,8 @@ case "$platform" in
       exit 1
     fi
     export X_REFRESH_TOKEN_OUT="$work/x-refresh-token"
-    publisher=(node "$skills/x-publish/scripts/publish-x.mjs" "$manifest" --execute --max "$x_max")
+    publisher=(node "$skills/x-publish/scripts/publish-x.mjs" "$manifest" --execute)
+    max=(--max "$x_max")
     ;;
   threads)
     # The publisher refreshes the 60-day token when it is at least 24 hours old (THREADS_TOKEN_REFRESHED_AT, the
@@ -211,15 +234,27 @@ case "$platform" in
     if [ "${SOCIAL_SECRETS_WRITER:-false}" = 'true' ]; then
       export THREADS_ACCESS_TOKEN_OUT="$work/threads-access-token"
     fi
-    publisher=(node "$skills/threads-publish/scripts/publish-threads.mjs" "$manifest" --execute --max "$threads_max")
+    publisher=(node "$skills/threads-publish/scripts/publish-threads.mjs" "$manifest" --execute)
+    max=(--max "$threads_max")
     ;;
 esac
+if [ "$mode" = 'item' ]; then
+  # One item, whatever its date and the per-run limit; --repeat publishes a done item again as a new post.
+  publisher+=(--item "$item")
+  if [ "$repeat" = 'true' ]; then
+    publisher+=(--repeat)
+  fi
+else
+  publisher+=(${max[@]+"${max[@]}"})
+fi
 if [ "$publishing" = 'manual' ]; then
   # The publisher calls no API: it writes one ready-to-paste package per due item and records it as `manual`.
   publisher+=(--manual --package-dir "$work/manual")
 fi
 if [ -n "$retry" ]; then
-  if [ "$publishing" = 'manual' ]; then
+  if [ "$mode" = 'item' ]; then
+    echo "::warning::retry is ignored when publishing one item."
+  elif [ "$publishing" = 'manual' ]; then
     echo "::warning::${platform_name} is in manual publishing mode; retry is ignored."
   elif [ "$unscheduled" = 'true' ]; then
     echo "::warning::${platform_name} resolves unknown items on its own; retry is ignored."

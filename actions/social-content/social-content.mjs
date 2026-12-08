@@ -73,7 +73,7 @@ export const isBot = (user) => user?.type === 'Bot' || /\[bot\]$/i.test(user?.lo
  * that agree. Returns the first failure with its kind (`commenter`, `unrelated`, or `issue`), so the caller stays
  * quiet for strangers and unrelated issues and answers writers on a review issue.
  */
-export function gateDecision({ comment, issue, permission, command, label, issueNumber, adjust = false }) {
+export function gateDecision({ comment, issue, permission, command, label, issueNumber, adjust = false, allowClosed = false }) {
   const reject = (kind, reason) => ({ allowed: false, kind, reason });
   if (!comment) return reject('commenter', 'The comment was not found.');
   if (!isCommand(comment.body, command)) return reject('commenter', `The comment does not start with ${command}.`);
@@ -81,7 +81,7 @@ export function gateDecision({ comment, issue, permission, command, label, issue
   if (!canWrite(permission)) return reject('commenter', `${comment.user?.login ?? 'The commenter'} has no write, maintain, or admin permission.`);
   const commentIssue = /\/issues\/(\d+)$/.exec(comment.issue_url ?? '')?.[1];
   if (commentIssue && Number(commentIssue) !== Number(issueNumber)) return reject('issue', `The comment is not on issue #${issueNumber}.`);
-  const decision = issueDecision({ issue, label, issueNumber });
+  const decision = issueDecision({ issue, label, issueNumber, allowClosed });
   if (!decision.allowed || !adjust) return decision;
   const locked = adjustLock(decodeMarker(issue.body));
   return locked ? reject('issue', locked) : decision;
@@ -123,6 +123,57 @@ export function issueDecision({ issue, label, issueNumber, allowClosed = false }
     return reject('issue', `The header and the manifest marker of issue #${issueNumber} disagree.`);
   }
   return { allowed: true, kind: '', reason: '', platform: header.platform, batch: header.batch, revision: header.revision };
+}
+
+/** Default review-issue commands of the publish workflow; the profile's `review.commands` may rename them. */
+export const DEFAULT_COMMANDS = { approve: '/aprove', adjust: '/adjust', publish: '/publicar', republish: '/republicar' };
+export const ITEM_ID = /^[A-Za-z0-9._-]+$/;
+
+/** The item id after an item command (`/publicar <id>`): the first word after the command on its first line, or ''. */
+export function itemArgument(body, command) {
+  if (!isCommand(body, command)) return '';
+  const rest = String(body ?? '').trim().slice(String(command).trim().length).split(/\r?\n/)[0].trim();
+  return rest.split(/\s+/)[0].replace(/[.,;:]+$/, '');
+}
+
+/** Repetitions recorded in an item's state by `--repeat` (ai-skills publishers): `state.<id>.history`. */
+export const historyOf = (entry) => (Array.isArray(entry?.history) ? entry.history : []);
+
+/** History entries a run added to an item's state (newer than `previous`), for example a repetition. */
+export function addedHistory(previous, entry) {
+  const old = historyOf(previous).length;
+  return historyOf(entry).slice(old);
+}
+
+/** Statuses an item must have to be published again with `--repeat` (posted through the API or handed out by hand). */
+export const REPEATABLE_STATUSES = ['published', 'manual'];
+
+/**
+ * Whether one item of an approved batch can be published now (`repeat` false: an extra publication outside its date)
+ * or again (`repeat` true: a new post, the original link stays). The batch must be approved at the revision it shows;
+ * an item that may already be live (`unknown`) is refused, a done item needs `repeat`, and `repeat` needs a done item.
+ */
+export function itemDecision({ manifest, header = null, item, repeat = false, commands = {} }) {
+  const names = { ...DEFAULT_COMMANDS, ...commands };
+  const reject = (reason) => ({ allowed: false, reason });
+  if (!ITEM_ID.test(String(item ?? ''))) {
+    return reject(`name one item id after the command, for example \`${repeat ? names.republish : names.publish} <id>\`.`);
+  }
+  if (!manifest) return reject('the issue has no readable batch.');
+  const revision = manifest.review?.revision ?? 1;
+  const approved = manifest.approval?.status === 'approved' && (manifest.approval.revision ?? 1) === revision && (!header || header.revision === revision);
+  if (!approved) return reject(`revision ${revision} of this batch is not approved yet. Approve it with \`${names.approve}\` first.`);
+  const found = (manifest.items ?? []).find((entry) => entry.id === item);
+  if (!found) return reject(`\`${item}\` is not an item of this batch (items: ${(manifest.items ?? []).map((entry) => `\`${entry.id}\``).join(', ') || 'none'}).`);
+  const status = manifest.state?.[item]?.status ?? 'pending';
+  if (status === 'unknown') return reject(`\`${item}\` may already be live (\`unknown\`: the last call got no response). Check it on the platform first.`);
+  if (repeat && !REPEATABLE_STATUSES.includes(status)) {
+    return reject(`\`${item}\` is ${status}, not published, so there is nothing to repeat. Use \`${names.publish} ${item}\` to publish it now.`);
+  }
+  if (!repeat && REPEATABLE_STATUSES.includes(status)) {
+    return reject(`\`${item}\` is already ${status === 'manual' ? 'handed out' : 'published'}. Use \`${names.republish} ${item}\` to publish it again as a new post.`);
+  }
+  return { allowed: true, reason: '', status };
 }
 
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -274,26 +325,79 @@ export function loggedIds(log, prefix) {
  * it), whether the batch is complete (every item scheduled, published, skipped, or stale), whether the state changed,
  * and the issue comment that reports it.
  */
-export function summarize({ manifest, before = null, log = '', outcome = 'success', runUrl = '' }) {
+/**
+ * `repeat: <id> <url>` lines of a publisher log (ai-skills `--repeat`), as a map of id to the new post's URL. The
+ * value may also be a media id (Instagram or Threads when the permalink read failed) or, in manual mode, the path of
+ * the new package.
+ */
+export function loggedRepeats(log) {
+  const repeats = new Map();
+  for (const line of String(log ?? '').split(/\r?\n/)) {
+    const match = /^repeat:\s+(\S+)(?:\s+(\S+))?/.exec(line);
+    if (match) repeats.set(match[1], match[2] ?? '');
+  }
+  return repeats;
+}
+
+/**
+ * The repetitions of one run: per item id, the URL of the new post, from the history entries the run added
+ * (`trigger: "repeat"`), else from the publisher's `repeat:` log lines.
+ */
+export function runRepeats({ manifest, before = null, log = '' }) {
+  const repeats = loggedRepeats(log);
+  for (const item of manifest?.items ?? []) {
+    const added = addedHistory(before?.state?.[item.id], manifest.state?.[item.id]).filter((entry) => !entry?.trigger || entry.trigger === 'repeat');
+    if (added.length) repeats.set(item.id, added.at(-1).url ?? added.at(-1).package ?? repeats.get(item.id) ?? '');
+  }
+  return repeats;
+}
+
+/**
+ * The outcome of one publisher run: every item's status (from the manifest state, or `stale` when the log reported
+ * it), whether the batch is complete (every item scheduled, published, skipped, or stale), whether the state changed,
+ * and the issue comment that reports it. `item` and `repeat` describe a run for one item (the publish now and publish
+ * again commands): its row says whether it was an extra publication outside its date or a repetition.
+ */
+export function summarize({ manifest, before = null, log = '', outcome = 'success', runUrl = '', item: only = '', repeat = false }) {
   const stale = loggedIds(log, 'stale:');
   const manual = loggedIds(log, 'needs a manual check:');
+  const already = loggedIds(log, 'already published:');
+  const repeats = runRepeats({ manifest, before, log });
   const items = (manifest?.items ?? []).map((item) => {
     const state = manifest.state?.[item.id] ?? {};
     const status = state.status ?? (stale.has(item.id) ? 'stale' : 'pending');
     return { id: item.id, type: item.type, status, url: state.url ?? '', remote: state.remote_id ?? '', error: state.error ?? '', when: state.publish_at ?? item.publish_at ?? item.date ?? '' };
   });
   const complete = items.length > 0 && items.every((item) => DONE_STATUSES.includes(item.status) || item.status === 'stale');
-  // Attempts and timestamps change on every retry; only status, result, and error count as a change.
-  const signature = (data) => JSON.stringify(Object.entries(data?.state ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([id, entry]) => [id, entry?.status ?? null, entry?.remote_id ?? null, entry?.error ?? null]));
+  // Attempts and timestamps change on every retry; only status, result, error, and repetitions count as a change.
+  const signature = (data) => JSON.stringify(Object.entries(data?.state ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([id, entry]) => [id, entry?.status ?? null, entry?.remote_id ?? null, entry?.error ?? null, historyOf(entry).length]));
   const changed = signature(manifest) !== signature(before);
   const notes = [...new Set([...String(log ?? '').matchAll(NOTE_LINES)].map((match) => match[0].trim()))];
   const platform = PLATFORM_NAMES[manifest?.platform] ?? manifest?.platform ?? 'Social';
+  const previous = (id) => before?.state?.[id]?.status ?? 'pending';
+  const extra = only && !repeat ? items.find((item) => item.id === only && item.status !== previous(item.id) && ['published', 'scheduled', 'manual'].includes(item.status)) : null;
+
+  // A new post's URL is linked; a media id or a manual package path is shown as code.
+  const result = (value, label) => (/^https?:\/\/[^\s()]+$/.test(value) ? `[${label}](${value})` : value ? `\`${cell(value, 120).replaceAll('`', "'")}\`` : '');
+  const handedOut = (id) => manifest?.state?.[id]?.status === 'manual';
 
   const lines = [`### ${platform} publishing${outcome === 'success' ? '' : ' failed'}`, ''];
+  if (only && repeat) {
+    const again = result(repeats.get(only) ?? '', 'open');
+    lines.push(repeats.has(only)
+      ? `Repeated publication of \`${cell(only)}\`: ${handedOut(only) ? 'handed out again for manual posting' : 'a new post'}${again ? ` (${again})` : ''}; the original link stays in the table.`
+      : `Repetition of \`${cell(only)}\` requested; no new post was recorded.`, '');
+  } else if (only) {
+    lines.push(extra
+      ? `Extra publication of \`${cell(only)}\`: ${extra.status === 'manual' ? 'handed out' : 'published'} now, outside its date.`
+      : already.has(only) ? `\`${cell(only)}\` was already published; nothing was published again.` : `Extra publication of \`${cell(only)}\` requested; it was not published.`, '');
+  }
   lines.push('| Item | Type | Status | When | Link | Detail |', '|---|---|---|---|---|---|');
   for (const item of items) {
     const link = item.url ? `[open](${item.url})` : cell(item.remote);
-    const detail = manual.has(item.id) ? 'needs a manual check before a retry' : item.status === 'stale' ? 'publish time passed; move it to a new batch' : item.status === 'manual' ? 'handed out for manual posting' : cell(item.error);
+    const again = result(repeats.get(item.id) ?? '', 'new post');
+    const repeated = repeats.has(item.id) ? `${handedOut(item.id) ? 'handed out again (repeat)' : 'published again (repeat)'}${again ? `: ${again}` : ''}; original link kept` : '';
+    const detail = manual.has(item.id) ? 'needs a manual check before a retry' : repeated || (extra?.id === item.id ? 'extra publication, outside its date' : '') || (item.status === 'stale' ? 'publish time passed; move it to a new batch' : item.status === 'manual' ? 'handed out for manual posting' : cell(item.error));
     lines.push(`| \`${cell(item.id)}\` | ${cell(item.type)} | ${item.status} | ${cell(item.when)} | ${link} | ${detail} |`);
   }
   if (notes.length) lines.push('', ...notes.map((note) => `- ${cell(note, 200)}`));

@@ -303,6 +303,7 @@ flowchart LR
   pub -->|"Instagram, LinkedIn, X, Threads,<br/>manual mode"| appr["Recorded as approved"]
   sweep["Scheduled publish runs"] --> due["Publish due items (manual mode:<br/>send them to Slack), save state"]
   appr --> due
+  issue -->|"/publicar id, /republicar id<br/>(approved batch)"| now["Publish one item now<br/>or again as a new post"]
   sch --> live["Scheduled live check:<br/>mark published"]
 ```
 
@@ -343,4 +344,4 @@ calls `release.yml` with `update-major-tag: true`. Details: [Release Note](workf
 | PR comment | `<!-- quality-join head=<sha> ... -->`, `<!-- merge-decision redecide -->` | Quality join, `/ai-resume merge-decision` | Quality join, Merge Decision |
 | PR comment | `<!-- pr-fix round=N head=<sha> -->`, `<!-- pr-fix resumed -->` | PR Fix, `/ai-resume pr-fix` | PR Fix, Merge Decision, Quality failure |
 | PR comment | `<!-- quality-failure dispatched head=<sha> -->`, `<!-- quality-failure handoff head=<sha> -->` | Quality failure | Quality failure, Merge Decision (a dispatched pass is waited for) |
-| Review issue body | `<!-- social-content:batch platform=<p> batch=<id> revision=<n> -->` and the manifest marker | Social content agents and publishers | `/adjust`, `/aprove`, scheduled publish runs |
+| Review issue body | `<!-- social-content:batch platform=<p> batch=<id> revision=<n> -->` and the manifest marker | Social content agents and publishers | `/adjust`, `/aprove`, `/publicar`, `/republicar`, scheduled publish runs |

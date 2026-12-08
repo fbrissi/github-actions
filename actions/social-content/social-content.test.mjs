@@ -15,7 +15,10 @@ import {
   isDate,
   isPublishable,
   isRepoPath,
+  itemArgument,
+  itemDecision,
   oauthHint,
+  runRepeats,
   loggedIds,
   mergeState,
   parseHeader,
@@ -362,5 +365,50 @@ describe('summarize manual hand-overs', () => {
     assert.match(result.body, /\| `a` \| photo \| manual \| .* \| handed out for manual posting \|/);
     assert.equal(result.complete, true);
     assert.match(adjustLock(manifest), /a \(manual\)/);
+  });
+});
+
+describe('item commands', () => {
+  const approved = manifestOf({ approval: { status: 'approved', revision: 1 }, state: { a: { status: 'published', url: 'u1' }, b: { status: 'scheduled' } } });
+
+  it('reads the item id after the command', () => {
+    assert.equal(itemArgument('/publicar a-1.', '/publicar'), 'a-1');
+    assert.equal(itemArgument('/Republicar  b please\nmore', '/republicar'), 'b');
+    assert.equal(itemArgument('/publicar', '/publicar'), '');
+    assert.equal(itemArgument('/republicar a', '/publicar'), '');
+  });
+
+  it('allows publishing now a pending, failed, or natively scheduled item of an approved batch', () => {
+    assert.equal(itemDecision({ manifest: approved, item: 'b' }).allowed, true);
+    assert.equal(itemDecision({ manifest: { ...approved, state: { b: { status: 'failed' } } }, item: 'b' }).allowed, true);
+    assert.match(itemDecision({ manifest: approved, item: 'a' }).reason, /already published\. Use `\/republicar a`/);
+    assert.match(itemDecision({ manifest: { ...approved, state: { a: { status: 'manual' } } }, item: 'a' }).reason, /already handed out/);
+  });
+
+  it('allows repeating a published or handed-out item only', () => {
+    assert.equal(itemDecision({ manifest: approved, item: 'a', repeat: true }).allowed, true);
+    assert.match(itemDecision({ manifest: approved, item: 'b', repeat: true, commands: { publish: '/now' } }).reason, /`b` is scheduled, not published.*`\/now b`/);
+  });
+
+  it('refuses an unapproved batch, another revision, a missing or unknown item, and a bad id', () => {
+    assert.match(itemDecision({ manifest: manifestOf(), item: 'a', commands: { approve: '/ok' } }).reason, /not approved yet\. Approve it with `\/ok` first/);
+    assert.equal(itemDecision({ manifest: approved, header: { revision: 2 }, item: 'b' }).allowed, false);
+    assert.match(itemDecision({ manifest: approved, item: 'zz' }).reason, /not an item of this batch \(items: `a`, `b`\)/);
+    assert.match(itemDecision({ manifest: { ...approved, state: { b: { status: 'unknown' } } }, item: 'b' }).reason, /may already be live/);
+    assert.match(itemDecision({ manifest: approved, item: 'a b' }).reason, /name one item id/);
+  });
+
+  it('finds the repetitions of a run in the history, else in the publisher log', () => {
+    const before = manifestOf({ state: { a: { status: 'published', history: [{ url: 'old', trigger: 'repeat' }] } } });
+    const after = { ...before, state: { a: { status: 'published', history: [{ url: 'old', trigger: 'repeat' }, { url: 'new', trigger: 'repeat' }] } } };
+    assert.deepEqual([...runRepeats({ manifest: after, before })], [['a', 'new']]);
+    assert.deepEqual([...runRepeats({ manifest: before, before, log: 'repeat: b https://x/2\n' })], [['b', 'https://x/2']]);
+  });
+
+  it('counts a repetition as a change of the state', () => {
+    const before = manifestOf({ state: { a: { status: 'published' } } });
+    const after = { ...before, state: { a: { status: 'published', history: [{ url: 'new', trigger: 'repeat' }] } } };
+    assert.equal(summarize({ manifest: after, before }).changed, true);
+    assert.equal(summarize({ manifest: before, before }).changed, false);
   });
 });

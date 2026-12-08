@@ -112,6 +112,7 @@ jobs:
 | `google-drive-client-id` | `GOOGLE_DRIVE_CLIENT_ID` variable, then secret | Google OAuth client ID of the Drive app. |
 | `azure-speech-region` | `AZURE_SPEECH_REGION` variable | Azure AI Speech region (for example `eastus`) for the `azure` TTS engine of `video-shorts`. |
 | `slack-approval-channel` | `SLACK_APPROVAL_CHANNEL` variable | Slack channel ID of the review messages ([Slack](#slack)); empty turns them off. |
+| `slack-media-max-mb` | `SLACK_MEDIA_MAX_MB` variable, then `50` | Largest image or video attached to a Slack message; a larger one gets a Drive link. |
 | `environment` | `""` | Environment of the platform jobs. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label; needs Docker, apt, and Python 3.10+. |
 
@@ -157,7 +158,7 @@ jobs:
 
 Inputs: `command` (default `/adjust`, keep it equal to `review.commands.adjust`), and `profile`, `label`, `drive-root`,
 `instructions`, `video`, `extra-skills`, `skills-ref`, the harness and model inputs, `timeout-minutes` (60),
-`job-timeout-minutes` (90), `agent-client-id`, `google-drive-client-id`, `slack-approval-channel`, `environment`, and
+`job-timeout-minutes` (90), `agent-client-id`, `google-drive-client-id`, `slack-approval-channel`, `slack-media-max-mb`, `environment`, and
 `runs-on`, as in Generate. Secrets: the same as Generate. A new revision gets its own Slack review message.
 
 ## Publish
@@ -170,7 +171,7 @@ next scheduled run, Facebook and YouTube ones by a manual run or a new `/aprove`
 runs wrote, as described above. When it fails, or the batch moved to a new revision, the report says the state was not
 saved and neither confirms an approval nor closes the issue; fix it before publishing again. Scheduled runs download the batch media from Drive before the publisher decides what is due, so keep video
 batches and the sweep frequency within `job-timeout-minutes`.
-It has three entry points:
+It has these entry points:
 
 - **Approval** (`issue_comment` starting with `command`, default `/aprove`): the gate, then
   `review-batch.mjs approve`, which also requires the comment to be newer than the last revision comment and the body
@@ -188,6 +189,18 @@ It has three entry points:
   still not live an hour after its time is reported once to the published channel. The check never publishes.
 - **Manual runs** (`issue` set): publish an approved issue again, with `retry` for Facebook or YouTube items left
   `unknown` once you checked they are not live.
+- **One item now or again** (`publish-command <id>` / `republish-command <id>` comments, default `/publicar <id>` and
+  `/republicar <id>`, or a manual run with `issue`, `item`, and `repeat`): `/publicar` publishes one item of an
+  approved batch now, outside its date or cadence (an extra publication; Facebook and YouTube publish it at once instead
+  of scheduling, or publish their scheduled post now); `/republicar` publishes an item that is already `published` (or
+  handed out in manual mode) again as a new post, keeping the original link and adding the repetition to the item's
+  history. The same permission rule as `/aprove`; the batch must be approved at its current revision, the item must
+  exist and not be `unknown`, and a closed review issue is accepted. A refused command gets a reply on the issue (a
+  refused manual run fails with the reason). It works on every platform: X runs in the X concurrency group and saves
+  the rotated token, Threads refreshes its token as usual, and a platform in manual mode hands the item to the Slack
+  manual channel (marked extra or repeat). The issue comment and the published Slack message say whether it was an
+  extra or a repeated publication; a repetition shows the new post and the original link. The publisher contract
+  (`--item`, `--repeat`) needs an ai-skills release with fbrissi/ai-skills#56 (v1.1.0).
 
 Each run comments the item table on the issue (scheduled runs only when something changed or failed) and closes the
 issue when every item is scheduled, published, or stale (`publish_at` already passed; move it to a new batch).
@@ -211,6 +224,15 @@ on:
         description: Facebook or YouTube item ids to retry after a manual check.
         required: false
         type: string
+      item:
+        description: Item id to publish now (outside its date), or again with repeat.
+        required: false
+        type: string
+      repeat:
+        description: Publish the already published item again as a new post.
+        required: false
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -219,7 +241,9 @@ jobs:
     if: >-
       ${{ github.event_name != 'issue_comment'
       || (!github.event.issue.pull_request
-      && startsWith(github.event.comment.body, '/aprove')
+      && (startsWith(github.event.comment.body, '/aprove')
+      || startsWith(github.event.comment.body, '/publicar')
+      || startsWith(github.event.comment.body, '/republicar'))
       && contains(github.event.issue.labels.*.name, 'marketing-content')
       && github.event.comment.user.type != 'Bot'
       && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) }}
@@ -230,6 +254,8 @@ jobs:
     with:
       issue: ${{ inputs.issue }}
       retry: ${{ inputs.retry }}
+      item: ${{ inputs.item }}
+      repeat: ${{ inputs.repeat || false }}
     secrets:
       GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
       GOOGLE_DRIVE_REFRESH_TOKEN: ${{ secrets.GOOGLE_DRIVE_REFRESH_TOKEN }}
@@ -243,8 +269,12 @@ jobs:
 | Input | Default | Description |
 |---|---|---|
 | `command` | `/aprove` | Approve command; keep it equal to `review.commands.approve`. |
+| `publish-command` | `/publicar` | Publish-now command (`<command> <item id>`); keep it equal to `review.commands.publish`. |
+| `republish-command` | `/republicar` | Publish-again command (`<command> <item id>`); keep it equal to `review.commands.republish`. |
 | `issue` | `""` | Manual run: the approved issue to publish again. |
 | `retry` | `""` | Manual run: comma-separated Facebook or YouTube item ids passed as `--retry`. |
+| `item` | `""` | Manual run with `issue`: the item to publish now (`--item`), whatever its date. |
+| `repeat` | `false` | Manual run with `issue` and `item`: publish that published item again as a new post (`--repeat`). |
 | `scheduled-platform` | `instagram` | Platform the scheduled runs work on, one scheduled caller each: `instagram`, `linkedin`, `x`, `threads` (publish), any platform in manual mode (hand over), `facebook` or `youtube` (live check). |
 | `instagram-max` | `1` | Instagram items per batch and run. |
 | `linkedin-max` | `1` | LinkedIn items per batch and run. |
@@ -252,6 +282,7 @@ jobs:
 | `threads-user-id` | `THREADS_USER_ID` variable, then secret | Threads user ID of the publishing account. |
 | `secrets-app-client-id` | `SECRETS_APP_CLIENT_ID` variable | GitHub App that saves the rotated `X_REFRESH_TOKEN` ([X](#x)); required for X. |
 | `slack-approval-channel`, `slack-published-channel`, `slack-manual-channel` | `SLACK_APPROVAL_CHANNEL`, `SLACK_PUBLISHED_CHANNEL`, `SLACK_MANUAL_CHANNEL` variables | Slack channel IDs ([Slack](#slack)); empty turns each off. |
+| `slack-media-max-mb` | `SLACK_MEDIA_MAX_MB` variable, then `50` | Largest image or video attached to a published-channel message; a larger one gets a Drive link. |
 | `instagram-media-prefix` | `marketing/instagram/{date}/{id}/` | R2 key prefix of the Instagram media. |
 | `profile`, `label`, `skills-ref` | as in Generate | Profile, label, and ai-skills ref. |
 | `facebook-page-id` | `FACEBOOK_PAGE_ID` | Page of the Facebook posts and of the linked Instagram account. |
@@ -378,7 +409,7 @@ jobs:
 ```
 
 Pass the X and Threads secrets (and `SECRETS_APP_PRIVATE_KEY`) to the approval comment caller too when it should
-handle manual runs of those batches; an approval itself only records the batch.
+handle manual runs, `/publicar`, or `/republicar` of those batches; an approval itself only records the batch.
 
 ## Manual publishing mode
 
@@ -408,12 +439,26 @@ and pass the channel **IDs** (`C0123456789`, not names; file uploads need the ID
 
 | Channel | Input / variable | Workflows | Messages |
 |---|---|---|---|
-| Approval | `slack-approval-channel` / `SLACK_APPROVAL_CHANNEL` | generate, adjust, publish | One message per review issue when a batch or a new `/adjust` revision is ready: platform, batch week, revision, item ids with captions, the review issue and Drive folder links, the commands, and the item thumbnails in the thread. Approval stays on the issue; when `/aprove` succeeds, the message of that revision is edited to say who approved it. A hidden comment on the issue records the message. |
-| Published | `slack-published-channel` / `SLACK_PUBLISHED_CHANNEL` | publish | One message per item when it goes live (platform, time, title or first line, post link), confirmed for natively scheduled items by the live check; one per item that fails, may be live (`unknown`), or did not go live an hour after its time; one for a run that failed without any item recording the error; one when X needs a new authorization; and the Threads token notices (refreshed but not saved, expiring within 7 days). |
+| Approval | `slack-approval-channel` / `SLACK_APPROVAL_CHANNEL` | generate, adjust, publish | One message per review issue when a batch or a new `/adjust` revision is ready: platform, batch week, revision, item ids with captions, the review issue and Drive folder links, the commands, and the items' images and videos in the message itself ([media](#media-in-messages)). Approval stays on the issue; when `/aprove` succeeds, the message of that revision is edited to say who approved it. A hidden comment on the issue records the message. |
+| Published | `slack-published-channel` / `SLACK_PUBLISHED_CHANNEL` | publish | One message per item when it goes live (platform, time, title or first line, post link, and its images and videos in the message), marked as an extra publication when `/publicar` published it outside its date; one when `/republicar` published it again (the new post and the original link); confirmed for natively scheduled items by the live check; one per item that fails, may be live (`unknown`), or did not go live an hour after its time; one for a run that failed without any item recording the error; one when X needs a new authorization; and the Threads token notices (refreshed but not saved, expiring within 7 days). |
 | Manual | `slack-manual-channel` / `SLACK_MANUAL_CHANNEL` | publish | The ready-to-paste package of each due item of a platform in manual mode. |
 
 Slack errors on the approval and published channels only add a warning to the run; a failed manual hand-over fails
 the run so the item is retried.
+
+### Media in messages
+
+The review and published messages show the images and videos in the message itself, so nobody opens a thread to see
+them, while the message stays a normal bot message that the approval can edit: the workflow posts the text with
+`chat.postMessage` (its `ts` is recorded on the issue), uploads each file privately with `files.getUploadURLExternal`
+and `files.completeUploadExternal` without a channel, then attaches them with `chat.update` and `file_ids`. The approval
+edit passes the same file ids again (and retries with the text only if Slack refuses). Sharing the files with
+`channel_id` and `initial_comment` instead was not used: Slack does not document a message `ts` in that response, and
+reading it back would need extra scopes. Up to 10 files go in the message; more, or all when the attach fails, go to
+its thread. A file over `slack-media-max-mb` (input or `SLACK_MEDIA_MAX_MB` variable, default 50 MB, well under Slack's
+limit) is not uploaded; the message names the item with its Drive link. Published messages use the media the run
+downloaded from Drive (natively scheduled items confirmed live by the check carry text only). The bot scopes stay
+`chat:write` and `files:write`.
 
 All three workflows need `contents: read` and `issues: write` on the caller job. With a GitHub App
 (`agent-client-id` and `AGENT_APP_PRIVATE_KEY`, `Contents` read and `Issues` read and write) the comments and issues

@@ -99,7 +99,12 @@ on:
         type: string
         default: ""
       slack-approval-channel:
-        description: Slack channel ID that gets one message per review issue (batch week, captions, thumbnails, Drive and issue links). Empty uses the `SLACK_APPROVAL_CHANNEL` variable; without it (or the `SLACK_BOT_TOKEN` secret) nothing is sent.
+        description: Slack channel ID that gets one message per review issue (batch week, captions, the item images and videos in the message, Drive and issue links). Empty uses the `SLACK_APPROVAL_CHANNEL` variable; without it (or the `SLACK_BOT_TOKEN` secret) nothing is sent.
+        required: false
+        type: string
+        default: ""
+      slack-media-max-mb:
+        description: Largest image or video, in MB, attached to the Slack review message; a larger one gets a Drive link instead. Empty uses the `SLACK_MEDIA_MAX_MB` variable, then 50.
         required: false
         type: string
         default: ""
@@ -369,3 +374,4 @@ jobs:
           issues: ${{ steps.open.outputs.opened }} ${{ steps.open.outputs.tracked }}
           profile: ${{ inputs.profile }}
           slack-approval-channel: ${{ inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL }}
+          slack-media-max-mb: ${{ inputs.slack-media-max-mb || vars.SLACK_MEDIA_MAX_MB }}

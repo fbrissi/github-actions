@@ -1,7 +1,7 @@
 // Optional Slack notifications of the social content workflows: a small Web API client (bot token, `chat.postMessage`,
-// `chat.update`, and the `files.getUploadURLExternal` / `files.completeUploadExternal` upload flow) and the pure
-// message builders. The token never leaves the Authorization header and never appears in errors or logs.
-import { PLATFORM_NAMES } from './social-content.mjs';
+// `chat.update` with `file_ids`, and the `files.getUploadURLExternal` / `files.completeUploadExternal` upload flow) and
+// the pure message builders. Scopes: `chat:write` and `files:write` only. The token never leaves the Authorization header and never appears in errors or logs.
+import { PLATFORM_NAMES, addedHistory } from './social-content.mjs';
 
 export class SlackError extends Error {}
 
@@ -39,11 +39,15 @@ export function createSlack({ token, channel, fetch = globalThis.fetch, api = AP
       const data = await call('chat.postMessage', { channel, text, thread_ts: threadTs, unfurl_links: false, unfurl_media: false });
       return { channel: data.channel ?? channel, ts: data.ts };
     },
-    async update(ts, text, { channel: target = channel } = {}) {
-      await call('chat.update', { channel: target, ts, text });
+    /** Edits a message of the bot; `fileIds` (uploaded with `share: false`) are attached to the message itself. */
+    async update(ts, text, { channel: target = channel, fileIds } = {}) {
+      await call('chat.update', { channel: target, ts, text, ...(fileIds?.length ? { file_ids: fileIds } : {}) });
     },
-    /** Uploads bytes to the channel (in a thread when `threadTs` is set): get an upload URL, send, complete. */
-    async upload({ bytes, filename, title, threadTs, comment }) {
+    /**
+     * Uploads bytes: get an upload URL, send, complete. Shared to the channel (in a thread when `threadTs` is set), or,
+     * with `share: false`, kept private to the bot until `update` attaches it to a message.
+     */
+    async upload({ bytes, filename, title, threadTs, comment, share = true }) {
       const { upload_url: url, file_id: id } = await call('files.getUploadURLExternal', { filename, length: bytes.length }, { form: true });
       let sent;
       try {
@@ -54,9 +58,9 @@ export function createSlack({ token, channel, fetch = globalThis.fetch, api = AP
       if (!sent.ok) throw new SlackError(`Slack file upload failed: HTTP ${sent.status}`);
       await call('files.completeUploadExternal', {
         files: JSON.stringify([{ id, title: title ?? filename }]),
-        channel_id: channel,
-        thread_ts: threadTs,
-        initial_comment: comment
+        channel_id: share ? channel : undefined,
+        thread_ts: share ? threadTs : undefined,
+        initial_comment: share ? comment : undefined
       }, { form: true });
       return id;
     }
@@ -111,7 +115,7 @@ export function driveFolders(manifest) {
  * The approval-channel message of one review issue: batch week, revision, issue and Drive links, the commands, and
  * each item's caption. `approval` (`{by, revision}`) marks it approved.
  */
-export function reviewMessage({ manifest, issueUrl, issueNumber, commands = {}, approval = null }) {
+export function reviewMessage({ manifest, issueUrl, issueNumber, commands = {}, approval = null, large = [] }) {
   const name = nameOf(manifest?.platform);
   const revision = manifest?.review?.revision ?? 1;
   const lines = [];
@@ -122,6 +126,8 @@ export function reviewMessage({ manifest, issueUrl, issueNumber, commands = {}, 
   if (folders.length) links.push(`Drive: ${folders.map((folder) => link(folder.url, folder.label)).join(', ')}`);
   lines.push(links.join(' | '));
   if (!approval) lines.push(`Approve with \`${escape(commands.approve ?? '/aprove')}\` or ask for changes with \`${escape(commands.adjust ?? '/adjust')} <id>: <change>\` on the issue.`);
+  const tooLarge = largeNote(manifest, large);
+  if (tooLarge) lines.push(tooLarge);
   const head = lines.join('\n');
   const items = (manifest?.items ?? []).map((item) => {
     const when = item.publish_at ?? item.date ?? '';
@@ -140,23 +146,42 @@ export function reviewMessage({ manifest, issueUrl, issueNumber, commands = {}, 
   return body;
 }
 
-/** Hidden issue comment that records where the review message of a revision was posted, so an approval can mark it. */
-export const REVIEW_MARKER = /<!-- social-content:slack-review channel=([A-Za-z0-9_-]+) ts=([0-9.]+) revision=(\d+) -->/;
-export const reviewMarker = ({ channel, ts, revision }) => `<!-- social-content:slack-review channel=${channel} ts=${ts} revision=${revision} -->`;
+/** A link to where an item too large for Slack can be seen: its media's Drive link, else the item's Drive folder. */
+export function driveLink(item) {
+  const media = (item?.media ?? []).map((entry) => entry?.drive?.url ?? entry?.drive_url ?? entry?.url).find((url) => /^https?:\/\//.test(String(url ?? '')));
+  return media ?? item?.drive?.folder_url ?? '';
+}
+
+/** One line naming the items whose media is over the Slack size cap, each with its Drive link. */
+export function largeNote(manifest, ids = []) {
+  const items = (manifest?.items ?? []).filter((item) => ids.includes(item.id));
+  if (!items.length) return '';
+  return `Too large for Slack, open on Drive: ${items.map((item) => `\`${escape(item.id)}\`${driveLink(item) ? ` ${link(driveLink(item), 'Drive')}` : ''}`).join(', ')}`;
+}
+
+/**
+ * Hidden issue comment that records where the review message of a revision was posted, so an approval can mark it:
+ * the files attached to the message (`files`) and the items too large for Slack (`large`) are kept so the edit
+ * shows the same message.
+ */
+export const REVIEW_MARKER = /<!-- social-content:slack-review channel=([A-Za-z0-9_-]+) ts=([0-9.]+) revision=(\d+)(?: files=([A-Za-z0-9,]*))?(?: large=([A-Za-z0-9._,-]*))? -->/;
+export const reviewMarker = ({ channel, ts, revision, files = [], large = [] }) => `<!-- social-content:slack-review channel=${channel} ts=${ts} revision=${revision}${files.length ? ` files=${files.join(',')}` : ''}${large.length ? ` large=${large.join(',')}` : ''} -->`;
 
 /** The last review marker of a revision in a list of issue comments, or null. */
 export function findReviewMarker(comments, revision) {
   let found = null;
+  const list = (text) => String(text ?? '').split(',').filter(Boolean);
   for (const comment of comments ?? []) {
     const match = REVIEW_MARKER.exec(String(comment?.body ?? ''));
-    if (match && Number(match[3]) === Number(revision)) found = { channel: match[1], ts: match[2], revision: Number(match[3]) };
+    if (match && Number(match[3]) === Number(revision)) found = { channel: match[1], ts: match[2], revision: Number(match[3]), files: list(match[4]), large: list(match[5]) };
   }
   return found;
 }
 
 /**
- * Published-channel events of one run: each item whose status changed to `published`, `failed`, or `unknown`, and each
- * item whose live check newly reported it missing. Manual hand-overs (`manual`) go to the manual channel instead.
+ * Published-channel events of one run: each item whose status changed to `published`, `failed`, or `unknown`, each
+ * item published again (`repeated`: a `trigger: "repeat"` history entry the run added), and each item whose live check
+ * newly reported it missing. Manual hand-overs (`manual`) go to the manual channel instead.
  */
 export function transitions(before, manifest) {
   const events = [];
@@ -164,7 +189,10 @@ export function transitions(before, manifest) {
     const entry = manifest.state?.[item.id];
     const previous = before?.state?.[item.id];
     if (!entry) continue;
-    if (entry.status !== previous?.status) {
+    const repeat = addedHistory(previous, entry).filter((added) => !added?.trigger || added.trigger === 'repeat').at(-1);
+    if (repeat && entry.status !== 'manual') {
+      events.push({ kind: 'repeated', item, entry, repeat });
+    } else if (entry.status !== previous?.status) {
       if (entry.status === 'published') events.push({ kind: 'published', item, entry });
       else if (entry.status === 'failed' || entry.status === 'unknown') events.push({ kind: entry.status, item, entry });
     } else if (entry.extra?.live_alert_at && !previous?.extra?.live_alert_at) {
@@ -174,16 +202,27 @@ export function transitions(before, manifest) {
   return events;
 }
 
-/** One published-channel message: an item went live, failed, may be live, or did not go live. */
-export function eventMessage({ platform, event, issueUrl, issueNumber, runUrl = '' }) {
+/**
+ * One published-channel message: an item went live (`extra` when it was published now, outside its date), was
+ * published again (`repeated`, with the new and the original link), failed, may be live, or did not go live. `large`
+ * names an item whose media is over the Slack size cap (a Drive link instead of the files).
+ */
+export function eventMessage({ platform, event, issueUrl, issueNumber, runUrl = '', large = false }) {
   const name = escape(nameOf(platform));
   const { item, entry } = event;
   const id = `\`${escape(item.id)}\``;
   const issue = link(issueUrl, `issue #${issueNumber}`);
   const run = runUrl ? ` | ${link(runUrl, 'run')}` : '';
+  const tooLarge = large ? `\n${largeNote({ items: [item] }, [item.id])}` : '';
+  if (event.kind === 'repeated') {
+    const fresh = /^https?:\/\//.test(String(event.repeat?.url ?? '')) ? ` | ${link(event.repeat.url, 'open new post')}` : event.repeat?.url ? ` | new post \`${escape(event.repeat.url)}\`` : '';
+    const original = entry.url ? ` | ${link(entry.url, 'original post')}` : '';
+    return `*${name}: published again (repeat)* ${id} (${escape(item.type ?? '')}) at ${escape(event.repeat?.published_at ?? event.repeat?.at ?? '')}\n${escape(headline(item))}\n${issue}${fresh}${original}${tooLarge}`;
+  }
   if (event.kind === 'published') {
     const post = entry.url ? ` | ${link(entry.url, 'open post')}` : '';
-    return `*${name}: published* ${id} (${escape(item.type ?? '')}) at ${escape(entry.at ?? entry.publish_at ?? '')}\n${escape(headline(item))}\n${issue}${post}`;
+    const what = event.extra ? 'published now (extra, outside its date)' : 'published';
+    return `*${name}: ${what}* ${id} (${escape(item.type ?? '')}) at ${escape(entry.at ?? entry.publish_at ?? '')}\n${escape(headline(item))}\n${issue}${post}${tooLarge}`;
   }
   if (event.kind === 'not-live') {
     return `*${name}: not live yet* ${id} was scheduled for ${escape(entry.publish_at ?? item.publish_at ?? '')} but the platform does not show it as live. Check it on ${name}.\n${escape(headline(item))}\n${issue}${run}`;
@@ -216,10 +255,11 @@ const block = (text) => `\`\`\`${escape(String(text ?? '').trim().replaceAll('``
  * Manual-channel message from an ai-skills manual package (`social-manual-package/v1`, written by the publisher in
  * manual mode): the text to paste, the self-reply (X), the link and where it goes, the AI label, and the issue link.
  */
-export function manualMessage({ pkg, issueUrl, issueNumber }) {
+export function manualMessage({ pkg, issueUrl, issueNumber, trigger = '' }) {
   const name = escape(nameOf(pkg.platform));
   const when = pkg.publish_at ?? `${pkg.date ?? ''} (next run)`;
-  const lines = [`*${name}: time to post* \`${escape(pkg.item_id)}\` (${escape(pkg.type ?? '')}), planned for ${escape(when)}. Post it by hand; the media follow in the thread.`];
+  const what = trigger === 'repeat' ? 'time to post again (repeat, a new post)' : trigger === 'extra' ? 'time to post now (extra, outside its date)' : 'time to post';
+  const lines = [`*${name}: ${what}* \`${escape(pkg.item_id)}\` (${escape(pkg.type ?? '')}), planned for ${escape(when)}. Post it by hand; the media follow in the thread.`];
   if (pkg.title) lines.push(`Title: ${escape(pkg.title)}`);
   if (pkg.text) lines.push(`Text to paste:\n${block(pkg.text)}`);
   if (pkg.reply) lines.push(`Then reply to your own post with:\n${block(pkg.reply)}`);

@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v2.2.0
+
+- **social-content-publish:** publish one approved item now or again (#71). New review-issue commands
+  `/publicar <id>` and `/republicar <id>` (new `publish-command` and `republish-command` inputs, equal to the profile's
+  `review.commands.publish` and `review.commands.republish`), with the same permission rule as `/aprove`, and new
+  manual-run inputs `item` and `repeat` (with `issue`). Publishing now is an extra publication outside the item's date
+  or cadence (Facebook and YouTube publish at once instead of scheduling); publishing again makes a new post, keeps the
+  original link, and adds the repetition to the item history. The batch must be approved at its current revision, the
+  item must exist and not be `unknown`, and a closed review issue is accepted; a refused command gets a reply on the
+  issue. Works on every platform, X (its concurrency group and token rotation) and Threads included, and in manual
+  mode (the package goes to the Slack manual channel, marked extra or repeat). The issue comment and the published
+  Slack message mark the item as an extra or repeated publication, with the new and the original link. Needs
+  fbrissi/ai-skills v1.1.0 (`--item`, `--repeat`; fbrissi/ai-skills#56). **Callers:** add the two commands to the
+  `issue_comment` filter of the publish caller (it usually checks only `startsWith(github.event.comment.body,
+  '/aprove')`) and, optionally, the `item` and `repeat` `workflow_dispatch` inputs; see
+  [docs/workflows/social-content.md](docs/workflows/social-content.md#publish).
+- **social-content-generate, social-content-adjust, social-content-publish:** the Slack review and published messages
+  carry the items' images and videos in the message itself instead of only in the thread: `chat.postMessage`, private
+  uploads, then `chat.update` with `file_ids`, so the message `ts` stays the bot's own and the approval mark still
+  edits it (keeping the files); files that cannot be attached go to the thread. New `slack-media-max-mb` input (or
+  `SLACK_MEDIA_MAX_MB` variable, default 50): a larger file gets a Drive link in the message. Scopes stay
+  `chat:write` and `files:write`.
+
 ## v2.1.0
 
 - **Changed (`ai-skills-ref`, `skills-ref`):** the default is the moving major tag `v1` of fbrissi/ai-skills (was `v0.25.0`), which fbrissi/ai-skills moves to every compatible release from v1.0.0, so callers that keep the default or pin `v1` no longer bump the ref per release. Release fbrissi/ai-skills v1.0.0 before this version. The input descriptions now allow a release tag such as `v1` or a commit SHA, never a branch. `docs/security.md`, the `skill-source` descriptions, and the `social-content` and `ai-harness` descriptions no longer call the default a pin; set an exact release such as `v1.0.0` or a SHA to freeze the skills.
