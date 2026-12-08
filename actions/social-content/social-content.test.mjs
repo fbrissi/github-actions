@@ -10,10 +10,8 @@ import {
   isCommand,
   issueDecision,
   liveCandidates,
-  manualDue,
   profileConfig,
   publishingMode,
-  todayIn,
   isDate,
   isPublishable,
   isRepoPath,
@@ -319,32 +317,6 @@ describe('profile publishing mode', () => {
   });
 });
 
-describe('manualDue', () => {
-  const now = Date.parse('2026-12-02T15:00:00Z');
-  const manifest = manifestOf({
-    timezone: 'America/Sao_Paulo',
-    items: [
-      { id: 'past', date: '2026-12-01', publish_at: null },
-      { id: 'today', date: '2026-12-02', publish_at: null },
-      { id: 'later', date: '2026-12-03', publish_at: null },
-      { id: 'timed', date: '2026-12-02', publish_at: '2026-12-02T11:00:00-03:00' },
-      { id: 'soon', date: '2026-12-02', publish_at: '2026-12-02T18:00:00-03:00' },
-      { id: 'sent', date: '2026-12-01', publish_at: null },
-      { id: 'unknown', date: '2026-12-01', publish_at: null }
-    ],
-    state: { sent: { status: 'published' }, unknown: { status: 'unknown' } }
-  });
-
-  it('hands over items whose publish_at passed or whose date came, never done or unknown ones', () => {
-    assert.deepEqual(manualDue(manifest, now).map((item) => item.id), ['past', 'today', 'timed']);
-  });
-
-  it('uses the batch time zone for the date', () => {
-    assert.equal(todayIn('America/Sao_Paulo', Date.parse('2026-12-03T01:00:00Z')), '2026-12-02');
-    assert.equal(todayIn('Not/AZone', Date.parse('2026-12-03T01:00:00Z')), '2026-12-03');
-  });
-});
-
 describe('live check selection', () => {
   const now = Date.parse('2026-12-02T15:00:00Z');
   const youtube = manifestOf({
@@ -383,10 +355,12 @@ describe('live check selection', () => {
 });
 
 describe('summarize manual hand-overs', () => {
-  it('shows an item sent to Slack for manual posting', () => {
-    const manifest = manifestOf({ platform: 'x', state: { a: { status: 'published', extra: { manual: 'slack' } } } });
+  it('counts an item handed out for manual posting as done', () => {
+    const manifest = manifestOf({ platform: 'x', state: { a: { status: 'manual', extra: { package: 'manual/a.json' } }, b: { status: 'manual' } } });
     const result = summarize({ manifest, before: manifestOf({ platform: 'x' }) });
     assert.match(result.body, /### X publishing/);
-    assert.match(result.body, /\| `a` \| photo \| published \| .* \| sent to Slack for manual posting \|/);
+    assert.match(result.body, /\| `a` \| photo \| manual \| .* \| handed out for manual posting \|/);
+    assert.equal(result.complete, true);
+    assert.match(adjustLock(manifest), /a \(manual\)/);
   });
 });

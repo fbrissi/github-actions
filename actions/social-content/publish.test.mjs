@@ -19,7 +19,7 @@ if (fail.includes(args[0]) || fail.includes(name.split('/')[0])) { process.stder
 const manifest = { platform: process.env.STUB_PLATFORM, items: [{ id: 'a' }], state: {} };
 if (args[0] === 'approve') writeFileSync(flag('--out'), JSON.stringify({ ...manifest, approval: { status: 'approved' } }));
 if (args[0] === 'marker') { readFileSync(args[1], 'utf8'); writeFileSync(flag('--out'), JSON.stringify(manifest)); }
-if (name.includes('-publish/')) { console.log(process.env.STUB_OUTPUT ?? 'scheduled: a 1'); appendFileSync(process.env.STUB_CALLS + '.env', JSON.stringify({ prefix: process.env.INSTAGRAM_MEDIA_PREFIX ?? null, limit: process.env.YOUTUBE_DAILY_UPLOAD_LIMIT ?? null }) + '\\n'); if (process.env.X_REFRESH_TOKEN_OUT) writeFileSync(process.env.X_REFRESH_TOKEN_OUT, 'rotated-token\\n'); process.exit(Number(process.env.STUB_PUBLISH ?? 0)); }
+if (name.includes('-publish/')) { console.log(process.env.STUB_OUTPUT ?? 'scheduled: a 1'); appendFileSync(process.env.STUB_CALLS + '.env', JSON.stringify({ prefix: process.env.INSTAGRAM_MEDIA_PREFIX ?? null, limit: process.env.YOUTUBE_DAILY_UPLOAD_LIMIT ?? null, refreshedAt: process.env.THREADS_TOKEN_REFRESHED_AT ?? null, threadsOut: process.env.THREADS_ACCESS_TOKEN_OUT ?? null }) + '\\n'); if (process.env.X_REFRESH_TOKEN_OUT) writeFileSync(process.env.X_REFRESH_TOKEN_OUT, 'rotated-token\\n'); if (process.env.THREADS_ACCESS_TOKEN_OUT) writeFileSync(process.env.THREADS_ACCESS_TOKEN_OUT, 'threads-token\\n'); process.exit(Number(process.env.STUB_PUBLISH ?? 0)); }
 `;
 
 function setup(platform) {
@@ -59,7 +59,7 @@ describe('publish.sh', () => {
       'youtube-publish/scripts/publish-youtube.mjs ' + join(result.work, 'manifest.json')
     ]);
     assert.deepEqual(result.calls[2].slice(2), ['--execute']);
-    assert.deepEqual(JSON.parse(readFileSync(join(result.work, '..', '..', 'calls.env'), 'utf8')), { prefix: null, limit: null });
+    assert.deepEqual(JSON.parse(readFileSync(join(result.work, '..', '..', 'calls.env'), 'utf8')), { prefix: null, limit: null, refreshedAt: null, threadsOut: null });
     assert.match(readFileSync(join(result.work, 'publisher.log'), 'utf8'), /scheduled: a 1/);
     assert.equal(JSON.parse(readFileSync(join(result.work, 'before.json'), 'utf8')).approval.status, 'approved');
   });
@@ -173,12 +173,31 @@ describe('publish.sh', () => {
     assert.match(output, /^recorded=true$/m);
   });
 
-  it('hands a manual sweep to Slack instead of the publisher, and fails clearly without Slack', () => {
+  it('fails a manual sweep without Slack before the publisher hands anything out', () => {
     const { dir, run } = setup('linkedin');
     const result = run({ SOCIAL_MODE: 'sweep', SOCIAL_PROFILE: withProfile(dir, { platforms: { linkedin: { publishing: 'manual' } } }) });
     assert.equal(result.status, 1);
-    assert.deepEqual(result.calls.map(([name, command]) => `${name} ${command}`), ['social-review/scripts/review-batch.mjs marker', 'social-review/scripts/review-batch.mjs fetch']);
-    assert.match(readFileSync(join(result.work, 'publisher.log'), 'utf8'), /manual publishing mode, which needs the SLACK_BOT_TOKEN secret/);
+    assert.deepEqual(result.calls.map(([name, command]) => `${name} ${command}`), ['social-review/scripts/review-batch.mjs marker']);
+    assert.match(readFileSync(join(result.work, 'publisher.log'), 'utf8'), /manual publishing mode, which needs the SLACK_BOT_TOKEN secret and the slack-manual-channel input\. Nothing was handed out\./);
+  });
+
+  it('runs the publisher in manual mode, then delivers its packages, with no X secrets App needed', () => {
+    const { dir, run } = setup('x');
+    const result = run({ SOCIAL_MODE: 'sweep', SLACK_BOT_TOKEN: 'xoxb-test', SOCIAL_SLACK_MANUAL_CHANNEL: 'C3', SOCIAL_RETRY: 'a', SOCIAL_PROFILE: withProfile(dir, { platforms: { x: { publishing: 'manual' } } }) });
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.equal(result.calls[2][0], 'x-publish/scripts/publish-x.mjs');
+    assert.deepEqual(result.calls[2].slice(2), ['--execute', '--max', '1', '--manual', '--package-dir', join(result.work, 'manual')]);
+    assert.match(result.stdout, /manual publishing mode; retry is ignored/);
+  });
+
+  it('lets Threads refresh its token only with a secrets App, and drops an empty refresh time', () => {
+    const plain = setup('threads').run({ SOCIAL_MODE: 'sweep', THREADS_TOKEN_REFRESHED_AT: '' });
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(join(plain.work, '..', '..', 'calls.env'), 'utf8')), { prefix: null, limit: null, refreshedAt: null, threadsOut: null });
+    const writer = setup('threads').run({ SOCIAL_MODE: 'sweep', SOCIAL_SECRETS_WRITER: 'true', THREADS_TOKEN_REFRESHED_AT: '2026-12-01T10:00:00Z' });
+    assert.equal(writer.status, 0, writer.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(join(writer.work, '..', '..', 'calls.env'), 'utf8')), { prefix: null, limit: null, refreshedAt: '2026-12-01T10:00:00Z', threadsOut: join(writer.work, 'threads-access-token') });
+    assert.match(writer.stdout, /^::add-mask::threads-token$/m);
   });
 
   it('refuses an unknown publishing mode before publishing', () => {
@@ -223,6 +242,15 @@ describe('rotate-secret.sh', () => {
     return { dir, file, run };
   };
 
+  it('only warns when an optional value cannot be saved', () => {
+    const { dir, file, run } = setupRotate(1);
+    writeFileSync(file, 'threads-token');
+    const result = run({ SOCIAL_SECRET_NAME: 'THREADS_ACCESS_TOKEN', SOCIAL_SECRET_OPTIONAL: 'true' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /::warning::THREADS_ACCESS_TOKEN was refreshed but the repository secret could not be written.*keeps working until it expires/);
+    assert.match(readFileSync(join(dir, 'output'), 'utf8'), /^rotated=failed$/m);
+  });
+
   it('saves the rotated value through stdin, masks it, and deletes the file', () => {
     const { dir, file, run } = setupRotate();
     writeFileSync(file, 'new-refresh\n');
@@ -245,7 +273,7 @@ describe('rotate-secret.sh', () => {
   });
 
   it('fails loudly when the value cannot be saved', () => {
-    for (const [ghStatus, env, message] of [[0, { GH_TOKEN: '' }, /no GitHub App token with Secrets write/], [1, {}, /could not be saved to the repository secret/]]) {
+    for (const [ghStatus, env, message] of [[0, { GH_TOKEN: '' }, /no GitHub App token with Secrets write/], [1, {}, /::error::X_REFRESH_TOKEN was rotated but the repository secret could not be written/]]) {
       const { dir, file, run } = setupRotate(ghStatus);
       writeFileSync(file, 'new-refresh');
       const result = run(env);
@@ -258,5 +286,38 @@ describe('rotate-secret.sh', () => {
   it('rejects an invalid secret name', () => {
     const { run } = setupRotate();
     assert.equal(run({ SOCIAL_SECRET_NAME: 'x; rm' }).status, 1);
+  });
+});
+
+describe('secret-age.sh', () => {
+  const age = join(fileURLToPath(new URL('.', import.meta.url)), 'secret-age.sh');
+  const runAge = (answer, env = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), 'social-age-'));
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'gh'), `#!/usr/bin/env bash\necho "$*" >> "${dir}/gh.args"\n${answer}\n`);
+    chmodSync(join(bin, 'gh'), 0o755);
+    const result = spawnSync('bash', [age], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_REPO: 'octo/app', GH_TOKEN: 'app-token', SOCIAL_SECRET_NAME: 'THREADS_ACCESS_TOKEN', GITHUB_OUTPUT: join(dir, 'output'), ...env } });
+    const output = existsSync(join(dir, 'output')) ? readFileSync(join(dir, 'output'), 'utf8') : '';
+    return { ...result, output, args: existsSync(join(dir, 'gh.args')) ? readFileSync(join(dir, 'gh.args'), 'utf8').trim() : '' };
+  };
+
+  it('reads the update time of the secret metadata and the days left of a 60-day token', () => {
+    const updated = new Date(Date.now() - 50.5 * 86400000).toISOString();
+    const result = runAge(`echo '${updated}'`);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.args, 'api repos/octo/app/actions/secrets/THREADS_ACCESS_TOKEN --jq .updated_at');
+    assert.match(result.output, new RegExp(`^updated-at=${updated}$`, 'm'));
+    assert.match(result.output, /^days-left=9$/m);
+  });
+
+  it('leaves the age unknown, with a warning, when it cannot be read', () => {
+    for (const [answer, env] of [['exit 1', {}], ['echo nonsense', {}], ['echo x', { GH_TOKEN: '' }]]) {
+      const result = runAge(answer, env);
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /::warning::/);
+      assert.match(result.output, /^updated-at=$/m);
+      assert.match(result.output, /^days-left=$/m);
+    }
   });
 });

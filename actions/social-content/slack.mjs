@@ -155,8 +155,8 @@ export function findReviewMarker(comments, revision) {
 }
 
 /**
- * Published-channel events of one run: each item whose status changed to `published` (manual hand-overs excluded),
- * `failed`, or `unknown`, and each item whose live check newly reported it missing.
+ * Published-channel events of one run: each item whose status changed to `published`, `failed`, or `unknown`, and each
+ * item whose live check newly reported it missing. Manual hand-overs (`manual`) go to the manual channel instead.
  */
 export function transitions(before, manifest) {
   const events = [];
@@ -165,7 +165,7 @@ export function transitions(before, manifest) {
     const previous = before?.state?.[item.id];
     if (!entry) continue;
     if (entry.status !== previous?.status) {
-      if (entry.status === 'published' && !entry.extra?.manual) events.push({ kind: 'published', item, entry });
+      if (entry.status === 'published') events.push({ kind: 'published', item, entry });
       else if (entry.status === 'failed' || entry.status === 'unknown') events.push({ kind: entry.status, item, entry });
     } else if (entry.extra?.live_alert_at && !previous?.extra?.live_alert_at) {
       events.push({ kind: 'not-live', item, entry });
@@ -202,16 +202,30 @@ export function runFailureMessage({ platform, issueUrl, issueNumber, runUrl = ''
   return lines.join('\n');
 }
 
-/** Manual-channel message: the ready-to-paste text (in a code block), title, UTM link, and the issue link. */
-export function manualMessage({ platform, item, text, issueUrl, issueNumber }) {
-  const name = escape(nameOf(platform));
-  const when = item.publish_at ?? item.date ?? '';
-  const lines = [`*${name}: time to post* \`${escape(item.id)}\` (${escape(item.type ?? '')}), planned for ${escape(when)}. Post it by hand; the media follow in the thread.`];
-  if (item.title) lines.push(`Title: ${escape(item.title)}`);
-  const paste = String(text ?? '').trim().replaceAll('```', "'''");
-  if (paste) lines.push(`Text to paste:\n\`\`\`${escape(paste)}\`\`\``);
-  if (item.link) lines.push(`Link: ${escape(item.link)}`);
-  lines.push(link(issueUrl, `Review issue #${issueNumber}`));
+const PLACEMENTS = {
+  text: 'already at the end of the text',
+  in_text: 'already in the text',
+  preview: 'paste it in the post to get the link preview',
+  reply: 'in the reply to your own post',
+  none: 'not in the post (no clickable link)'
+};
+
+const block = (text) => `\`\`\`${escape(String(text ?? '').trim().replaceAll('```', "'''"))}\`\`\``;
+
+/**
+ * Manual-channel message from an ai-skills manual package (`social-manual-package/v1`, written by the publisher in
+ * manual mode): the text to paste, the self-reply (X), the link and where it goes, the AI label, and the issue link.
+ */
+export function manualMessage({ pkg, issueUrl, issueNumber }) {
+  const name = escape(nameOf(pkg.platform));
+  const when = pkg.publish_at ?? `${pkg.date ?? ''} (next run)`;
+  const lines = [`*${name}: time to post* \`${escape(pkg.item_id)}\` (${escape(pkg.type ?? '')}), planned for ${escape(when)}. Post it by hand; the media follow in the thread.`];
+  if (pkg.title) lines.push(`Title: ${escape(pkg.title)}`);
+  if (pkg.text) lines.push(`Text to paste:\n${block(pkg.text)}`);
+  if (pkg.reply) lines.push(`Then reply to your own post with:\n${block(pkg.reply)}`);
+  if (pkg.link) lines.push(`Link (${escape(PLACEMENTS[pkg.link_placement] ?? pkg.link_placement ?? 'link')}): ${escape(pkg.link)}`);
+  if (pkg.ai_label) lines.push("Turn on the platform's AI-generated content label.");
+  lines.push(link(pkg.review_issue || issueUrl, `Review issue #${issueNumber}`));
   return lines.join('\n');
 }
 
@@ -221,4 +235,16 @@ export function reauthorizeMessage({ platform, issueUrl, issueNumber, runUrl = '
   const lines = [`*${name}: re-authorization needed* The refresh token was rotated but could not be saved to the repository secret, so ${name} publishing stops until someone authorizes the app again and updates the secret.`];
   lines.push([link(issueUrl, `issue #${issueNumber}`), runUrl ? link(runUrl, 'run') : ''].filter(Boolean).join(' | '));
   return lines.join('\n');
+}
+
+/** Published-channel notice: Threads refreshed its token but it could not be saved (the stored one still works). */
+export function tokenNotSavedMessage({ platform, issueUrl, issueNumber, runUrl = '' }) {
+  const name = escape(nameOf(platform));
+  return [`*${name}: token not saved* The access token was refreshed but could not be saved to the repository secret. The stored token keeps working until it expires; check the secrets GitHub App so the next refresh is saved.`, [link(issueUrl, `issue #${issueNumber}`), runUrl ? link(runUrl, 'run') : ''].filter(Boolean).join(' | ')].join('\n');
+}
+
+/** Published-channel reminder: the stored token expires soon and was not refreshed. */
+export function tokenExpiryMessage({ platform, days, issueUrl, issueNumber, runUrl = '' }) {
+  const name = escape(nameOf(platform));
+  return [`*${name}: token expires in about ${Math.max(0, Math.floor(days))} days* It could not be refreshed and saved. Refresh or re-authorize it and update the secret before it expires, or ${name} publishing stops.`, [link(issueUrl, `issue #${issueNumber}`), runUrl ? link(runUrl, 'run') : ''].filter(Boolean).join(' | ')].join('\n');
 }

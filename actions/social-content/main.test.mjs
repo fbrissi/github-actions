@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { adjustReport, confirm, envName, gate, issueList, main, manual, matrix, newManifests, notifyReview, openReview, pending, prompt, readContext, report, saveState, target } from './main.mjs';
+import { adjustReport, confirm, deliverManual, envName, gate, issueList, main, matrix, newManifests, notifyReview, openReview, pending, prompt, readContext, report, saveState, target } from './main.mjs';
 import { bodyOf, fakeSlack, header, manifestOf, marker } from './test-helpers.mjs';
 
 const REPO = 'octo/app';
@@ -606,53 +606,68 @@ describe('Slack notifications', () => {
     assert.ok(posts(slack).some((call) => /^\*X: re-authorization needed\*/.test(call.body.text)));
   });
 
+  it('warns about a Threads token that was refreshed but not saved, and reminds before it expires', async () => {
+    const threads = manifestOf({ platform: 'threads', batch_id: '2026-11-30-threads' });
+    const manifest = write('th.json', threads);
+    const warnings = [];
+    let slack = fakeSlack();
+    await report(ctxFor({ issue: '7', manifest, before: manifest, 'threads-token-saved': 'failed', 'threads-token-days-left': '5', 'slack-published-channel': 'C1' }, slackEnv), fakeApi(routes), { ...silent, warning: (message) => warnings.push(message) }, { fetch: slack.fetch });
+    assert.deepEqual(posts(slack).map((call) => call.body.text.split('*')[1]), ['Threads: token not saved', 'Threads: token expires in about 5 days']);
+    assert.equal(warnings.length, 2);
+    slack = fakeSlack();
+    await report(ctxFor({ issue: '7', manifest, before: manifest, 'threads-token-saved': 'true', 'threads-token-days-left': '5', 'slack-published-channel': 'C1' }, slackEnv), fakeApi(routes), silent, { fetch: slack.fetch });
+    await report(ctxFor({ issue: '7', manifest, before: manifest, 'threads-token-saved': 'false', 'threads-token-days-left': '20', 'slack-published-channel': 'C1' }, slackEnv), fakeApi(routes), silent, { fetch: slack.fetch });
+    assert.equal(slack.calls.length, 0);
+  });
+
   it('parses issue lists in any form', () => {
     assert.deepEqual(issueList('[7,9] [] #12 7'), [7, 9, 12]);
   });
 });
 
 describe('manual hand-over', () => {
-  const now = Date.parse('2026-12-02T15:00:00Z');
+  // The publisher (manual mode) already wrote the packages and recorded the items as `manual`.
   const setup = () => {
     const dir = mkdtempSync(join(tmpdir(), 'social-manual-'));
     mkdirSync(join(dir, 'media'));
+    mkdirSync(join(dir, 'manual'));
     writeFileSync(join(dir, 'media', 'a.jpg'), 'jpeg');
-    const manifest = manifestOf({ platform: 'threads', batch_id: '2026-11-30-threads', timezone: 'America/Sao_Paulo', items: [
-      { id: 'a', type: 'photo', date: '2026-12-01', publish_at: null, link: 'https://example.com/?utm_source=threads', media: [{ path: 'media/a.jpg', kind: 'image' }] },
-      { id: 'b', type: 'post', date: '2026-12-09', publish_at: null }
-    ], approval: { status: 'approved', revision: 1 } });
+    const pkg = (id, media) => ({ schema: 'social-manual-package/v1', platform: 'x', item_id: id, type: 'post', date: '2026-12-01', publish_at: null, text: `Text ${id}`, reply: id === 'a' ? 'Link: https://example.com/?utm_source=x' : null, link: 'https://example.com/?utm_source=x', link_placement: 'reply', media, thumbnail: null, ai_label: false, review_issue: null });
+    writeFileSync(join(dir, 'manual', 'a.json'), JSON.stringify(pkg('a', [{ path: 'media/a.jpg', file: join(dir, 'media', 'a.jpg'), kind: 'image' }])));
+    writeFileSync(join(dir, 'manual', 'b.json'), JSON.stringify(pkg('b', [])));
+    const items = [{ id: 'a', type: 'post' }, { id: 'b', type: 'post' }, { id: 'c', type: 'post' }];
+    const before = manifestOf({ platform: 'x', items, state: { c: { status: 'manual', extra: { package: 'manual/c.json' } } } });
+    const after = { ...before, state: { ...before.state, a: { status: 'manual', extra: { package: 'manual/a.json' } }, b: { status: 'manual', extra: { package: 'manual/b.json' } } } };
     const path = join(dir, 'manifest.json');
-    writeFileSync(path, JSON.stringify(manifest));
-    const calls = [];
-    const run = (args) => {
-      calls.push(args);
-      return { code: 0, stdout: `## ${args.at(-1)}\nText to post #Tag\n\n`, stderr: '' };
-    };
-    return { dir, path, run, calls };
+    writeFileSync(path, JSON.stringify(after));
+    const beforePath = join(dir, 'before.json');
+    writeFileSync(beforePath, JSON.stringify(before));
+    return { path, beforePath };
   };
+  const slackEnv = { SLACK_BOT_TOKEN: 'xoxb-test-token' };
 
-  it('sends due items with their text and media to the manual channel and records them', async () => {
-    const { path, run, calls } = setup();
+  it('sends each newly handed-out package with its media to the manual channel', async () => {
+    const { path, beforePath } = setup();
     const slack = fakeSlack();
-    await manual(ctxFor({ issue: '7', manifest: path, 'skills-dir': '/skills', 'slack-manual-channel': 'C3' }, { SLACK_BOT_TOKEN: 'xoxb-test-token' }), silent, { fetch: slack.fetch, run, now });
-    assert.deepEqual(calls.map((args) => args.slice(1)), [['text', path, '--item', 'a']]);
-    const message = slack.calls.find((call) => call.method === 'chat.postMessage');
-    assert.equal(message.body.channel, 'C3');
-    assert.match(message.body.text, /Text to paste:\n```Text to post #Tag```/);
-    assert.match(message.body.text, /Link: https:\/\/example\.com\/\?utm_source=threads/);
+    await deliverManual(ctxFor({ issue: '7', manifest: path, before: beforePath, 'slack-manual-channel': 'C3' }, slackEnv), silent, { fetch: slack.fetch });
+    const messages = slack.calls.filter((call) => call.method === 'chat.postMessage');
+    assert.deepEqual(messages.map((call) => call.body.channel), ['C3', 'C3']);
+    assert.match(messages[0].body.text, /Text to paste:\n```Text a```\nThen reply to your own post with:\n```Link: https:\/\/example\.com\/\?utm_source=x```/);
     assert.equal(slack.calls.find((call) => call.method === 'files.getUploadURLExternal').body.filename, 'a--a.jpg');
     const state = JSON.parse(readFileSync(path, 'utf8')).state;
-    assert.deepEqual(Object.keys(state), ['a']);
-    assert.equal(state.a.status, 'published');
-    assert.deepEqual(state.a.extra, { manual: 'slack', slack_channel: 'C3', slack_ts: '100.1' });
+    assert.equal(state.a.status, 'manual');
+    assert.deepEqual(state.a.extra, { package: 'manual/a.json', slack_channel: 'C3', slack_ts: '100.1' });
+    assert.equal(state.c.extra.slack_ts, undefined);
   });
 
-  it('fails without Slack, and stops before recording an item whose upload failed', async () => {
-    const { path, run } = setup();
-    await assert.rejects(manual(ctxFor({ issue: '7', manifest: path, 'skills-dir': '/skills' }), silent, { run, now }), /manual publishing mode, which needs the SLACK_BOT_TOKEN secret and the slack-manual-channel input/);
+  it('gives an undelivered package and the later ones their previous state back', async () => {
+    const { path, beforePath } = setup();
     const slack = fakeSlack({ 'files.getUploadURLExternal': { ok: false, error: 'missing_scope' } });
-    await assert.rejects(manual(ctxFor({ issue: '7', manifest: path, 'skills-dir': '/skills', 'slack-manual-channel': 'C3' }, { SLACK_BOT_TOKEN: 'xoxb-test-token' }), silent, { fetch: slack.fetch, run, now }), /missing_scope/);
-    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).state, {});
+    await assert.rejects(deliverManual(ctxFor({ issue: '7', manifest: path, before: beforePath, 'slack-manual-channel': 'C3' }, slackEnv), silent, { fetch: slack.fetch }), /a was not delivered to Slack.*missing_scope/);
+    const state = JSON.parse(readFileSync(path, 'utf8')).state;
+    assert.deepEqual(Object.keys(state).sort(), ['c']);
+    const { path: second, beforePath: secondBefore } = setup();
+    await assert.rejects(deliverManual(ctxFor({ issue: '7', manifest: second, before: secondBefore }), silent, {}), /needs the SLACK_BOT_TOKEN secret/);
   });
 });
 

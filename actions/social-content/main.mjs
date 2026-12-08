@@ -19,7 +19,6 @@ import {
   isCommandName,
   isRepoPath,
   liveCandidates,
-  manualDue,
   mergeState,
   parseHeader,
   parsePlatforms,
@@ -28,11 +27,11 @@ import {
   publishingMode,
   summarize
 } from './social-content.mjs';
-import { eventMessage, findReviewMarker, manualMessage, reauthorizeMessage, reviewMarker, reviewMessage, runFailureMessage, slackFor, transitions } from './slack.mjs';
+import { eventMessage, findReviewMarker, manualMessage, reauthorizeMessage, reviewMarker, reviewMessage, runFailureMessage, slackFor, tokenExpiryMessage, tokenNotSavedMessage, transitions } from './slack.mjs';
 
 const NAMES = ['command', 'platforms', 'platform', 'mode', 'start', 'profile', 'issue', 'comment-id', 'slash-command', 'label',
   'drive-root', 'instructions', 'manifest', 'before', 'log', 'outcome', 'save-outcome', 'save-reason', 'always-comment', 'before-revision', 'skills-dir', 'since',
-  'agent-outcome', 'issues', 'run-mode', 'publishing', 'slack-approval-channel', 'slack-published-channel', 'slack-manual-channel', 'secret-outcome'];
+  'agent-outcome', 'issues', 'run-mode', 'publishing', 'slack-approval-channel', 'slack-published-channel', 'slack-manual-channel', 'secret-outcome', 'threads-token-saved', 'threads-token-days-left'];
 
 export const envName = (name) => `SOCIAL_${name.toUpperCase().replaceAll('-', '_')}`;
 
@@ -274,6 +273,36 @@ async function reauthorize(ctx, api, log, { issue, platform, fetch }) {
   }
 }
 
+/** Days left before the Threads token expires at which a run that could not refresh and save it reminds. */
+export const TOKEN_REMINDER_DAYS = 7;
+
+/**
+ * Threads long-lived tokens: a refreshed token that could not be saved is only a warning (the stored one works until it
+ * expires); a stored token within TOKEN_REMINDER_DAYS of expiry that this run did not replace gets a reminder. Both go to
+ * the published channel.
+ */
+async function threadsToken(ctx, log, { issue, fetch }) {
+  const saved = ctx['threads-token-saved'];
+  const left = ctx['threads-token-days-left'] === '' ? NaN : Number(ctx['threads-token-days-left']);
+  const notices = [];
+  const common = { platform: 'threads', issueUrl: ctx.issueUrl(issue), issueNumber: issue, runUrl: ctx.runUrl };
+  if (saved === 'failed') {
+    log.warning('The refreshed Threads token was not saved; the stored THREADS_ACCESS_TOKEN keeps working until it expires.');
+    notices.push(tokenNotSavedMessage(common));
+  }
+  if (saved !== 'true' && Number.isFinite(left) && left <= TOKEN_REMINDER_DAYS) {
+    log.warning(`THREADS_ACCESS_TOKEN expires in about ${Math.max(0, Math.floor(left))} days and was not refreshed; refresh it and update the secret.`);
+    notices.push(tokenExpiryMessage({ ...common, days: left }));
+  }
+  const slack = notices.length ? slackFor(ctx.slackToken, ctx['slack-published-channel'], { fetch }) : null;
+  if (!slack) return;
+  try {
+    for (const text of notices) await slack.post(text);
+  } catch (error) {
+    log.warning(`Slack Threads token notice failed: ${error.message}`);
+  }
+}
+
 /** Comments the outcome of a publisher run and closes the issue once every item is done or stale. */
 export async function report(ctx, api, log, { fetch = globalThis.fetch } = {}) {
   const issue = issueNumber(ctx.issue);
@@ -284,6 +313,7 @@ export async function report(ctx, api, log, { fetch = globalThis.fetch } = {}) {
   const runFailed = outcome !== 'success' && ctx.mode !== 'approved' && !failedItems.some((item) => item.error);
   await notifyRun(ctx, api, log, { issue, manifest, before, outcome, unattributed: runFailed, fetch });
   if (ctx['secret-outcome'] === 'failure') await reauthorize(ctx, api, log, { issue, platform: manifest?.platform ?? 'x', fetch });
+  await threadsToken(ctx, log, { issue, fetch });
   const run = ctx.runUrl ? `\n\n[Workflow run](${ctx.runUrl})` : '';
   const detail = () => {
     const lines = readText(ctx.log).trim().split(/\r?\n/).filter(Boolean).slice(-3).map((line) => line.slice(0, 300));
@@ -411,48 +441,47 @@ export async function notifyReview(ctx, api, log, { fetch = globalThis.fetch } =
 const saveManifest = (path, manifest) => writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
 
 /**
- * Manual publishing mode: sends each due item of the restored batch (`manifest`, media fetched) to the Slack manual
- * channel, with the text to paste (ai-skills `social-manifest.mjs text`), the UTM link, and the media in the thread,
- * and records it as `published` with `extra.manual`. State is saved after each item, so a failure keeps the earlier
- * hand-overs and fails the run; the next run retries the rest.
+ * Manual publishing mode, after the platform publisher ran with `--manual`: it wrote one ai-skills package per due item
+ * (`extra.package`, relative to the batch) and recorded the item as `manual`. Sends each newly handed-out package to the
+ * Slack manual channel with its media in the thread. A package that cannot be delivered gets its previous state back,
+ * with every later one, so the next run hands it out again, and the run fails.
  */
-export async function manual(ctx, log, { fetch = globalThis.fetch, run = runNode, now = Date.now() } = {}) {
+export async function deliverManual(ctx, log, { fetch = globalThis.fetch } = {}) {
   const manifest = readJson(ctx.manifest);
-  if (!manifest) throw new Error('No restored manifest to hand over.');
+  if (!manifest) throw new Error('No restored manifest to deliver.');
+  const before = readJson(ctx.before) ?? { state: {} };
   const slack = slackFor(ctx.slackToken, ctx['slack-manual-channel'], { fetch });
-  if (!slack) throw new Error(`${PLATFORM_NAMES[manifest.platform] ?? manifest.platform} is in manual publishing mode, which needs the SLACK_BOT_TOKEN secret and the slack-manual-channel input.`);
-  const skills = ctx['skills-dir'];
-  if (!skills) throw new Error("'skills-dir' is required.");
   const issue = issueNumber(ctx.issue);
   const dir = dirname(resolve(ctx.manifest));
-  const due = manualDue(manifest, now);
-  if (!due.length) {
-    console.log('nothing due');
-    return {};
-  }
-  for (const item of due) {
-    const composed = run([join(skills, 'social-review', 'scripts', 'social-manifest.mjs'), 'text', ctx.manifest, '--item', item.id], { cwd: ctx.cwd });
-    if (composed.code !== 0) throw new Error(`Could not compose the text of ${item.id}: ${tail(composed.stderr || composed.stdout)}`);
-    const text = composed.stdout.replace(/^## .*\r?\n/, '').replace(item.title ? `${item.title}\n\n` : '\u0000', '').trim();
-    const posted = await slack.post(manualMessage({ platform: manifest.platform, item, text, issueUrl: ctx.issueUrl(issue), issueNumber: issue }));
-    for (const path of [...(item.media ?? []).map((media) => media.path), item.thumbnail].filter(Boolean)) {
-      const full = resolve(dir, path);
-      if (!full.startsWith(`${dir}/`) || !existsSync(full)) throw new Error(`${item.id}: media not found: ${path}`);
-      await slack.upload({ bytes: readFileSync(full), filename: `${item.id}--${path.split('/').at(-1)}`, title: `${item.id}: ${path.split('/').at(-1)}`, threadTs: posted.ts });
+  const handed = (manifest.items ?? []).filter((item) => manifest.state?.[item.id]?.status === 'manual' && before.state?.[item.id]?.status !== 'manual');
+  if (!handed.length) return {};
+  const inside = (path) => {
+    const full = resolve(dir, path);
+    if (!full.startsWith(`${dir}/`)) throw new Error(`path outside the batch: ${path}`);
+    return full;
+  };
+  for (const [index, item] of handed.entries()) {
+    try {
+      if (!slack) throw new Error(`${PLATFORM_NAMES[manifest.platform] ?? manifest.platform} is in manual publishing mode, which needs the SLACK_BOT_TOKEN secret and the slack-manual-channel input.`);
+      const pkg = JSON.parse(readFileSync(inside(manifest.state[item.id].extra?.package ?? ''), 'utf8'));
+      const posted = await slack.post(manualMessage({ pkg, issueUrl: ctx.issueUrl(issue), issueNumber: issue }));
+      for (const file of [...(pkg.media ?? []), pkg.thumbnail].filter(Boolean)) {
+        const full = inside(file.path);
+        if (!existsSync(full)) throw new Error(`${item.id}: media not found: ${file.path}`);
+        await slack.upload({ bytes: readFileSync(full), filename: `${item.id}--${file.path.split('/').at(-1)}`, title: `${item.id}: ${file.path.split('/').at(-1)}`, threadTs: posted.ts });
+      }
+      const entry = manifest.state[item.id];
+      manifest.state[item.id] = { ...entry, extra: { ...(entry.extra ?? {}), slack_channel: posted.channel, slack_ts: posted.ts } };
+      saveManifest(ctx.manifest, manifest);
+      console.log(`sent to Slack: ${item.id}`);
+    } catch (error) {
+      for (const pending of handed.slice(index)) {
+        if (before.state?.[pending.id]) manifest.state[pending.id] = before.state[pending.id];
+        else delete manifest.state[pending.id];
+      }
+      saveManifest(ctx.manifest, manifest);
+      throw new Error(`${item.id} was not delivered to Slack, so it and the items after it will be handed out again: ${error.message}`);
     }
-    const previous = manifest.state?.[item.id] ?? {};
-    manifest.state = { ...(manifest.state ?? {}), [item.id]: {
-      status: 'published',
-      remote_id: null,
-      url: null,
-      publish_at: item.publish_at ?? null,
-      at: new Date(now).toISOString(),
-      attempts: (previous.attempts ?? 0) + 1,
-      error: null,
-      extra: { ...(previous.extra ?? {}), manual: 'slack', slack_channel: posted.channel, slack_ts: posted.ts }
-    } };
-    saveManifest(ctx.manifest, manifest);
-    console.log(`sent to Slack: ${item.id}`);
   }
   return {};
 }
@@ -682,7 +711,7 @@ export async function main(env = process.env, api = null, options = {}) {
     'adjust-report': () => adjustReport(ctx, client),
     'open-review': () => openReview(ctx, client, log, options),
     'notify-review': () => notifyReview(ctx, client, log, options),
-    manual: () => manual(ctx, log, options),
+    'deliver-manual': () => deliverManual(ctx, log, options),
     confirm: () => confirm(ctx, log, options)
   };
   if (!commands[ctx.command]) throw new Error(`Unsupported command '${ctx.command}'. Use ${Object.keys(commands).join(', ')}.`);

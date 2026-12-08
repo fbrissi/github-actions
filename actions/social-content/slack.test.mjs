@@ -11,6 +11,8 @@ import {
   reviewMessage,
   runFailureMessage,
   slackFor,
+  tokenExpiryMessage,
+  tokenNotSavedMessage,
   transitions
 } from './slack.mjs';
 import { fakeSlack, manifestOf } from './test-helpers.mjs';
@@ -94,7 +96,7 @@ describe('Slack messages', () => {
     const before = manifestOf({ items: [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }, { id: 'e' }, { id: 'f' }], state: { c: { status: 'failed', error: 'x' }, d: { status: 'scheduled' } } });
     const after = { ...before, state: {
       a: { status: 'published', url: 'https://x.com/i/1' },
-      b: { status: 'published', extra: { manual: 'slack' } },
+      b: { status: 'manual', extra: { package: 'manual/b.json' } },
       c: { status: 'failed', error: 'y' },
       d: { status: 'scheduled', extra: { live_alert_at: '2026-12-02T12:00:00Z' } },
       e: { status: 'unknown' },
@@ -113,11 +115,21 @@ describe('Slack messages', () => {
     assert.match(runFailureMessage({ platform: 'threads', issueUrl: common.issueUrl, issueNumber: 7, runUrl: common.runUrl, detail: 'boom' }), /^\*Threads: publishing run failed\* for <.*\|issue #7>\.\n> boom\n<.*\|Workflow run>$/);
   });
 
-  it('builds the ready-to-paste manual message', () => {
-    const text = manualMessage({ platform: 'threads', item: { id: 'a', type: 'post', date: '2026-12-02', title: 'T', link: 'https://example.com/?utm_source=threads' }, text: 'Paste <me> ```now```', issueUrl: 'https://github.com/o/r/issues/7', issueNumber: 7 });
-    assert.match(text, /^\*Threads: time to post\* `a` \(post\), planned for 2026-12-02\./);
+  it('builds the manual message from the ai-skills package, with the X self-reply', () => {
+    const pkg = { schema: 'social-manual-package/v1', platform: 'x', item_id: 'a', type: 'post', date: '2026-12-02', publish_at: null, title: 'T', text: 'Paste <me> ```now```', reply: 'More at https://example.com/?utm_source=x', link: 'https://example.com/?utm_source=x', link_placement: 'reply', ai_label: true, review_issue: 'https://github.com/o/r/issues/7' };
+    const text = manualMessage({ pkg, issueUrl: 'https://github.com/o/r/issues/9', issueNumber: 7 });
+    assert.match(text, /^\*X: time to post\* `a` \(post\), planned for 2026-12-02 \(next run\)\./);
     assert.match(text, /Title: T/);
     assert.match(text, /Text to paste:\n```Paste &lt;me&gt; '''now'''```/);
-    assert.match(text, /Link: https:\/\/example\.com\/\?utm_source=threads/);
+    assert.match(text, /Then reply to your own post with:\n```More at https:\/\/example\.com\/\?utm_source=x```/);
+    assert.match(text, /Link \(in the reply to your own post\): https:\/\/example\.com\/\?utm_source=x/);
+    assert.match(text, /AI-generated content label/);
+    assert.match(text, /<https:\/\/github\.com\/o\/r\/issues\/7\|Review issue #7>$/);
+  });
+
+  it('describes the Threads token notices', () => {
+    const common = { platform: 'threads', issueUrl: 'https://github.com/o/r/issues/7', issueNumber: 7 };
+    assert.match(tokenNotSavedMessage(common), /^\*Threads: token not saved\* .*keeps working until it expires/);
+    assert.match(tokenExpiryMessage({ ...common, days: 5.5 }), /^\*Threads: token expires in about 5 days\*/);
   });
 });

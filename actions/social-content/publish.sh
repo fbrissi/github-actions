@@ -5,7 +5,8 @@
 #            mode are only validated and recorded for the scheduled runs.
 #   resume   restore the manifest from the issue marker and publish (manual run, optionally with --retry ids).
 #   sweep    same as resume, for the scheduled runs. A platform whose profile sets `platforms.<p>.publishing: manual`
-#            sends its due items to the Slack manual channel instead of calling the platform API.
+#            runs its publisher with --manual (a ready-to-paste package per due item, recorded as `manual`, no API),
+#            then main.mjs deliver-manual sends the packages to the Slack manual channel.
 #   confirm  restore the manifest and check that natively scheduled Facebook or YouTube items went live (no publisher).
 # Writes manifest, before, log, publishing, and recorded to GITHUB_OUTPUT before publishing, so later steps can report.
 set -euo pipefail
@@ -66,7 +67,7 @@ case "$platform" in instagram | linkedin | x | threads) unscheduled=true ;; esac
 
 # Empty optional settings must not reach the publishers: `?? default` keeps an empty string (an empty media prefix, or
 # a daily upload limit of 0).
-for name in INSTAGRAM_MEDIA_PREFIX INSTAGRAM_USER_ID YOUTUBE_DAILY_UPLOAD_LIMIT FACEBOOK_GRAPH_VERSION R2_ENDPOINT R2_ACCOUNT_ID R2_REGION LINKEDIN_API_VERSION LINKEDIN_DAILY_CALLS; do
+for name in INSTAGRAM_MEDIA_PREFIX INSTAGRAM_USER_ID YOUTUBE_DAILY_UPLOAD_LIMIT FACEBOOK_GRAPH_VERSION R2_ENDPOINT R2_ACCOUNT_ID R2_REGION LINKEDIN_API_VERSION LINKEDIN_DAILY_CALLS THREADS_TOKEN_REFRESHED_AT; do
   if [ -z "${!name:-}" ]; then
     unset "$name"
   fi
@@ -165,11 +166,11 @@ else
 fi
 cp "$manifest" "$before"
 
-# The live check and the manual hand-over run in main.mjs; their output is the log the report reads.
+# The live check and the Slack delivery of manual packages run in main.mjs; their output goes to the log too.
 run_main() {
   local status
   set +e
-  SOCIAL_COMMAND="$1" SOCIAL_MANIFEST="$manifest" node "$here/main.mjs" 2>&1 | tee "$log"
+  SOCIAL_COMMAND="$1" SOCIAL_MANIFEST="$manifest" SOCIAL_BEFORE="$before" node "$here/main.mjs" 2>&1 | tee -a "$log"
   status="${PIPESTATUS[0]}"
   set -e
   exit "$status"
@@ -179,14 +180,13 @@ if [ "$mode" = 'confirm' ]; then
   run_main confirm
 fi
 
-run_step node "$review" fetch "$manifest"
-
-if [ "$publishing" = 'manual' ]; then
-  if [ -n "$retry" ]; then
-    echo "::warning::${platform_name} is in manual publishing mode; retry is ignored."
-  fi
-  run_main manual
+# Manual mode needs somewhere to deliver: check it before the publisher records anything as handed out.
+if [ "$publishing" = 'manual' ] && { [ -z "${SLACK_BOT_TOKEN:-}" ] || [ -z "${SOCIAL_SLACK_MANUAL_CHANNEL:-}" ]; }; then
+  echo "::error::${platform_name} is in manual publishing mode, which needs the SLACK_BOT_TOKEN secret and the slack-manual-channel input. Nothing was handed out." | tee -a "$log"
+  exit 1
 fi
+
+run_step node "$review" fetch "$manifest"
 
 case "$platform" in
   facebook) publisher=(node "$skills/facebook-publish/scripts/publish-facebook.mjs" "$manifest" --execute) ;;
@@ -194,20 +194,34 @@ case "$platform" in
   instagram) publisher=(node "$skills/instagram-publish/scripts/publish-instagram.mjs" "$manifest" --execute --max "$instagram_max") ;;
   linkedin) publisher=(node "$skills/linkedin-publish/scripts/publish-linkedin.mjs" "$manifest" --execute --max "$linkedin_max") ;;
   x)
-    # X rotates its OAuth 2.0 refresh token on every refresh: the publisher writes the new one to this file and the
-    # rotate-secret step saves it to the X_REFRESH_TOKEN secret. Without a way to save it, refreshing would leave
-    # the stored token dead, so the publisher is not run at all.
-    if [ "${SOCIAL_SECRETS_WRITER:-false}" != 'true' ]; then
+    # X rotates its OAuth 2.0 refresh token on every refresh: the publisher writes the new one to this file (it
+    # refuses to run without it) and the rotate-secret step saves it to the X_REFRESH_TOKEN secret. Without a way to
+    # save it, refreshing would leave the stored token dead, so the API publisher is not run at all.
+    if [ "$publishing" = 'api' ] && [ "${SOCIAL_SECRETS_WRITER:-false}" != 'true' ]; then
       echo "::error::X publishing rotates the X_REFRESH_TOKEN secret, which needs the secrets-app-client-id input (or SECRETS_APP_CLIENT_ID variable) and the SECRETS_APP_PRIVATE_KEY secret of a GitHub App with Secrets write. Nothing was published." | tee -a "$log"
       exit 1
     fi
     export X_REFRESH_TOKEN_OUT="$work/x-refresh-token"
     publisher=(node "$skills/x-publish/scripts/publish-x.mjs" "$manifest" --execute --max "$x_max")
     ;;
-  threads) publisher=(node "$skills/threads-publish/scripts/publish-threads.mjs" "$manifest" --execute --max "$threads_max") ;;
+  threads)
+    # The publisher refreshes the 60-day token when it is at least 24 hours old (THREADS_TOKEN_REFRESHED_AT, the
+    # secret's update time) and writes it here; the rotate-secret step saves it. Without a secrets App it is not
+    # refreshed, and the stored token keeps working until it expires.
+    if [ "${SOCIAL_SECRETS_WRITER:-false}" = 'true' ]; then
+      export THREADS_ACCESS_TOKEN_OUT="$work/threads-access-token"
+    fi
+    publisher=(node "$skills/threads-publish/scripts/publish-threads.mjs" "$manifest" --execute --max "$threads_max")
+    ;;
 esac
+if [ "$publishing" = 'manual' ]; then
+  # The publisher calls no API: it writes one ready-to-paste package per due item and records it as `manual`.
+  publisher+=(--manual --package-dir "$work/manual")
+fi
 if [ -n "$retry" ]; then
-  if [ "$unscheduled" = 'true' ]; then
+  if [ "$publishing" = 'manual' ]; then
+    echo "::warning::${platform_name} is in manual publishing mode; retry is ignored."
+  elif [ "$unscheduled" = 'true' ]; then
     echo "::warning::${platform_name} resolves unknown items on its own; retry is ignored."
   else
     publisher+=(--retry "$retry")
@@ -218,10 +232,15 @@ set +e
 "${publisher[@]}" 2>&1 | tee "$log"
 status="${PIPESTATUS[0]}"
 set -e
-if [ -n "${X_REFRESH_TOKEN_OUT:-}" ] && [ -s "$X_REFRESH_TOKEN_OUT" ]; then
-  echo "::add-mask::$(tr -d '\r\n' < "$X_REFRESH_TOKEN_OUT")"
-fi
+for out in "${X_REFRESH_TOKEN_OUT:-}" "${THREADS_ACCESS_TOKEN_OUT:-}"; do
+  if [ -n "$out" ] && [ -s "$out" ]; then
+    echo "::add-mask::$(tr -d '\r\n' < "$out")"
+  fi
+done
 if [ "$status" -ne 0 ] && grep -q 'invalid_grant' "$log"; then
   echo "::error::The OAuth refresh token was rejected (invalid_grant): it expired or was revoked. Authorize again and update the secret (Google consent screens in Testing mode issue tokens that expire after 7 days)."
+fi
+if [ "$status" -eq 0 ] && [ "$publishing" = 'manual' ]; then
+  run_main deliver-manual
 fi
 exit "$status"

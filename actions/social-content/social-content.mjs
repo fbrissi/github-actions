@@ -10,7 +10,8 @@ export const UNSCHEDULED_PLATFORMS = ['instagram', 'linkedin', 'x', 'threads'];
 export const NATIVE_PLATFORMS = ['facebook', 'youtube'];
 export const PUBLISHING_MODES = ['api', 'manual'];
 export const WRITE_ROLES = ['admin', 'maintain', 'write'];
-export const DONE_STATUSES = ['scheduled', 'published', 'skipped'];
+/** `manual`: handed to a person as a ready-to-paste package (manual publishing mode); never handed out again. */
+export const DONE_STATUSES = ['scheduled', 'published', 'skipped', 'manual'];
 export const HEADER = /<!-- social-content:batch platform=(\S+) batch=(\S+) revision=(\d+) -->/;
 const MARKER = /<!-- social-content-manifest:v1:([A-Za-z0-9+/=]+) -->/g;
 
@@ -86,7 +87,7 @@ export function gateDecision({ comment, issue, permission, command, label, issue
   return locked ? reject('issue', locked) : decision;
 }
 
-export const LOCKED_STATUSES = ['scheduled', 'published', 'unknown'];
+export const LOCKED_STATUSES = ['scheduled', 'published', 'unknown', 'manual'];
 
 /**
  * Why a batch can no longer be adjusted, or null. Scheduled runs publish only approved batches, and an approval shares
@@ -221,29 +222,6 @@ export function confirmIssues(issues, { platform, label, now = Date.now() }) {
     .sort((a, b) => a - b);
 }
 
-/** Today's date (`YYYY-MM-DD`) in an IANA time zone; UTC when the zone is missing or unknown. */
-export function todayIn(timeZone, now = Date.now()) {
-  try {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: timeZone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
-  } catch {
-    return new Date(now).toISOString().slice(0, 10);
-  }
-}
-
-/**
- * Items a manual run hands over now: not done and not `unknown`, with `publish_at` passed, or, without one, with
- * `date` on or before today in the batch time zone (the rule the Instagram and LinkedIn publishers use).
- */
-export function manualDue(manifest, now = Date.now()) {
-  const today = todayIn(manifest?.timezone, now);
-  return (manifest?.items ?? []).filter((item) => {
-    const status = manifest.state?.[item.id]?.status;
-    if (DONE_STATUSES.includes(status) || status === 'unknown') return false;
-    const at = Date.parse(item.publish_at ?? '');
-    return Number.isNaN(at) ? Boolean(item.date) && item.date <= today : at <= now;
-  });
-}
-
 /** The JSON block under `## Parameters` of a profile text (same rule as ai-skills readProfileConfig), or null. */
 export function profileConfig(text) {
   const source = String(text ?? '');
@@ -315,13 +293,12 @@ export function summarize({ manifest, before = null, log = '', outcome = 'succes
   lines.push('| Item | Type | Status | When | Link | Detail |', '|---|---|---|---|---|---|');
   for (const item of items) {
     const link = item.url ? `[open](${item.url})` : cell(item.remote);
-    const handed = manifest.state?.[item.id]?.extra?.manual;
-    const detail = manual.has(item.id) ? 'needs a manual check before a retry' : item.status === 'stale' ? 'publish time passed; move it to a new batch' : handed ? 'sent to Slack for manual posting' : cell(item.error);
+    const detail = manual.has(item.id) ? 'needs a manual check before a retry' : item.status === 'stale' ? 'publish time passed; move it to a new batch' : item.status === 'manual' ? 'handed out for manual posting' : cell(item.error);
     lines.push(`| \`${cell(item.id)}\` | ${cell(item.type)} | ${item.status} | ${cell(item.when)} | ${link} | ${detail} |`);
   }
   if (notes.length) lines.push('', ...notes.map((note) => `- ${cell(note, 200)}`));
   lines.push('');
-  if (complete) lines.push('Every item is scheduled, published, or stale, so this issue is closed.');
+  if (complete) lines.push('Every item is scheduled, published, handed out, or stale, so this issue is closed.');
   else if (outcome !== 'success') {
     lines.push(UNSCHEDULED_PLATFORMS.includes(manifest?.platform)
       ? 'The publisher stopped with an error; the state of finished items is saved in the issue body. The next scheduled run retries failed items.'
