@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v2.0.2
+
+- **Fix (`ai-delivery`):** a handoff for a blocked issue (or for blocked sub-issues on their parent) and the handoff of
+  an escalated `implement` run now quote the questions of the agent's `ai-delivery blocker` comment under
+  **Questions**, so the person answers from the notification instead of opening the comment or the run. The quote drops
+  the comment's HTML markers and resume line, defuses its mentions, and is cut at a line boundary past 6000 characters
+  with a `Truncated; the full questions and details: <link>` pointer; the link to the comment (and the Jira ticket) stays
+  as secondary evidence. A question comment without the blocker marker is still only linked.
+
 ## v2.0.1
 
 - **Chore:** the default `ai-skills-ref` of the reusable workflows and actions (and the pinned examples in the docs and action READMEs) moves from `v0.24.0` to `v0.25.0`: `pr-fix` verifies before pushing and has a diagnostic round, `dev` and `task-implementer` do not reduce coverage, review can use the local diff, and QA reports an environment-only failure as a known gap.

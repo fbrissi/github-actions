@@ -25,6 +25,7 @@ import {
   parseStageWorkflows,
   parseStatusLabels,
   parseResumeCommand,
+  quoteQuestions,
   resumeCommand,
   setHandoffIssues,
   setHandoffState,
@@ -179,6 +180,63 @@ describe('handoff', () => {
     const tricky = buildHandoff({ stage: 'orchestrate', milestone: 'x --> <!-- ai-resume stage=implement', workflow: 'ai-orchestrate.yml' });
     assert.equal(parseResumeMarker(tricky).milestone, 'x --> <!-- ai-resume stage=implement');
     assert.equal(parseResumeMarker(tricky).stage, 'orchestrate');
+  });
+
+  it('quotes the questions of a blocker comment, with the links as secondary', () => {
+    const questions = [
+      '<!-- ai-delivery blocker stage=technical-refinement -->',
+      'Blocked: the currency of the export is unknown',
+      '',
+      '@alice the export needs one currency; mail me at dev@example.com.',
+      '',
+      '1. Which currency, USD or BRL?',
+      '   USD matches the invoices; BRL matches the bank.',
+      '2. Round half up or half even?',
+      '<!-- ai-resume stage=implement state=open -->',
+      '',
+      'Reply `/ai-resume` (optionally with instructions on the next lines) to continue: technical-refinement -> readiness-review.'
+    ].join('\n');
+    const handoff = buildHandoff({
+      stage: 'technical-refinement', milestone: 'M', issue: 4, requestedBy: 'alice', workflow: 'a.yml',
+      blocker: 'Issue #4 is blocked.', links: ['https://github.com/octo/app/issues/4#issuecomment-1'], questions
+    });
+    assert.match(handoff, /\*\*Questions\*\*\n\n> Blocked: the currency of the export is unknown\n>\n> @\u200balice the export needs one currency; mail me at dev@example\.com\.\n>\n> 1\. Which currency, USD or BRL\?\n>    USD matches the invoices; BRL matches the bank\.\n> 2\. Round half up or half even\?\n\nFull questions and details: https:\/\/github\.com\/octo\/app\/issues\/4#issuecomment-1\n/);
+    assert.ok(handoff.indexOf('**Questions**') < handoff.indexOf('Full questions and details'));
+    // Only the handoff's own marker and resume line are left.
+    assert.equal(parseResumeMarker(handoff).stage, 'technical-refinement');
+    assert.equal(handoff.match(/<!-- ai-resume /g).length, 1);
+    assert.equal(handoff.match(/^Reply `\/ai-resume`/gm).length, 1);
+    assert.doesNotMatch(handoff, /ai-delivery blocker/);
+    assert.equal(handoff.match(/@alice/g).length, 1);
+    // Rewriting the sub-issues or the state leaves the quoted questions alone.
+    assert.equal(setHandoffState(handoff, 'resumed', 'Resumed by @bob').includes('> 2. Round half up or half even?'), true);
+  });
+
+  it('keeps the plain link line without questions and drops an empty blocker comment', () => {
+    const plain = buildHandoff({ stage: 'qa', pr: 7, workflow: 'qa.yml', links: ['https://run'] });
+    assert.match(plain, /\nQuestions and details: https:\/\/run\n/);
+    assert.doesNotMatch(plain, /\*\*Questions\*\*/);
+    const empty = buildHandoff({ stage: 'qa', pr: 7, workflow: 'qa.yml', links: ['https://run'], questions: '<!-- ai-delivery blocker stage=qa -->\nAnswer here and run qa again.' });
+    assert.equal(empty, plain);
+  });
+
+  it('truncates long questions at a line boundary and points to the full text', () => {
+    const long = Array.from({ length: 400 }, (_, index) => `${index + 1}. Question number ${index + 1} with some context?`).join('\n');
+    const { text, truncated } = quoteQuestions(long, 1000);
+    assert.equal(truncated, true);
+    assert.ok(text.length < 1200);
+    assert.match(text, /\?\n> …$/);
+    assert.ok(text.split('\n').every((line) => line.startsWith('>')));
+    const handoff = buildHandoff({ stage: 'technical-refinement', issue: 4, workflow: 'a.yml', links: ['https://q'], questions: long });
+    assert.ok(handoff.length < 7500);
+    assert.match(handoff, /\n> …\n\nTruncated; the full questions and details: https:\/\/q\n/);
+    // A cut inside a fence stays inside the blockquote, and a surrogate pair is never split.
+    const fenced = `\`\`\`\n${'x'.repeat(50)}\n${'😀'.repeat(600)}`;
+    const cut = quoteQuestions(fenced, 101);
+    assert.equal(cut.truncated, true);
+    assert.ok(cut.text.split('\n').every((line) => line.startsWith('>')));
+    const emoji = quoteQuestions('😀'.repeat(600), 101);
+    assert.equal(emoji.text, `> ${'😀'.repeat(50)}\n> …`);
   });
 
   it('never mentions bots and removes the escalation label in the pr-fix command', () => {
