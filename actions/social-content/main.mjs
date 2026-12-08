@@ -9,23 +9,30 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createClient } from '../ai-delivery/github.mjs';
 import {
+  NATIVE_PLATFORMS,
   PLATFORM_NAMES,
   buildPrompt,
+  confirmIssues,
   decodeMarker,
   gateDecision,
   issueDecision,
   isCommandName,
   isRepoPath,
+  liveCandidates,
+  manualDue,
   mergeState,
   parseHeader,
   parsePlatforms,
   pendingIssues,
+  profileConfig,
+  publishingMode,
   summarize
 } from './social-content.mjs';
+import { eventMessage, findReviewMarker, manualMessage, reauthorizeMessage, reviewMarker, reviewMessage, runFailureMessage, slackFor, transitions } from './slack.mjs';
 
 const NAMES = ['command', 'platforms', 'platform', 'mode', 'start', 'profile', 'issue', 'comment-id', 'slash-command', 'label',
   'drive-root', 'instructions', 'manifest', 'before', 'log', 'outcome', 'save-outcome', 'save-reason', 'always-comment', 'before-revision', 'skills-dir', 'since',
-  'agent-outcome'];
+  'agent-outcome', 'issues', 'run-mode', 'publishing', 'slack-approval-channel', 'slack-published-channel', 'slack-manual-channel', 'secret-outcome'];
 
 export const envName = (name) => `SOCIAL_${name.toUpperCase().replaceAll('-', '_')}`;
 
@@ -41,6 +48,9 @@ export function readContext(env = process.env) {
   ctx.cwd = env.GITHUB_WORKSPACE || process.cwd();
   const server = env.GITHUB_SERVER_URL || 'https://github.com';
   ctx.runUrl = env.GITHUB_RUN_ID && ctx.repo ? `${server}/${ctx.repo}/actions/runs/${env.GITHUB_RUN_ID}` : '';
+  ctx.issueUrl = (number) => (ctx.repo ? `${server}/${ctx.repo}/issues/${number}` : '');
+  // Kept out of the enumerable context so a logged context never shows it.
+  Object.defineProperty(ctx, 'slackToken', { value: (env.SLACK_BOT_TOKEN ?? '').trim(), enumerable: false });
   return ctx;
 }
 
@@ -127,7 +137,7 @@ export async function gate(ctx, api, log) {
 export async function target(ctx, api, log) {
   const issue = issueNumber(ctx.issue);
   const issueData = await getOrNull(api, `/repos/${ctx.repo}/issues/${issue}`);
-  const decision = issueDecision({ issue: issueData, label: ctx.label, issueNumber: issue });
+  const decision = issueDecision({ issue: issueData, label: ctx.label, issueNumber: issue, allowClosed: ctx.mode === 'confirm' });
   if (!decision.allowed) {
     log.warning(decision.reason);
     return { allowed: 'false', reason: decision.reason, platform: '', batch: '', revision: '' };
@@ -135,12 +145,31 @@ export async function target(ctx, api, log) {
   return { allowed: 'true', reason: '', platform: decision.platform, batch: decision.batch, revision: String(decision.revision) };
 }
 
-export async function pending(ctx, api, log) {
+/** The profile's Parameters config, or null when the profile is missing or has none. */
+export function readProfile(ctx) {
+  if (!isRepoPath(ctx.profile)) return null;
+  return profileConfig(readText(resolve(ctx.cwd, ctx.profile)));
+}
+
+/**
+ * Approved batches a scheduled run works on, and how (`mode`): `sweep` publishes (or, for a platform in `manual`
+ * publishing mode, hands over) the due items of open batches; `confirm`, for Facebook and YouTube in API mode, checks
+ * that the items they scheduled natively went live, on open and recently closed issues.
+ */
+export async function pending(ctx, api, log, { now = Date.now() } = {}) {
   if (!PLATFORM_NAMES[ctx.platform]) throw new Error(`Unknown platform '${ctx.platform}'.`);
+  const publishing = publishingMode(readProfile(ctx), ctx.platform);
+  if (publishing === 'api' && NATIVE_PLATFORMS.includes(ctx.platform)) {
+    const since = new Date(now - 45 * 24 * 60 * 60 * 1000).toISOString();
+    const issues = await api.paginate(`/repos/${ctx.repo}/issues?state=all&labels=${encodeURIComponent(ctx.label)}&since=${encodeURIComponent(since)}`);
+    const numbers = confirmIssues(issues, { platform: ctx.platform, label: ctx.label, now });
+    log.info(numbers.length ? `Scheduled ${ctx.platform} items to confirm live: ${numbers.map((n) => `#${n}`).join(', ')}.` : `No scheduled ${ctx.platform} item is due for a live check.`);
+    return { issues: JSON.stringify(numbers), count: String(numbers.length), mode: 'confirm', publishing };
+  }
   const issues = await api.paginate(`/repos/${ctx.repo}/issues?state=open&labels=${encodeURIComponent(ctx.label)}`);
   const numbers = pendingIssues(issues, { platform: ctx.platform, label: ctx.label });
   log.info(numbers.length ? `Approved ${ctx.platform} batches to publish: ${numbers.map((n) => `#${n}`).join(', ')}.` : `No approved ${ctx.platform} batch has items left to publish.`);
-  return { issues: JSON.stringify(numbers), count: String(numbers.length) };
+  return { issues: JSON.stringify(numbers), count: String(numbers.length), mode: 'sweep', publishing };
 }
 
 const readJson = (path) => (path && existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null);
@@ -190,11 +219,71 @@ export async function saveState(ctx, api, log, { run = runNode } = {}) {
   return { saved: 'true', reason: '' };
 }
 
+/**
+ * Published-channel notifications of a run (items that went live, failed, may be live, or did not go live, and a
+ * failure no item records), and, after an approval, the approval mark on the review message. Never fails the report.
+ */
+async function notifyRun(ctx, api, log, { issue, manifest, before, outcome, unattributed, fetch }) {
+  const published = slackFor(ctx.slackToken, ctx['slack-published-channel'], { fetch });
+  if (published) {
+    try {
+      const platform = manifest?.platform ?? ctx.platform;
+      const events = manifest ? transitions(before, manifest) : [];
+      for (const event of events) {
+        await published.post(eventMessage({ platform, event, issueUrl: ctx.issueUrl(issue), issueNumber: issue, runUrl: ctx.runUrl }));
+      }
+      if (unattributed && !events.some((event) => event.kind === 'failed' || event.kind === 'unknown')) {
+        const detail = readText(ctx.log).trim().split(/\r?\n/).filter(Boolean).slice(-3).join('\n');
+        await published.post(runFailureMessage({ platform, issueUrl: ctx.issueUrl(issue), issueNumber: issue, runUrl: ctx.runUrl, detail }));
+      }
+    } catch (error) {
+      log.warning(`Slack published notification failed: ${error.message}`);
+    }
+  }
+  const approval = manifest?.approval;
+  if (ctx['run-mode'] !== 'approve' || outcome !== 'success' || approval?.status !== 'approved') return;
+  const channel = slackFor(ctx.slackToken, ctx['slack-approval-channel'], { fetch });
+  if (!channel) return;
+  try {
+    const comments = await api.paginate(`/repos/${ctx.repo}/issues/${issue}/comments`);
+    const marker = findReviewMarker(comments, approval.revision ?? manifest.review?.revision ?? 1);
+    if (!marker) {
+      log.info(`No Slack review message recorded for revision ${approval.revision ?? 1} of #${issue}; nothing to mark.`);
+      return;
+    }
+    const commands = readProfile(ctx)?.review?.commands ?? {};
+    await channel.update(marker.ts, reviewMessage({ manifest, issueUrl: ctx.issueUrl(issue), issueNumber: issue, commands, approval }), { channel: marker.channel });
+  } catch (error) {
+    log.warning(`Slack approval mark failed: ${error.message}`);
+  }
+}
+
+/**
+ * The publisher refreshed X's OAuth 2.0 token (which rotates the refresh token) but the new refresh token could not be
+ * saved: the stored secret is dead until someone authorizes again. Says so on the issue and in the published channel.
+ */
+async function reauthorize(ctx, api, log, { issue, platform, fetch }) {
+  const run = ctx.runUrl ? `\n\n[Workflow run](${ctx.runUrl})` : '';
+  await comment(api, ctx.repo, issue, `### ${PLATFORM_NAMES[platform] ?? platform} needs a new authorization\n\nThe publisher refreshed the OAuth token, which rotates the refresh token, but the new \`X_REFRESH_TOKEN\` could not be saved to the repository secret, so the stored one no longer works. Authorize the X app again, update the \`X_REFRESH_TOKEN\` secret, and check the secrets GitHub App (Secrets write on this repository) before the next run.${run}\n`);
+  const slack = slackFor(ctx.slackToken, ctx['slack-published-channel'], { fetch });
+  if (!slack) return;
+  try {
+    await slack.post(reauthorizeMessage({ platform, issueUrl: ctx.issueUrl(issue), issueNumber: issue, runUrl: ctx.runUrl }));
+  } catch (error) {
+    log.warning(`Slack re-authorization notice failed: ${error.message}`);
+  }
+}
+
 /** Comments the outcome of a publisher run and closes the issue once every item is done or stale. */
-export async function report(ctx, api, log) {
+export async function report(ctx, api, log, { fetch = globalThis.fetch } = {}) {
   const issue = issueNumber(ctx.issue);
   const manifest = readJson(ctx.manifest);
+  const before = readJson(ctx.before);
   const outcome = ctx.outcome;
+  const failedItems = outcome !== 'success' && manifest ? summarize({ manifest, before, outcome }).items : [];
+  const runFailed = outcome !== 'success' && ctx.mode !== 'approved' && !failedItems.some((item) => item.error);
+  await notifyRun(ctx, api, log, { issue, manifest, before, outcome, unattributed: runFailed, fetch });
+  if (ctx['secret-outcome'] === 'failure') await reauthorize(ctx, api, log, { issue, platform: manifest?.platform ?? 'x', fetch });
   const run = ctx.runUrl ? `\n\n[Workflow run](${ctx.runUrl})` : '';
   const detail = () => {
     const lines = readText(ctx.log).trim().split(/\r?\n/).filter(Boolean).slice(-3).map((line) => line.slice(0, 300));
@@ -212,8 +301,11 @@ export async function report(ctx, api, log) {
   if (ctx.mode === 'approved') {
     const approval = manifest?.approval ?? {};
     const name = PLATFORM_NAMES[manifest?.platform] ?? 'Instagram';
+    const how = ctx.publishing === 'manual'
+      ? `${name} is published by hand: each scheduled run sends the items whose time has come to the Slack manual channel, ready to paste.`
+      : `${name} has no scheduling API, so each scheduled run publishes the items whose date has come.`;
     const body = outcome === 'success' && manifest
-      ? `### ${name} batch approved\n\nRevision ${approval.revision ?? 1} was approved by ${approval.by ?? 'a writer'}. ${name} has no scheduling API, so each scheduled run publishes the items whose date has come.${run}\n`
+      ? `### ${name} batch approved\n\nRevision ${approval.revision ?? 1} was approved by ${approval.by ?? 'a writer'}. ${how}${run}\n`
       : `### Approval not recorded\n\nThe batch was not approved, so nothing will be published.${detail()}\n\nFix the batch with \`/adjust\` or approve the current revision again.${run}\n`;
     await comment(api, ctx.repo, issue, body);
     return { complete: 'false', commented: 'true' };
@@ -222,7 +314,7 @@ export async function report(ctx, api, log) {
     await comment(api, ctx.repo, issue, `### Publishing failed\n\nThe batch was not restored, so nothing was published.${detail()}${run}\n`);
     return { complete: 'false', commented: 'true' };
   }
-  const result = summarize({ manifest, before: readJson(ctx.before), log: readText(ctx.log), outcome, runUrl: ctx.runUrl });
+  const result = summarize({ manifest, before, log: readText(ctx.log), outcome, runUrl: ctx.runUrl });
   const always = ctx['always-comment'] === 'true';
   // A scheduled run that fails the same way again (an Instagram item stays failed with the same error) stays quiet;
   // a failure no item records is always reported.
@@ -249,6 +341,189 @@ export async function adjustReport(ctx, api) {
   else body = `Adjust failed; the batch stays at revision ${after || before}. Check the run, then comment \`/adjust\` again.${run}`;
   await comment(api, ctx.repo, issue, body);
   return { revision: String(after || before), changed: String(after > before) };
+}
+
+const MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024;
+const MAX_THUMBNAILS = 10;
+const IMAGE = /\.(jpe?g|png|gif|webp)$/i;
+
+/** Issue numbers in any form: JSON arrays, `#7`, spaces or commas. */
+export const issueList = (text) => [...new Set([...String(text ?? '').matchAll(/[1-9][0-9]*/g)].map((match) => Number(match[0])))];
+
+/** Local preview images of a batch (an item's thumbnail, else its first image), when the batch directory exists. */
+export function thumbnails(manifest, batchDir) {
+  const files = [];
+  for (const item of manifest?.items ?? []) {
+    const image = item.thumbnail ?? item.media?.find((media) => media.kind === 'image' || IMAGE.test(media.path ?? ''))?.path;
+    if (!image || !IMAGE.test(image)) continue;
+    const full = resolve(batchDir, image);
+    if (!full.startsWith(`${resolve(batchDir)}/`) || !existsSync(full) || statSync(full).size > MAX_THUMBNAIL_BYTES) continue;
+    files.push({ item, path: full });
+    if (files.length >= MAX_THUMBNAILS) break;
+  }
+  return files;
+}
+
+/**
+ * Posts one approval-channel message per review issue (batch week, revision, captions, issue and Drive links), the
+ * thumbnails in its thread, and a hidden comment on the issue that records it so the approval can mark it. Opt-in:
+ * without `SLACK_BOT_TOKEN` or the channel it does nothing; a Slack failure only warns.
+ */
+export async function notifyReview(ctx, api, log, { fetch = globalThis.fetch } = {}) {
+  const slack = slackFor(ctx.slackToken, ctx['slack-approval-channel'], { fetch });
+  if (!slack) {
+    log.info('Slack approval notifications are off (no SLACK_BOT_TOKEN or approval channel).');
+    return { notified: '[]' };
+  }
+  const config = readProfile(ctx);
+  const batchesDir = String(config?.batches_dir ?? 'social/batches').replace(/\/+$/, '');
+  const numbers = issueList(ctx.issues || ctx.issue);
+  const notified = [];
+  for (const number of numbers) {
+    try {
+      const data = await getOrNull(api, `/repos/${ctx.repo}/issues/${number}`);
+      const header = parseHeader(data?.body);
+      const manifest = decodeMarker(data?.body);
+      if (!header || !manifest || manifest.batch_id !== header.batch) {
+        log.warning(`#${number} has no readable batch; no Slack message.`);
+        continue;
+      }
+      const issueUrl = data.html_url ?? ctx.issueUrl(number);
+      const posted = await slack.post(reviewMessage({ manifest, issueUrl, issueNumber: number, commands: config?.review?.commands ?? {} }));
+      const dir = isRepoPath(batchesDir) && isRepoPath(manifest.batch_id) ? resolve(ctx.cwd, batchesDir, manifest.platform, manifest.batch_id) : '';
+      for (const file of dir ? thumbnails(manifest, dir) : []) {
+        try {
+          await slack.upload({ bytes: readFileSync(file.path), filename: file.path.split('/').at(-1), title: file.item.id, threadTs: posted.ts });
+        } catch (error) {
+          log.warning(`Slack thumbnail of ${file.item.id} failed: ${error.message}`);
+        }
+      }
+      await comment(api, ctx.repo, number, `Sent to Slack for review (revision ${header.revision}).\n\n${reviewMarker({ channel: posted.channel, ts: posted.ts, revision: header.revision })}`);
+      notified.push(number);
+      log.info(`Slack review message for #${number} posted.`);
+    } catch (error) {
+      log.warning(`Slack review message for #${number} failed: ${error.message}`);
+    }
+  }
+  return { notified: JSON.stringify(notified) };
+}
+
+const saveManifest = (path, manifest) => writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
+
+/**
+ * Manual publishing mode: sends each due item of the restored batch (`manifest`, media fetched) to the Slack manual
+ * channel, with the text to paste (ai-skills `social-manifest.mjs text`), the UTM link, and the media in the thread,
+ * and records it as `published` with `extra.manual`. State is saved after each item, so a failure keeps the earlier
+ * hand-overs and fails the run; the next run retries the rest.
+ */
+export async function manual(ctx, log, { fetch = globalThis.fetch, run = runNode, now = Date.now() } = {}) {
+  const manifest = readJson(ctx.manifest);
+  if (!manifest) throw new Error('No restored manifest to hand over.');
+  const slack = slackFor(ctx.slackToken, ctx['slack-manual-channel'], { fetch });
+  if (!slack) throw new Error(`${PLATFORM_NAMES[manifest.platform] ?? manifest.platform} is in manual publishing mode, which needs the SLACK_BOT_TOKEN secret and the slack-manual-channel input.`);
+  const skills = ctx['skills-dir'];
+  if (!skills) throw new Error("'skills-dir' is required.");
+  const issue = issueNumber(ctx.issue);
+  const dir = dirname(resolve(ctx.manifest));
+  const due = manualDue(manifest, now);
+  if (!due.length) {
+    console.log('nothing due');
+    return {};
+  }
+  for (const item of due) {
+    const composed = run([join(skills, 'social-review', 'scripts', 'social-manifest.mjs'), 'text', ctx.manifest, '--item', item.id], { cwd: ctx.cwd });
+    if (composed.code !== 0) throw new Error(`Could not compose the text of ${item.id}: ${tail(composed.stderr || composed.stdout)}`);
+    const text = composed.stdout.replace(/^## .*\r?\n/, '').replace(item.title ? `${item.title}\n\n` : '\u0000', '').trim();
+    const posted = await slack.post(manualMessage({ platform: manifest.platform, item, text, issueUrl: ctx.issueUrl(issue), issueNumber: issue }));
+    for (const path of [...(item.media ?? []).map((media) => media.path), item.thumbnail].filter(Boolean)) {
+      const full = resolve(dir, path);
+      if (!full.startsWith(`${dir}/`) || !existsSync(full)) throw new Error(`${item.id}: media not found: ${path}`);
+      await slack.upload({ bytes: readFileSync(full), filename: `${item.id}--${path.split('/').at(-1)}`, title: `${item.id}: ${path.split('/').at(-1)}`, threadTs: posted.ts });
+    }
+    const previous = manifest.state?.[item.id] ?? {};
+    manifest.state = { ...(manifest.state ?? {}), [item.id]: {
+      status: 'published',
+      remote_id: null,
+      url: null,
+      publish_at: item.publish_at ?? null,
+      at: new Date(now).toISOString(),
+      attempts: (previous.attempts ?? 0) + 1,
+      error: null,
+      extra: { ...(previous.extra ?? {}), manual: 'slack', slack_channel: posted.channel, slack_ts: posted.ts }
+    } };
+    saveManifest(ctx.manifest, manifest);
+    console.log(`sent to Slack: ${item.id}`);
+  }
+  return {};
+}
+
+/** Minutes after `publish_at` before an item that is still not live is reported once to the published channel. */
+export const LIVE_GRACE_MS = 60 * 60 * 1000;
+
+/**
+ * Whether a natively scheduled item is live: `live`, `pending` (not yet), or `unknown` (the check could not tell).
+ * YouTube: the public oEmbed endpoint answers 200 only for a public video. Facebook: the Graph API `is_published`
+ * (posts) or `published` (Reels) field, read with the Page token.
+ */
+export async function liveStatus({ platform, item, entry, env, fetch }) {
+  const id = entry?.remote_id;
+  if (!id) return { status: 'unknown', reason: 'no remote id recorded' };
+  if (platform === 'youtube') {
+    const watch = `https://www.youtube.com/watch?v=${encodeURIComponent(id)}`;
+    const response = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(watch)}`);
+    if (response.ok) return { status: 'live', url: entry.url ?? watch };
+    if ([401, 403, 404].includes(response.status)) return { status: 'pending' };
+    return { status: 'unknown', reason: `YouTube oEmbed HTTP ${response.status}` };
+  }
+  if (platform === 'facebook') {
+    const token = (env.FACEBOOK_PAGE_ACCESS_TOKEN ?? '').trim();
+    if (!token) return { status: 'unknown', reason: 'FACEBOOK_PAGE_ACCESS_TOKEN is not set' };
+    const version = (env.FACEBOOK_GRAPH_VERSION ?? '').trim() || 'v24.0';
+    const field = item.type === 'reel' ? 'published' : 'is_published';
+    const response = await fetch(`https://graph.facebook.com/${version}/${encodeURIComponent(id)}?fields=${field},permalink_url`, { headers: { authorization: `Bearer ${token}` } });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) return { status: 'unknown', reason: `Graph API HTTP ${response.status}${data?.error?.code ? ` (code ${data.error.code})` : ''}` };
+    if (data[field] === true) return { status: 'live', url: data.permalink_url ? (String(data.permalink_url).startsWith('http') ? data.permalink_url : `https://www.facebook.com${data.permalink_url}`) : entry.url };
+    if (data[field] === false) return { status: 'pending' };
+    return { status: 'unknown', reason: `Graph API returned no ${field}` };
+  }
+  return { status: 'unknown', reason: `${platform} has no live check` };
+}
+
+/**
+ * Live check of a natively scheduled batch (Facebook, YouTube): an item whose `publish_at` passed and that the platform
+ * shows as live moves from `scheduled` to `published` (`extra.live_confirmed_at`); one still not live an hour later
+ * gets `extra.live_alert_at` once, which the report sends to the published channel. Never calls a publisher.
+ */
+export async function confirm(ctx, log, { fetch = globalThis.fetch, now = Date.now(), env = process.env } = {}) {
+  const manifest = readJson(ctx.manifest);
+  if (!manifest) throw new Error('No restored manifest to check.');
+  const at = new Date(now).toISOString();
+  for (const item of liveCandidates(manifest, now)) {
+    const entry = manifest.state[item.id];
+    let result;
+    try {
+      result = await liveStatus({ platform: manifest.platform, item, entry, env, fetch });
+    } catch (error) {
+      result = { status: 'unknown', reason: error.message };
+    }
+    if (result.status === 'live') {
+      manifest.state[item.id] = { ...entry, status: 'published', url: result.url ?? entry.url ?? null, at, extra: { ...(entry.extra ?? {}), live_confirmed_at: at } };
+      console.log(`live: ${item.id} ${result.url ?? ''}`.trim());
+    } else if (result.status === 'pending') {
+      const late = now - Date.parse(entry.publish_at ?? item.publish_at) >= LIVE_GRACE_MS;
+      if (late && !entry.extra?.live_alert_at) {
+        manifest.state[item.id] = { ...entry, extra: { ...(entry.extra ?? {}), live_alert_at: at } };
+        console.log(`not live: ${item.id}`);
+      } else {
+        console.log(`not live yet: ${item.id}`);
+      }
+    } else {
+      log.warning(`Live check of ${item.id} skipped: ${result.reason}.`);
+    }
+  }
+  saveManifest(ctx.manifest, manifest);
+  return {};
 }
 
 export function runNode(args, { cwd }) {
@@ -402,10 +677,13 @@ export async function main(env = process.env, api = null, options = {}) {
     gate: () => gate(ctx, client, log),
     target: () => target(ctx, client, log),
     'save-state': () => saveState(ctx, client, log, options),
-    pending: () => pending(ctx, client, log),
-    report: () => report(ctx, client, log),
+    pending: () => pending(ctx, client, log, options),
+    report: () => report(ctx, client, log, options),
     'adjust-report': () => adjustReport(ctx, client),
-    'open-review': () => openReview(ctx, client, log, options)
+    'open-review': () => openReview(ctx, client, log, options),
+    'notify-review': () => notifyReview(ctx, client, log, options),
+    manual: () => manual(ctx, log, options),
+    confirm: () => confirm(ctx, log, options)
   };
   if (!commands[ctx.command]) throw new Error(`Unsupported command '${ctx.command}'. Use ${Object.keys(commands).join(', ')}.`);
   const outputs = await commands[ctx.command]();

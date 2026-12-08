@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { adjustReport, envName, gate, main, matrix, newManifests, openReview, pending, prompt, readContext, report, saveState, target } from './main.mjs';
-import { bodyOf, header, manifestOf, marker } from './test-helpers.mjs';
+import { adjustReport, confirm, envName, gate, issueList, main, manual, matrix, newManifests, notifyReview, openReview, pending, prompt, readContext, report, saveState, target } from './main.mjs';
+import { bodyOf, fakeSlack, header, manifestOf, marker } from './test-helpers.mjs';
 
 const REPO = 'octo/app';
 const silent = { info() {}, notice() {}, warning() {} };
@@ -176,8 +176,43 @@ describe('pending', () => {
       { number: 12, state: 'open', labels: ['marketing-content'], body: bodyOf(approved) },
       { number: 11, state: 'open', labels: ['marketing-content'], body: bodyOf(manifestOf()) }
     ]]]);
-    assert.deepEqual(await pending(ctxFor({ platform: 'instagram' }), api, silent), { issues: '[12]', count: '1' });
-    await assert.rejects(pending(ctxFor({ platform: 'x' }), api, silent), /Unknown platform/);
+    assert.deepEqual(await pending(ctxFor({ platform: 'instagram' }), api, silent), { issues: '[12]', count: '1', mode: 'sweep', publishing: 'api' });
+    await assert.rejects(pending(ctxFor({ platform: 'myspace' }), api, silent), /Unknown platform/);
+  });
+
+  const workspace = (parameters) => {
+    const dir = mkdtempSync(join(tmpdir(), 'social-profile-'));
+    mkdirSync(join(dir, 'docs', 'ai'), { recursive: true });
+    writeFileSync(join(dir, 'docs', 'ai', 'social-content.md'), `# Social\n\n## Parameters\n\n\`\`\`json\n${JSON.stringify(parameters)}\n\`\`\`\n`);
+    return dir;
+  };
+
+  it('sweeps open batches of a platform in manual mode, even Facebook', async () => {
+    const approved = manifestOf({ platform: 'facebook', batch_id: '2026-11-30-facebook', approval: { status: 'approved', revision: 1 } });
+    const api = fakeApi([['GET', /\/issues\?state=open&labels=marketing-content$/, [{ number: 12, state: 'open', labels: ['marketing-content'], body: bodyOf(approved) }]]]);
+    const ctx = ctxFor({ platform: 'facebook' }, { GITHUB_WORKSPACE: workspace({ platforms: { facebook: { publishing: 'manual' } } }) });
+    assert.deepEqual(await pending(ctx, api, silent), { issues: '[12]', count: '1', mode: 'sweep', publishing: 'manual' });
+  });
+
+  it('confirms natively scheduled YouTube items on open and recently closed issues', async () => {
+    const now = Date.parse('2026-12-02T15:00:00Z');
+    const scheduled = manifestOf({ platform: 'youtube', batch_id: '2026-11-30-youtube', approval: { status: 'approved', revision: 1 }, items: [{ id: 'a', publish_at: '2026-12-02T09:00:00-03:00' }], state: { a: { status: 'scheduled', remote_id: 'v1', publish_at: '2026-12-02T09:00:00-03:00' } } });
+    const api = fakeApi([['GET', /\/issues\?state=all&labels=marketing-content&since=2026-10-18T15%3A00%3A00\.000Z$/, [{ number: 9, state: 'closed', labels: ['marketing-content'], body: bodyOf(scheduled) }]]]);
+    assert.deepEqual(await pending(ctxFor({ platform: 'youtube' }), api, silent, { now }), { issues: '[9]', count: '1', mode: 'confirm', publishing: 'api' });
+  });
+
+  it('refuses an unknown publishing mode', async () => {
+    const ctx = ctxFor({ platform: 'x' }, { GITHUB_WORKSPACE: workspace({ platforms: { x: { publishing: 'paste' } } }) });
+    await assert.rejects(pending(ctx, fakeApi([]), silent), /platforms\.x\.publishing must be api or manual/);
+  });
+});
+
+describe('target for a live check', () => {
+  it('accepts a closed review issue in confirm mode only', async () => {
+    const manifest = manifestOf({ platform: 'youtube', batch_id: '2026-11-30-youtube' });
+    const api = fakeApi([['GET', /\/issues\/9$/, { number: 9, state: 'closed', labels: ['marketing-content'], body: bodyOf(manifest) }]]);
+    assert.equal((await target(ctxFor({ issue: '9', mode: 'confirm' }), api, silent)).allowed, 'true');
+    assert.equal((await target(ctxFor({ issue: '9', mode: 'sweep' }), api, silent)).allowed, 'false');
   });
 });
 
@@ -487,5 +522,188 @@ describe('report after a save conflict', () => {
     assert.match(body, /\| `a` \| photo \| published/);
     assert.doesNotMatch(body, /this issue is closed/);
     assert.equal(api.calls.some((call) => call.method === 'PATCH'), false);
+  });
+});
+
+describe('Slack notifications', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'social-slack-'));
+  const write = (name, value) => {
+    const path = join(dir, name);
+    writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value));
+    return path;
+  };
+  const slackEnv = { SLACK_BOT_TOKEN: 'xoxb-test-token' };
+  const posts = (slack) => slack.calls.filter((call) => call.method === 'chat.postMessage');
+  const routes = [['POST', /\/issues\/7\/comments$/, {}], ['PATCH', /\/issues\/7$/, {}]];
+  const x = manifestOf({ platform: 'x', batch_id: '2026-11-30-x', items: [{ id: 'a', type: 'post', date: '2026-11-30', caption: 'Hello', publish_at: null }, { id: 'b', type: 'post', date: '2026-12-02', publish_at: null }], approval: { status: 'approved', by: 'ana', revision: 1 } });
+
+  it('sends nothing without the token, whatever the channels', async () => {
+    const slack = fakeSlack();
+    const manifest = write('off.json', { ...x, state: { a: { status: 'published', url: 'https://x.com/i/1' } } });
+    await report(ctxFor({ issue: '7', manifest, before: write('off-before.json', x), 'slack-published-channel': 'C1', 'slack-approval-channel': 'C2', 'run-mode': 'approve' }), fakeApi(routes), silent, { fetch: slack.fetch });
+    assert.equal(slack.calls.length, 0);
+    const result = await notifyReview(ctxFor({ issue: '7', 'slack-approval-channel': 'C2' }), fakeApi([]), silent, { fetch: slack.fetch });
+    assert.deepEqual(result, { notified: '[]' });
+    assert.equal(slack.calls.length, 0);
+  });
+
+  it('tells the published channel about items that went live or failed', async () => {
+    const slack = fakeSlack();
+    const manifest = write('pub.json', { ...x, state: { a: { status: 'published', url: 'https://x.com/i/1', at: '2026-11-30T12:00:00Z' }, b: { status: 'failed', error: 'HTTP 403' } } });
+    await report(ctxFor({ issue: '7', manifest, before: write('pub-before.json', x), outcome: 'failure', 'slack-published-channel': 'C1' }, slackEnv), fakeApi(routes), silent, { fetch: slack.fetch });
+    assert.deepEqual(posts(slack).map((call) => call.body.channel), ['C1', 'C1']);
+    assert.match(posts(slack)[0].body.text, /^\*X: published\* `a`.*\n.*<https:\/\/x\.com\/i\/1\|open post>$/s);
+    assert.match(posts(slack)[1].body.text, /^\*X: publishing failed\* `b`/);
+  });
+
+  it('reports a run failure no item records, and only warns when Slack fails', async () => {
+    const slack = fakeSlack();
+    const manifest = write('runfail.json', x);
+    await report(ctxFor({ issue: '7', manifest, before: manifest, outcome: 'failure', log: write('runfail.log', 'X OAuth 401\n'), 'slack-published-channel': 'C1' }, slackEnv), fakeApi(routes), silent, { fetch: slack.fetch });
+    assert.match(posts(slack)[0].body.text, /^\*X: publishing run failed\* for .*\n> X OAuth 401/);
+    const warnings = [];
+    const broken = fakeSlack({ 'chat.postMessage': { ok: false, error: 'channel_not_found' } });
+    const result = await report(ctxFor({ issue: '7', manifest, before: manifest, outcome: 'failure', 'slack-published-channel': 'C9' }, slackEnv), fakeApi(routes), { ...silent, warning: (message) => warnings.push(message) }, { fetch: broken.fetch });
+    assert.equal(result.commented, 'true');
+    assert.match(warnings[0], /Slack published notification failed: Slack chat\.postMessage failed: channel_not_found/);
+  });
+
+  it('marks the review message of the approved revision', async () => {
+    const slack = fakeSlack();
+    const api = fakeApi([...routes, ['GET', /\/issues\/7\/comments$/, [{ body: '<!-- social-content:slack-review channel=C2 ts=5.5 revision=1 -->' }]]]);
+    const manifest = write('approved.json', x);
+    await report(ctxFor({ issue: '7', manifest, before: manifest, mode: 'approved', publishing: 'manual', 'run-mode': 'approve', 'slack-approval-channel': 'C2' }, slackEnv), api, silent, { fetch: slack.fetch });
+    const update = slack.calls.find((call) => call.method === 'chat.update');
+    assert.equal(update.body.channel, 'C2');
+    assert.equal(update.body.ts, '5.5');
+    assert.match(update.body.text, /^\*Approved\* by ana \(revision 1\)\./);
+    assert.match(posted(api)[0].body.body, /X is published by hand: each scheduled run sends the items whose time has come to the Slack manual channel/);
+  });
+
+  it('posts one review message per issue with thumbnails and records it on the issue', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'social-review-'));
+    const batch = join(cwd, 'social', 'batches', 'instagram', '2026-11-30-instagram');
+    mkdirSync(join(batch, 'media'), { recursive: true });
+    writeFileSync(join(batch, 'media', 'a.jpg'), 'jpeg');
+    const manifest = manifestOf({ items: [{ id: 'a', type: 'photo', date: '2026-11-30', caption: 'Hi', media: [{ path: 'media/a.jpg', kind: 'image' }] }, { id: 'b', type: 'reel', date: '2026-12-02', media: [{ path: 'media/b.mp4', kind: 'video' }] }] });
+    const api = fakeApi([['GET', /\/issues\/7$/, { number: 7, html_url: 'https://github.com/octo/app/issues/7', body: bodyOf(manifest) }], ['POST', /\/issues\/7\/comments$/, {}]]);
+    const slack = fakeSlack();
+    const result = await notifyReview(ctxFor({ issues: '[7] []', 'slack-approval-channel': 'C2' }, { ...slackEnv, GITHUB_WORKSPACE: cwd }), api, silent, { fetch: slack.fetch });
+    assert.deepEqual(result, { notified: '[7]' });
+    assert.match(posts(slack)[0].body.text, /^\*Instagram batch ready for review\*/);
+    const complete = slack.calls.find((call) => call.method === 'files.completeUploadExternal');
+    assert.equal(complete.body.thread_ts, '100.1');
+    assert.equal(complete.body.channel_id, 'C2');
+    assert.match(posted(api)[0].body.body, /<!-- social-content:slack-review channel=C2 ts=100\.1 revision=1 -->/);
+  });
+
+  it('asks for a new X authorization when the rotated refresh token was not saved', async () => {
+    const slack = fakeSlack();
+    const api = fakeApi(routes);
+    const manifest = write('xrot.json', x);
+    await report(ctxFor({ issue: '7', manifest, before: manifest, outcome: 'failure', 'secret-outcome': 'failure', 'slack-published-channel': 'C1' }, slackEnv), api, silent, { fetch: slack.fetch });
+    assert.match(posted(api)[0].body.body, /### X needs a new authorization\n\nThe publisher refreshed the OAuth token.*`X_REFRESH_TOKEN` could not be saved/s);
+    assert.ok(posts(slack).some((call) => /^\*X: re-authorization needed\*/.test(call.body.text)));
+  });
+
+  it('parses issue lists in any form', () => {
+    assert.deepEqual(issueList('[7,9] [] #12 7'), [7, 9, 12]);
+  });
+});
+
+describe('manual hand-over', () => {
+  const now = Date.parse('2026-12-02T15:00:00Z');
+  const setup = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'social-manual-'));
+    mkdirSync(join(dir, 'media'));
+    writeFileSync(join(dir, 'media', 'a.jpg'), 'jpeg');
+    const manifest = manifestOf({ platform: 'threads', batch_id: '2026-11-30-threads', timezone: 'America/Sao_Paulo', items: [
+      { id: 'a', type: 'photo', date: '2026-12-01', publish_at: null, link: 'https://example.com/?utm_source=threads', media: [{ path: 'media/a.jpg', kind: 'image' }] },
+      { id: 'b', type: 'post', date: '2026-12-09', publish_at: null }
+    ], approval: { status: 'approved', revision: 1 } });
+    const path = join(dir, 'manifest.json');
+    writeFileSync(path, JSON.stringify(manifest));
+    const calls = [];
+    const run = (args) => {
+      calls.push(args);
+      return { code: 0, stdout: `## ${args.at(-1)}\nText to post #Tag\n\n`, stderr: '' };
+    };
+    return { dir, path, run, calls };
+  };
+
+  it('sends due items with their text and media to the manual channel and records them', async () => {
+    const { path, run, calls } = setup();
+    const slack = fakeSlack();
+    await manual(ctxFor({ issue: '7', manifest: path, 'skills-dir': '/skills', 'slack-manual-channel': 'C3' }, { SLACK_BOT_TOKEN: 'xoxb-test-token' }), silent, { fetch: slack.fetch, run, now });
+    assert.deepEqual(calls.map((args) => args.slice(1)), [['text', path, '--item', 'a']]);
+    const message = slack.calls.find((call) => call.method === 'chat.postMessage');
+    assert.equal(message.body.channel, 'C3');
+    assert.match(message.body.text, /Text to paste:\n```Text to post #Tag```/);
+    assert.match(message.body.text, /Link: https:\/\/example\.com\/\?utm_source=threads/);
+    assert.equal(slack.calls.find((call) => call.method === 'files.getUploadURLExternal').body.filename, 'a--a.jpg');
+    const state = JSON.parse(readFileSync(path, 'utf8')).state;
+    assert.deepEqual(Object.keys(state), ['a']);
+    assert.equal(state.a.status, 'published');
+    assert.deepEqual(state.a.extra, { manual: 'slack', slack_channel: 'C3', slack_ts: '100.1' });
+  });
+
+  it('fails without Slack, and stops before recording an item whose upload failed', async () => {
+    const { path, run } = setup();
+    await assert.rejects(manual(ctxFor({ issue: '7', manifest: path, 'skills-dir': '/skills' }), silent, { run, now }), /manual publishing mode, which needs the SLACK_BOT_TOKEN secret and the slack-manual-channel input/);
+    const slack = fakeSlack({ 'files.getUploadURLExternal': { ok: false, error: 'missing_scope' } });
+    await assert.rejects(manual(ctxFor({ issue: '7', manifest: path, 'skills-dir': '/skills', 'slack-manual-channel': 'C3' }, { SLACK_BOT_TOKEN: 'xoxb-test-token' }), silent, { fetch: slack.fetch, run, now }), /missing_scope/);
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).state, {});
+  });
+});
+
+describe('live check', () => {
+  const now = Date.parse('2026-12-02T15:00:00Z');
+  const write = (manifest) => {
+    const path = join(mkdtempSync(join(tmpdir(), 'social-live-')), 'manifest.json');
+    writeFileSync(path, JSON.stringify(manifest));
+    return path;
+  };
+  const respond = (handler) => {
+    const calls = [];
+    return { calls, fetch: async (url, options = {}) => { calls.push({ url: String(url), authorization: options.headers?.authorization }); return handler(String(url)); } };
+  };
+
+  it('publishes a YouTube item the public oEmbed sees and flags one still private an hour later', async () => {
+    const path = write(manifestOf({ platform: 'youtube', items: [{ id: 'live', publish_at: '2026-12-02T11:00:00-03:00' }, { id: 'late', publish_at: '2026-12-02T10:00:00-03:00' }, { id: 'fresh', publish_at: '2026-12-02T11:30:00-03:00' }], state: {
+      live: { status: 'scheduled', remote_id: 'v1', url: 'https://youtu.be/v1', publish_at: '2026-12-02T11:00:00-03:00' },
+      late: { status: 'scheduled', remote_id: 'v2', publish_at: '2026-12-02T10:00:00-03:00' },
+      fresh: { status: 'scheduled', remote_id: 'v3', publish_at: '2026-12-02T11:30:00-03:00' }
+    } }));
+    const http = respond((url) => new Response('{}', { status: url.includes('v1') ? 200 : 401 }));
+    await confirm(ctxFor({ manifest: path }), silent, { fetch: http.fetch, now, env: {} });
+    const state = JSON.parse(readFileSync(path, 'utf8')).state;
+    assert.equal(state.live.status, 'published');
+    assert.equal(state.live.url, 'https://youtu.be/v1');
+    assert.equal(state.live.extra.live_confirmed_at, '2026-12-02T15:00:00.000Z');
+    assert.equal(state.late.status, 'scheduled');
+    assert.equal(state.late.extra.live_alert_at, '2026-12-02T15:00:00.000Z');
+    assert.equal(state.fresh.extra, undefined);
+    assert.ok(http.calls.every((call) => call.url.startsWith('https://www.youtube.com/oembed?format=json&url=') && !call.authorization));
+  });
+
+  it('reads Facebook is_published or published with the Page token and skips without one', async () => {
+    const manifest = manifestOf({ platform: 'facebook', items: [{ id: 'post', type: 'photo', publish_at: '2026-12-02T11:00:00-03:00' }, { id: 'reel', type: 'reel', publish_at: '2026-12-02T11:00:00-03:00' }], state: {
+      post: { status: 'scheduled', remote_id: '1_2', publish_at: '2026-12-02T11:00:00-03:00' },
+      reel: { status: 'scheduled', remote_id: '3', publish_at: '2026-12-02T11:00:00-03:00' }
+    } });
+    const path = write(manifest);
+    const http = respond((url) => new Response(JSON.stringify(url.includes('/1_2?') ? { is_published: true, permalink_url: 'https://www.facebook.com/p/1' } : { published: false }), { status: 200 }));
+    await confirm(ctxFor({ manifest: path }), silent, { fetch: http.fetch, now, env: { FACEBOOK_PAGE_ACCESS_TOKEN: 'page-token' } });
+    assert.deepEqual(http.calls.map((call) => call.url), ['https://graph.facebook.com/v24.0/1_2?fields=is_published,permalink_url', 'https://graph.facebook.com/v24.0/3?fields=published,permalink_url']);
+    assert.ok(http.calls.every((call) => call.authorization === 'Bearer page-token'));
+    const state = JSON.parse(readFileSync(path, 'utf8')).state;
+    assert.equal(state.post.status, 'published');
+    assert.equal(state.post.url, 'https://www.facebook.com/p/1');
+    assert.equal(state.reel.status, 'scheduled');
+    const skipped = write(manifest);
+    const warnings = [];
+    await confirm(ctxFor({ manifest: skipped }), { ...silent, warning: (message) => warnings.push(message) }, { fetch: http.fetch, now, env: {} });
+    assert.equal(warnings.length, 2);
+    assert.match(warnings[0], /FACEBOOK_PAGE_ACCESS_TOKEN is not set/);
   });
 });

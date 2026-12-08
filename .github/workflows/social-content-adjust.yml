@@ -93,6 +93,11 @@ on:
         required: false
         type: string
         default: ""
+      slack-approval-channel:
+        description: Slack channel ID that gets one message per review issue (batch week, captions, thumbnails, Drive and issue links). Empty uses the `SLACK_APPROVAL_CHANNEL` variable; without it (or the `SLACK_BOT_TOKEN` secret) nothing is sent.
+        required: false
+        type: string
+        default: ""
       environment:
         description: GitHub environment of the adjust job. Empty runs without one.
         required: false
@@ -130,6 +135,9 @@ on:
         required: false
       AZURE_SPEECH_KEY:
         description: Azure AI Speech key, needed only when the profile narrates with the `azure` TTS engine.
+        required: false
+      SLACK_BOT_TOKEN:
+        description: Optional Slack bot token (`chat:write`, `files:write`) for the review messages.
         required: false
 
 permissions: {}
@@ -323,6 +331,7 @@ jobs:
           key: ${{ steps.media-cache.outputs.cache-primary-key }}
 
       - name: Report adjust
+        id: adjust-report
         if: ${{ !cancelled() && steps.gate.outputs.allowed == 'true' }}
         uses: fbrissi/github-actions/actions/social-content@v2
         with:
@@ -331,6 +340,19 @@ jobs:
           issue: ${{ github.event.issue.number }}
           before-revision: ${{ steps.gate.outputs.revision }}
           outcome: ${{ steps.agent.outcome || 'failure' }}
+
+      # Opt-in: a Slack message for the new revision; without SLACK_BOT_TOKEN it only logs that it is off.
+      - name: Notify Slack
+        if: ${{ !cancelled() && steps.adjust-report.outcome == 'success' && steps.adjust-report.outputs.revision != steps.gate.outputs.revision && (inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL) != '' }}
+        uses: fbrissi/github-actions/actions/social-content@v2
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+        with:
+          command: notify-review
+          github-token: ${{ steps.app-token.outputs.token || github.token }}
+          issue: ${{ github.event.issue.number }}
+          profile: ${{ inputs.profile }}
+          slack-approval-channel: ${{ inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL }}
 
       - name: Fail on agent error
         if: ${{ steps.agent.outcome == 'failure' }}

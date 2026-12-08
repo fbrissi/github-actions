@@ -4,9 +4,16 @@ import {
   adjustLock,
   buildPrompt,
   canWrite,
+  confirmIssues,
   decodeMarker,
   gateDecision,
   isCommand,
+  issueDecision,
+  liveCandidates,
+  manualDue,
+  profileConfig,
+  publishingMode,
+  todayIn,
   isDate,
   isPublishable,
   isRepoPath,
@@ -27,6 +34,11 @@ describe('parsePlatforms', () => {
 
   it('accepts linkedin', () => {
     assert.deepEqual(parsePlatforms('linkedin facebook'), { platforms: ['linkedin', 'facebook'], errors: [] });
+  });
+
+  it('accepts x and threads', () => {
+    assert.deepEqual(parsePlatforms('X, threads'), { platforms: ['x', 'threads'], errors: [] });
+    assert.equal(buildPrompt({ mode: 'generate', platform: 'threads', label: 'marketing-content' }).instructions.split('\n')[1], 'Platform: Threads only.');
   });
 
   it('rejects unknown and empty lists', () => {
@@ -287,5 +299,94 @@ describe('mergeState', () => {
   it('ignores state for items the live batch no longer has', () => {
     const ours = { ...base, state: { ...base.state, gone: { status: 'published' } } };
     assert.equal(mergeState({ ours, before: base, live: base }).action, 'unchanged');
+  });
+});
+
+describe('profile publishing mode', () => {
+  const profile = (parameters) => `# Social\n\n## Parameters\n\n\`\`\`json\n${JSON.stringify(parameters)}\n\`\`\`\n`;
+
+  it('reads platforms.<p>.publishing, api by default', () => {
+    const config = profileConfig(profile({ platforms: { x: { publishing: 'manual' }, facebook: { enabled: true } } }));
+    assert.equal(publishingMode(config, 'x'), 'manual');
+    assert.equal(publishingMode(config, 'facebook'), 'api');
+    assert.equal(publishingMode(null, 'threads'), 'api');
+    assert.throws(() => publishingMode({ platforms: { x: { publishing: 'later' } } }, 'x'), /must be api or manual, got 'later'/);
+  });
+
+  it('returns null without a Parameters block or with invalid JSON', () => {
+    assert.equal(profileConfig('# Social\n'), null);
+    assert.equal(profileConfig('## Parameters\n\n```json\n{bad\n```\n'), null);
+  });
+});
+
+describe('manualDue', () => {
+  const now = Date.parse('2026-12-02T15:00:00Z');
+  const manifest = manifestOf({
+    timezone: 'America/Sao_Paulo',
+    items: [
+      { id: 'past', date: '2026-12-01', publish_at: null },
+      { id: 'today', date: '2026-12-02', publish_at: null },
+      { id: 'later', date: '2026-12-03', publish_at: null },
+      { id: 'timed', date: '2026-12-02', publish_at: '2026-12-02T11:00:00-03:00' },
+      { id: 'soon', date: '2026-12-02', publish_at: '2026-12-02T18:00:00-03:00' },
+      { id: 'sent', date: '2026-12-01', publish_at: null },
+      { id: 'unknown', date: '2026-12-01', publish_at: null }
+    ],
+    state: { sent: { status: 'published' }, unknown: { status: 'unknown' } }
+  });
+
+  it('hands over items whose publish_at passed or whose date came, never done or unknown ones', () => {
+    assert.deepEqual(manualDue(manifest, now).map((item) => item.id), ['past', 'today', 'timed']);
+  });
+
+  it('uses the batch time zone for the date', () => {
+    assert.equal(todayIn('America/Sao_Paulo', Date.parse('2026-12-03T01:00:00Z')), '2026-12-02');
+    assert.equal(todayIn('Not/AZone', Date.parse('2026-12-03T01:00:00Z')), '2026-12-03');
+  });
+});
+
+describe('live check selection', () => {
+  const now = Date.parse('2026-12-02T15:00:00Z');
+  const youtube = manifestOf({
+    platform: 'youtube',
+    batch_id: '2026-11-30-youtube',
+    approval: { status: 'approved', revision: 1 },
+    items: [{ id: 'due', publish_at: '2026-12-02T09:00:00-03:00' }, { id: 'future', publish_at: '2026-12-09T09:00:00-03:00' }, { id: 'old', publish_at: '2026-11-01T09:00:00-03:00' }, { id: 'live', publish_at: '2026-12-01T09:00:00-03:00' }],
+    state: {
+      due: { status: 'scheduled', remote_id: 'v1', publish_at: '2026-12-02T09:00:00-03:00' },
+      future: { status: 'scheduled', remote_id: 'v2', publish_at: '2026-12-09T09:00:00-03:00' },
+      old: { status: 'scheduled', remote_id: 'v3', publish_at: '2026-11-01T09:00:00-03:00' },
+      live: { status: 'published', remote_id: 'v4' }
+    }
+  });
+
+  it('checks scheduled items whose time passed within the last week', () => {
+    assert.deepEqual(liveCandidates(youtube, now).map((item) => item.id), ['due']);
+  });
+
+  it('lists open and closed approved issues of the platform with items to check', () => {
+    const issues = [
+      { number: 9, state: 'closed', labels: ['marketing-content'], body: bodyOf(youtube) },
+      { number: 8, state: 'open', labels: ['marketing-content'], body: bodyOf({ ...youtube, approval: { status: 'pending' } }) },
+      { number: 7, state: 'closed', labels: ['other'], body: bodyOf(youtube) },
+      { number: 6, state: 'closed', labels: ['marketing-content'], body: bodyOf({ ...youtube, state: {} }) }
+    ];
+    assert.deepEqual(confirmIssues(issues, { platform: 'youtube', label: 'marketing-content', now }), [9]);
+    assert.deepEqual(confirmIssues(issues, { platform: 'facebook', label: 'marketing-content', now }), []);
+  });
+
+  it('lets a closed review issue through only when asked', () => {
+    const issue = { number: 9, state: 'closed', labels: ['marketing-content'], body: bodyOf(youtube) };
+    assert.match(issueDecision({ issue, label: 'marketing-content', issueNumber: 9 }).reason, /is closed/);
+    assert.equal(issueDecision({ issue, label: 'marketing-content', issueNumber: 9, allowClosed: true }).allowed, true);
+  });
+});
+
+describe('summarize manual hand-overs', () => {
+  it('shows an item sent to Slack for manual posting', () => {
+    const manifest = manifestOf({ platform: 'x', state: { a: { status: 'published', extra: { manual: 'slack' } } } });
+    const result = summarize({ manifest, before: manifestOf({ platform: 'x' }) });
+    assert.match(result.body, /### X publishing/);
+    assert.match(result.body, /\| `a` \| photo \| published \| .* \| sent to Slack for manual posting \|/);
   });
 });

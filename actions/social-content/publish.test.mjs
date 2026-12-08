@@ -19,13 +19,13 @@ if (fail.includes(args[0]) || fail.includes(name.split('/')[0])) { process.stder
 const manifest = { platform: process.env.STUB_PLATFORM, items: [{ id: 'a' }], state: {} };
 if (args[0] === 'approve') writeFileSync(flag('--out'), JSON.stringify({ ...manifest, approval: { status: 'approved' } }));
 if (args[0] === 'marker') { readFileSync(args[1], 'utf8'); writeFileSync(flag('--out'), JSON.stringify(manifest)); }
-if (name.includes('-publish/')) { console.log(process.env.STUB_OUTPUT ?? 'scheduled: a 1'); appendFileSync(process.env.STUB_CALLS + '.env', JSON.stringify({ prefix: process.env.INSTAGRAM_MEDIA_PREFIX ?? null, limit: process.env.YOUTUBE_DAILY_UPLOAD_LIMIT ?? null }) + '\\n'); process.exit(Number(process.env.STUB_PUBLISH ?? 0)); }
+if (name.includes('-publish/')) { console.log(process.env.STUB_OUTPUT ?? 'scheduled: a 1'); appendFileSync(process.env.STUB_CALLS + '.env', JSON.stringify({ prefix: process.env.INSTAGRAM_MEDIA_PREFIX ?? null, limit: process.env.YOUTUBE_DAILY_UPLOAD_LIMIT ?? null }) + '\\n'); if (process.env.X_REFRESH_TOKEN_OUT) writeFileSync(process.env.X_REFRESH_TOKEN_OUT, 'rotated-token\\n'); process.exit(Number(process.env.STUB_PUBLISH ?? 0)); }
 `;
 
 function setup(platform) {
   const dir = mkdtempSync(join(tmpdir(), 'social-publish-'));
   const skills = join(dir, 'skills');
-  const files = ['social-review/scripts/review-batch.mjs', 'social-review/scripts/social-manifest.mjs', 'facebook-publish/scripts/publish-facebook.mjs', 'instagram-publish/scripts/publish-instagram.mjs', 'youtube-publish/scripts/publish-youtube.mjs', 'linkedin-publish/scripts/publish-linkedin.mjs'];
+  const files = ['social-review/scripts/review-batch.mjs', 'social-review/scripts/social-manifest.mjs', 'facebook-publish/scripts/publish-facebook.mjs', 'instagram-publish/scripts/publish-instagram.mjs', 'youtube-publish/scripts/publish-youtube.mjs', 'linkedin-publish/scripts/publish-linkedin.mjs', 'x-publish/scripts/publish-x.mjs', 'threads-publish/scripts/publish-threads.mjs'];
   for (const file of files) {
     mkdirSync(join(skills, file, '..'), { recursive: true });
     writeFileSync(join(skills, file), STUB);
@@ -40,7 +40,7 @@ function setup(platform) {
     const result = spawnSync('bash', [script], {
       cwd: dir,
       encoding: 'utf8',
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_CALLS: calls, STUB_PLATFORM: platform, SOCIAL_PLATFORM: platform, SOCIAL_ISSUE: '7', SOCIAL_SKILLS_DIR: skills, SOCIAL_WORK_DIR: join(dir, 'work'), GITHUB_OUTPUT: join(dir, 'output'), ...env }
+      env: { ...process.env, SLACK_BOT_TOKEN: '', SOCIAL_PROFILE: 'missing-profile.md', PATH: `${bin}:${process.env.PATH}`, STUB_CALLS: calls, STUB_PLATFORM: platform, SOCIAL_PLATFORM: platform, SOCIAL_ISSUE: '7', SOCIAL_SKILLS_DIR: skills, SOCIAL_WORK_DIR: join(dir, 'work'), GITHUB_OUTPUT: join(dir, 'output'), ...env }
     });
     const lines = readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
     return { ...result, calls: lines, work: join(dir, 'work', '7') };
@@ -126,12 +126,137 @@ describe('publish.sh', () => {
     assert.equal(existsSync(join(result.work, 'manifest.json')), true);
   });
 
+  it('only records an X or Threads approval and publishes their due items per sweep', () => {
+    for (const [platform, max, script] of [['x', 'SOCIAL_X_MAX', 'x-publish/scripts/publish-x.mjs'], ['threads', 'SOCIAL_THREADS_MAX', 'threads-publish/scripts/publish-threads.mjs']]) {
+      const approve = setup(platform).run({ SOCIAL_MODE: 'approve', SOCIAL_COMMENT_ID: '55' });
+      assert.equal(approve.status, 0, approve.stderr);
+      assert.deepEqual(approve.calls.map(([name, command]) => `${name} ${command}`), ['social-review/scripts/review-batch.mjs approve', 'social-review/scripts/social-manifest.mjs validate']);
+      assert.match(readFileSync(join(approve.work, '..', '..', 'output'), 'utf8'), /^recorded=true$/m);
+      const sweep = setup(platform).run({ SOCIAL_MODE: 'sweep', [max]: '2', SOCIAL_SECRETS_WRITER: 'true' });
+      assert.equal(sweep.status, 0, sweep.stderr);
+      assert.equal(sweep.calls[2][0], script);
+      assert.deepEqual(sweep.calls[2].slice(2), ['--execute', '--max', '2']);
+    }
+  });
+
+  it('hands the rotated X refresh token to a file outside the log and masks it', () => {
+    const { run } = setup('x');
+    const result = run({ SOCIAL_MODE: 'sweep', SOCIAL_SECRETS_WRITER: 'true' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(join(result.work, 'x-refresh-token'), 'utf8'), 'rotated-token\n');
+    assert.match(result.stdout, /^::add-mask::rotated-token$/m);
+    assert.doesNotMatch(readFileSync(join(result.work, 'publisher.log'), 'utf8'), /rotated-token/);
+  });
+
+  it('refuses to refresh X without a GitHub App that can save the rotated token', () => {
+    const { run } = setup('x');
+    const result = run({ SOCIAL_MODE: 'sweep' });
+    assert.equal(result.status, 1);
+    assert.equal(result.calls.some(([name]) => name.startsWith('x-publish/')), false);
+    assert.match(readFileSync(join(result.work, 'publisher.log'), 'utf8'), /needs the secrets-app-client-id input/);
+  });
+
+  const withProfile = (dir, parameters) => {
+    const path = join(dir, 'profile.md');
+    writeFileSync(path, `## Parameters\n\n\`\`\`json\n${JSON.stringify(parameters)}\n\`\`\`\n`);
+    return path;
+  };
+
+  it('records a Facebook approval in manual mode instead of scheduling it', () => {
+    const { dir, run } = setup('facebook');
+    const result = run({ SOCIAL_MODE: 'approve', SOCIAL_COMMENT_ID: '55', SOCIAL_PROFILE: withProfile(dir, { platforms: { facebook: { publishing: 'manual' } } }) });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.calls.map(([name, command]) => `${name} ${command}`), ['social-review/scripts/review-batch.mjs approve', 'social-review/scripts/social-manifest.mjs validate']);
+    assert.match(result.stdout, /::warning::Facebook is in manual publishing mode but SLACK_BOT_TOKEN or slack-manual-channel is missing/);
+    const output = readFileSync(join(dir, 'output'), 'utf8');
+    assert.match(output, /^publishing=manual$/m);
+    assert.match(output, /^recorded=true$/m);
+  });
+
+  it('hands a manual sweep to Slack instead of the publisher, and fails clearly without Slack', () => {
+    const { dir, run } = setup('linkedin');
+    const result = run({ SOCIAL_MODE: 'sweep', SOCIAL_PROFILE: withProfile(dir, { platforms: { linkedin: { publishing: 'manual' } } }) });
+    assert.equal(result.status, 1);
+    assert.deepEqual(result.calls.map(([name, command]) => `${name} ${command}`), ['social-review/scripts/review-batch.mjs marker', 'social-review/scripts/review-batch.mjs fetch']);
+    assert.match(readFileSync(join(result.work, 'publisher.log'), 'utf8'), /manual publishing mode, which needs the SLACK_BOT_TOKEN secret/);
+  });
+
+  it('refuses an unknown publishing mode before publishing', () => {
+    const { dir, run } = setup('x');
+    const result = run({ SOCIAL_MODE: 'sweep', SOCIAL_PROFILE: withProfile(dir, { platforms: { x: { publishing: 'paste' } } }) });
+    assert.equal(result.status, 1);
+    assert.equal(result.calls.length, 0);
+    assert.match(readFileSync(join(result.work, 'publisher.log'), 'utf8'), /platforms\.x\.publishing must be api or manual/);
+  });
+
+  it('checks natively scheduled items in confirm mode without fetching media or publishing', () => {
+    const { run } = setup('youtube');
+    const result = run({ SOCIAL_MODE: 'confirm' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.calls.map(([name, command]) => `${name} ${command}`), ['social-review/scripts/review-batch.mjs marker']);
+    assert.equal(setup('x').run({ SOCIAL_MODE: 'confirm' }).status, 1);
+  });
+
   it('rejects unsafe values before doing anything', () => {
     const { run } = setup('facebook');
-    for (const env of [{ SOCIAL_MODE: 'publish' }, { SOCIAL_MODE: 'resume', SOCIAL_RETRY: 'a;b' }, { SOCIAL_MODE: 'resume', SOCIAL_ISSUE: '7x' }, { SOCIAL_MODE: 'approve', SOCIAL_COMMENT_ID: 'x' }, { SOCIAL_MODE: 'sweep', SOCIAL_INSTAGRAM_MAX: '0' }, { SOCIAL_MODE: 'sweep', SOCIAL_LINKEDIN_MAX: 'x' }]) {
+    for (const env of [{ SOCIAL_MODE: 'sweep', SOCIAL_X_MAX: '0' }, { SOCIAL_MODE: 'sweep', SOCIAL_THREADS_MAX: 'x' }, { SOCIAL_MODE: 'publish' }, { SOCIAL_MODE: 'resume', SOCIAL_RETRY: 'a;b' }, { SOCIAL_MODE: 'resume', SOCIAL_ISSUE: '7x' }, { SOCIAL_MODE: 'approve', SOCIAL_COMMENT_ID: 'x' }, { SOCIAL_MODE: 'sweep', SOCIAL_INSTAGRAM_MAX: '0' }, { SOCIAL_MODE: 'sweep', SOCIAL_LINKEDIN_MAX: 'x' }]) {
       const result = run(env);
       assert.equal(result.status, 1, JSON.stringify(env));
       assert.equal(result.calls.length, 0);
     }
+  });
+});
+
+describe('rotate-secret.sh', () => {
+  const rotate = join(fileURLToPath(new URL('.', import.meta.url)), 'rotate-secret.sh');
+  const setupRotate = (ghStatus = 0) => {
+    const dir = mkdtempSync(join(tmpdir(), 'social-rotate-'));
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'gh'), `#!/usr/bin/env bash\necho "$* token=$GH_TOKEN" >> "${dir}/gh.args"\ncat > "${dir}/gh.stdin"\nexit ${ghStatus}\n`);
+    chmodSync(join(bin, 'gh'), 0o755);
+    const file = join(dir, 'x-refresh-token');
+    const run = (env = {}) => spawnSync('bash', [rotate], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: dir, GH_REPO: 'octo/app', GH_TOKEN: 'app-token', SOCIAL_SECRET_NAME: 'X_REFRESH_TOKEN', SOCIAL_SECRET_FILE: file, GITHUB_OUTPUT: join(dir, 'output'), ...env }
+    });
+    return { dir, file, run };
+  };
+
+  it('saves the rotated value through stdin, masks it, and deletes the file', () => {
+    const { dir, file, run } = setupRotate();
+    writeFileSync(file, 'new-refresh\n');
+    const result = run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^::add-mask::new-refresh$/m);
+    assert.equal(readFileSync(join(dir, 'gh.args'), 'utf8').trim(), 'secret set X_REFRESH_TOKEN --repo octo/app token=app-token');
+    assert.equal(readFileSync(join(dir, 'gh.stdin'), 'utf8'), 'new-refresh');
+    assert.equal(existsSync(file), false);
+    assert.doesNotMatch(result.stdout.replace(/^::add-mask::.*$/m, ''), /new-refresh/);
+    assert.match(readFileSync(join(dir, 'output'), 'utf8'), /^rotated=true$/m);
+  });
+
+  it('does nothing when nothing was rotated', () => {
+    const { dir, run } = setupRotate();
+    const result = run({ GH_TOKEN: '' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(existsSync(join(dir, 'gh.args')), false);
+    assert.match(readFileSync(join(dir, 'output'), 'utf8'), /^rotated=false$/m);
+  });
+
+  it('fails loudly when the value cannot be saved', () => {
+    for (const [ghStatus, env, message] of [[0, { GH_TOKEN: '' }, /no GitHub App token with Secrets write/], [1, {}, /could not be saved to the repository secret/]]) {
+      const { dir, file, run } = setupRotate(ghStatus);
+      writeFileSync(file, 'new-refresh');
+      const result = run(env);
+      assert.equal(result.status, 1);
+      assert.match(result.stdout, message);
+      assert.match(readFileSync(join(dir, 'output'), 'utf8'), /^rotated=failed$/m);
+    }
+  });
+
+  it('rejects an invalid secret name', () => {
+    const { run } = setupRotate();
+    assert.equal(run({ SOCIAL_SECRET_NAME: 'x; rm' }).status, 1);
   });
 });
