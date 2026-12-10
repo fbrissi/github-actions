@@ -11,12 +11,18 @@ agent is scoped per task:
 | `issue-intake` | `contents: read`, `issues: write`, `pull-requests: read` |
 | any, with `project` | adds `organization-projects: write` |
 | any, with `app-token-permission-issue-fields: write` | adds `issue-fields: write` |
+| `implement`, `issue-resolve`, with `app-token-permission-workflows: write` | adds `workflows: write` |
 | follow-up job | `actions: write`, `contents: read` (the delivery profile), `issues: write`, `pull-requests: read`; with `project`, `organization-projects: write` |
 
 Organization issue field values (for example Priority, Effort, Start date, Target date) need the `issue-fields:
 write` token permission. Set `app-token-permission-issue-fields: write` when the profile uses issue fields and the
 agent App has the Issue fields permission; without it the agent cannot set them and readiness review sends the
 issues back.
+
+A task that creates or changes files under `.github/workflows/` needs the `workflows: write` token permission, or
+GitHub refuses the push. Set `app-token-permission-workflows: write` on the caller only when the profile allows it and
+the agent App has the Workflows permission; only `implement` and `issue-resolve` honor it, and the default (empty)
+keeps the token without it. Review every workflow change the agent opens: it can alter CI and the secrets its jobs read.
 
 Set `project` as a workflow input, not only in the profile, so the token gets the projects permission. Projects
 must belong to the organization that owns the repository: App installation tokens cannot reach projects of

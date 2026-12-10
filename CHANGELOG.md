@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v2.3.0
+
+- **ai-task:** new `app-token-permission-workflows` input (default empty). With `write`, the `implement` and
+  `issue-resolve` tasks get the `workflows: write` token permission, so an agent can push new or changed files under
+  `.github/workflows/`; before, GitHub refused that push even when the agent App was installed with the permission,
+  because the token is scoped per job and never requested it. Other tasks ignore the input and callers that do not set
+  it are unchanged. Documented in `docs/workflows/ai-task.md` and `docs/delivery/github-app.md`.
+
 ## v2.2.0
 
 - **social-content-publish:** publish one approved item now or again (#71). New review-issue commands
