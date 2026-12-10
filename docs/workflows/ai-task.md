@@ -39,6 +39,7 @@ Task parameters are the [`ai-task` action inputs](../../actions/ai-task/README.m
 | `max-auto-dispatches` | `3` | Automatic dispatches of one stage per milestone before the follow-up hands off instead. |
 | `max-send-backs` | `3` | Send-backs per milestone to an earlier refinement stage (readiness review or technical refinement back to a refinement) before the follow-up hands off to the requester instead. |
 | `app-token-permission-issue-fields` | `""` | Set to `write` so the agent can set organization issue fields (Priority, Effort, dates). The agent App must have the Issue fields permission. |
+| `app-token-permission-workflows` | `""` | Set to `write` so `implement` and `issue-resolve` can push changes under `.github/workflows/`; other tasks ignore it. The agent App must have the Workflows permission. |
 | `setup-command` | `""` | Runs after `install-command` and before the agent, for example to install browsers and start the test environment. |
 | `quality-mode` | `cycle` | `implement`, `issue-resolve`, and `dependency-update`: `cycle` runs the reviewer and QA in the task; `separate` only develops and opens the pull request for [Review and QA in separate jobs](review-and-qa.md). Leave `setup-command` empty with `separate`. |
 | `harness`, `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort` | see [Variables](../configuration.md#variables) | Harness and model, like every AI workflow. |
