@@ -354,7 +354,7 @@ jobs:
           private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
           permission-issues: read
 
-      - name: Clear app private key
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
@@ -394,9 +394,7 @@ jobs:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
           secret-id: ${{ inputs.secrets-id }}
-          # Same scope as the GitHub secrets below: dependency-update gets no Jira key, only the issue tasks get Sentry.
-          keys: >-
-            AGENT_APP_PRIVATE_KEY,ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN${{ inputs.task != 'dependency-update' && ',JIRA_API_TOKEN,JIRA_EMAIL' || '' }}${{ startsWith(inputs.task, 'issue-') && ',SENTRY_AUTH_TOKEN' || '' }}
+          keys: AGENT_APP_PRIVATE_KEY
 
       - name: Check settings
         env:
@@ -431,7 +429,7 @@ jobs:
           permission-workflows: ${{ (inputs.task == 'implement' || inputs.task == 'issue-resolve') && inputs.app-token-permission-workflows || '' }}
           permission-organization-projects: ${{ inputs.project != '' && 'write' || '' }}
 
-      - name: Clear app private key
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
@@ -490,8 +488,7 @@ jobs:
           path: ${{ inputs.dependency-cache-path }}
           key: ${{ steps.dependency-cache.outputs.cache-primary-key }}
 
-      # Only the runtime-env step reads it, as with the GitHub secret: install and checkout steps never see it.
-      - name: Read RUNTIME_ENV from AWS
+      - name: Load secrets from AWS
         if: ${{ inputs.task != 'dependency-update' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         uses: fbrissi/github-actions/actions/aws-secrets@v3
         with:
@@ -506,7 +503,7 @@ jobs:
           # dependency-update runs new third-party package code: it never gets the runtime environment.
           env: ${{ inputs.task != 'dependency-update' && (secrets.RUNTIME_ENV || env.RUNTIME_ENV) || '' }}
 
-      - name: Clear RUNTIME_ENV
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: echo 'RUNTIME_ENV=' >> "$GITHUB_ENV"
 
@@ -522,6 +519,16 @@ jobs:
         env:
           TASK: ${{ inputs.task }}
         run: echo "key=$(printf '%s' "$TASK" | tr 'a-z-' 'A-Z_' | tr -cd 'A-Z0-9_')" >> "$GITHUB_OUTPUT"
+
+      - name: Load secrets from AWS
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: >-
+            ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN${{ inputs.task != 'dependency-update' && ',JIRA_API_TOKEN,JIRA_EMAIL' || '' }}${{ startsWith(inputs.task, 'issue-') && ',SENTRY_AUTH_TOKEN' || '' }}
 
       - name: Run AI task
         id: task
@@ -573,6 +580,18 @@ jobs:
           sentry-org: ${{ startsWith(inputs.task, 'issue-') && (inputs.sentry-org || vars.SENTRY_ORG) || '' }}
           sentry-base-url: ${{ startsWith(inputs.task, 'issue-') && (inputs.sentry-base-url || vars.SENTRY_BASE_URL) || '' }}
 
+      - name: Clear secrets from AWS
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: |
+          {
+            echo 'ANTHROPIC_API_KEY='
+            echo 'CLAUDE_CODE_OAUTH_TOKEN='
+            echo 'JIRA_API_TOKEN='
+            echo 'JIRA_EMAIL='
+            echo 'OPEN_AI_TOKEN='
+            echo 'SENTRY_AUTH_TOKEN='
+          } >> "$GITHUB_ENV"
+
   follow-up:
     name: AI Task / ${{ inputs.task }} follow-up
     needs: [gate, task]
@@ -608,7 +627,7 @@ jobs:
           permission-pull-requests: read
           permission-organization-projects: ${{ inputs.project != '' && 'write' || '' }}
 
-      - name: Clear app private key
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 

@@ -255,7 +255,7 @@ jobs:
           permission-issues: write
           permission-pull-requests: write
 
-      - name: Clear app private key
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
@@ -294,7 +294,7 @@ jobs:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
           secret-id: ${{ inputs.secrets-id }}
-          keys: AGENT_APP_PRIVATE_KEY,ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
+          keys: AGENT_APP_PRIVATE_KEY
 
       # The agent never gets `contents` write: it commits locally and the push job pushes only to the PR head branch.
       - name: Generate GitHub App token
@@ -309,7 +309,7 @@ jobs:
           permission-issues: write
           permission-pull-requests: write
 
-      - name: Clear app private key
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
@@ -382,6 +382,15 @@ jobs:
           INSTALL_COMMAND: ${{ inputs.install-command }}
         run: bash -euo pipefail -c "$INSTALL_COMMAND"
 
+      - name: Load secrets from AWS
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
+
       - name: Run AI complement
         id: agent
         uses: fbrissi/github-actions/actions/ai-harness@v3
@@ -407,6 +416,15 @@ jobs:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY }}
           claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN }}
           github-token: ${{ steps.app-token.outputs.token }}
+
+      - name: Clear secrets from AWS
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: |
+          {
+            echo 'ANTHROPIC_API_KEY='
+            echo 'CLAUDE_CODE_OAUTH_TOKEN='
+            echo 'OPEN_AI_TOKEN='
+          } >> "$GITHUB_ENV"
 
       # Not a security boundary (the agent ran in this job and could have changed its environment): it reports what the
       # agent did and bundles the commits. The push job, which starts clean, re-checks everything before it pushes.
@@ -503,7 +521,7 @@ jobs:
           private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
           permission-contents: write
 
-      - name: Clear app private key
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
@@ -577,7 +595,7 @@ jobs:
           permission-issues: write
           permission-pull-requests: write
 
-      - name: Clear app private key
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 

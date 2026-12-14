@@ -124,7 +124,7 @@ jobs:
           permission-issues: write
           permission-pull-requests: write
 
-      - name: Clear app private key
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 

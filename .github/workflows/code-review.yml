@@ -295,7 +295,7 @@ jobs:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
           secret-id: ${{ inputs.secrets-id }}
-          keys: AGENT_APP_PRIVATE_KEY,ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
+          keys: AGENT_APP_PRIVATE_KEY
 
       - name: Resolve review settings
         id: settings
@@ -377,7 +377,7 @@ jobs:
           permission-issues: read
           permission-pull-requests: write
 
-      - name: Clear app private key
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
@@ -483,6 +483,15 @@ jobs:
         id: review-start
         run: echo "started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
+      - name: Load secrets from AWS
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
+
       - name: Run AI review
         id: review
         uses: fbrissi/github-actions/actions/ai-harness@v3
@@ -505,6 +514,15 @@ jobs:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY }}
           claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN }}
           github-token: ${{ steps.app-token.outputs.token }}
+
+      - name: Clear secrets from AWS
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: |
+          {
+            echo 'ANTHROPIC_API_KEY='
+            echo 'CLAUDE_CODE_OAUTH_TOKEN='
+            echo 'OPEN_AI_TOKEN='
+          } >> "$GITHUB_ENV"
 
       - name: Verify published review
         env:
@@ -552,15 +570,6 @@ jobs:
       checks: write
       id-token: write
     steps:
-      - name: Load secrets from AWS
-        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
-        with:
-          role-to-assume: ${{ inputs.aws-role-to-assume }}
-          aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.secrets-id }}
-          keys: AGENT_APP_PRIVATE_KEY
-
       - uses: actions/github-script@v9
         env:
           REVIEW_RESULT: ${{ needs.review.result }}
@@ -586,6 +595,15 @@ jobs:
               },
             });
 
+      - name: Load secrets from AWS
+        if: ${{ success() && (needs.review.result != 'success') && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: AGENT_APP_PRIVATE_KEY
+
       # Nothing reruns a failed review on its own, and the join waits for it, so the requester is told how to resume it.
       - name: Generate GitHub App token
         id: app-token
@@ -598,7 +616,7 @@ jobs:
           permission-issues: read
           permission-pull-requests: write
 
-      - name: Clear app private key
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 

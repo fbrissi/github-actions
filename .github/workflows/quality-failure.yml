@@ -164,6 +164,19 @@ jobs:
             echo "::warning::No agent App credentials, so the handoff is not posted: ${REASON}."
           fi
 
+      - name: Clear secrets from AWS
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
+
+      - name: Load secrets from AWS
+        if: ${{ success() && (steps.credentials.outputs.ready == 'true') && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: AGENT_APP_PRIVATE_KEY
+
       - name: Generate GitHub App token
         id: app-token
         if: ${{ steps.credentials.outputs.ready == 'true' }}
@@ -174,7 +187,7 @@ jobs:
           permission-issues: read
           permission-pull-requests: write
 
-      - name: Clear app private key
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 

@@ -22,11 +22,12 @@ describe('branch-update resolve job', () => {
 
   it('keeps the App keys loaded from AWS out of the environment while the agent runs', () => {
     const agent = job.indexOf('name: Resolve the update');
-    const cleared = job.indexOf('name: Clear app private keys before the agent');
-    const reload = job.indexOf('name: Load app private keys from AWS');
-    assert.ok(job.indexOf('name: Check settings') < cleared && cleared < agent, 'cleared after the settings check');
-    assert.ok(agent < reload && reload < job.indexOf('create-github-app-token'), 'loaded again only for the token');
-    assert.match(job.slice(reload, job.indexOf('create-github-app-token')), /if: \$\{\{ steps\.decide\.outputs\.resolution == 'resolved' && inputs\.aws-role-to-assume != '' && inputs\.secrets-id != '' \}\}/);
+    const token = job.indexOf('create-github-app-token');
+    const before = job.lastIndexOf('name: Clear secrets from AWS', agent);
+    assert.ok(job.indexOf('name: Check settings') < before && /APPLY_APP_PRIVATE_KEY=/.test(job.slice(before, agent)), 'cleared after the settings check');
+    const reload = job.lastIndexOf('name: Load secrets from AWS', token);
+    assert.ok(agent < reload, 'loaded again only for the token');
+    assert.match(job.slice(reload, token), /if: \$\{\{ success\(\) && \(steps\.decide\.outputs\.resolution == 'resolved'\) && inputs\.aws-role-to-assume != '' && inputs\.secrets-id != '' \}\}/);
   });
 
   it('creates the App token after the agent, with workflows write only when the caller allows it', () => {

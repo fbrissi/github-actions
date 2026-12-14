@@ -297,7 +297,7 @@ jobs:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
           secret-id: ${{ inputs.secrets-id }}
-          keys: AGENT_APP_PRIVATE_KEY,ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
+          keys: AGENT_APP_PRIVATE_KEY
 
       - name: Resolve decision settings
         id: settings
@@ -394,7 +394,7 @@ jobs:
           permission-pull-requests: write
           permission-statuses: read
 
-      - name: Clear app private key
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
@@ -446,6 +446,15 @@ jobs:
           done
           echo "dir=$skills_dir/${SKILLS_PATH%/}" >> "$GITHUB_OUTPUT"
 
+      - name: Load secrets from AWS
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
+
       - name: Run merge decision
         id: decide
         uses: fbrissi/github-actions/actions/ai-harness@v3
@@ -469,6 +478,15 @@ jobs:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY }}
           claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN }}
           github-token: ${{ steps.app-token.outputs.token }}
+
+      - name: Clear secrets from AWS
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: |
+          {
+            echo 'ANTHROPIC_API_KEY='
+            echo 'CLAUDE_CODE_OAUTH_TOKEN='
+            echo 'OPEN_AI_TOKEN='
+          } >> "$GITHUB_ENV"
 
       # merge-risk ends with `merge-risk-result: merged | held | not-evaluated`. Only a real decision marks the head as
       # decided; a tooling failure (for example a missing CLI) is handed to a person and decided again later.
@@ -550,7 +568,7 @@ jobs:
           permission-issues: read
           permission-pull-requests: write
 
-      - name: Clear app private key
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
@@ -593,7 +611,7 @@ jobs:
           permission-issues: read
           permission-pull-requests: write
 
-      - name: Clear app private key
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
@@ -637,7 +655,7 @@ jobs:
           permission-issues: read
           permission-pull-requests: write
 
-      - name: Clear app private key
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
@@ -685,7 +703,7 @@ jobs:
           permission-issues: read
           permission-pull-requests: write
 
-      - name: Clear app private key
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 

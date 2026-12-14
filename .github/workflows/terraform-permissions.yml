@@ -65,6 +65,10 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Load secrets from AWS
         if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         uses: fbrissi/github-actions/actions/aws-secrets@v3
@@ -74,10 +78,6 @@ jobs:
           secret-id: ${{ inputs.secrets-id }}
           keys: CLOUDFLARE_API_TOKEN
 
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
       - uses: fbrissi/github-actions/actions/terraform-permissions@v3
         with:
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN || env.CLOUDFLARE_API_TOKEN }}
@@ -85,3 +85,7 @@ jobs:
           terraform-directory: ${{ inputs.terraform-directory }}
           mode: ${{ inputs.mode }}
           change-pattern: ${{ inputs.change-pattern }}
+
+      - name: Clear secrets from AWS
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: echo 'CLOUDFLARE_API_TOKEN=' >> "$GITHUB_ENV"

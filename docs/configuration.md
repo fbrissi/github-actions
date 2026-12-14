@@ -122,11 +122,13 @@ accepts these inputs:
 | `aws-region` | `us-east-1` | Region of the role session and of the secret. |
 | `secrets-id` | `""` | Secrets Manager secret ID or ARN; its value is one JSON object. |
 
-With both `aws-role-to-assume` and `secrets-id` set, each job that needs a credential first runs
-[`aws-secrets`](../actions/aws-secrets/README.md), which exports only the keys that job uses (masked) to its later
-steps. Each credential is then `secrets.<NAME>` when the caller passes that GitHub secret, otherwise the key of the same
-name from the JSON secret, so a caller can move one secret at a time. App private keys are cleared from the job
-environment right after the step that creates the App token (and kept out of the environment while an agent runs).
+With both `aws-role-to-assume` and `secrets-id` set, a key is in the job environment exactly for the steps that would
+get it as a GitHub secret: [`aws-secrets`](../actions/aws-secrets/README.md) exports it (masked) right before the step,
+or the back-to-back steps, that use it, and a `Clear secrets from AWS` step (`always()`) empties it right after. So the
+harness keys reach only the agent step, the App private key only the settings check and the token step, and no key is
+in the environment of a checkout, install, setup, or other step that does not use it. Each credential is then
+`secrets.<NAME>` when the caller passes that GitHub secret, otherwise the key of the same name from the JSON secret,
+so a caller can move one secret at a time. A job can therefore assume the role more than once.
 With either input empty, nothing changes: no AWS call is made and only GitHub secrets are used.
 
 ```yaml

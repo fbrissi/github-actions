@@ -1,6 +1,6 @@
 // Every reusable workflow that takes secrets can read them from AWS Secrets Manager instead: it declares the
-// aws-role-to-assume, aws-region, and secrets-id inputs, each job that reads a secret loads exactly its keys with the
-// aws-secrets action first (and so requests id-token: write), and every secret falls back to the exported variable.
+// aws-role-to-assume, aws-region, and secrets-id inputs, every secret falls back to the variable the aws-secrets action
+// exports, and each key is in the job environment exactly for the steps that use it, as a GitHub secret would be.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -15,6 +15,28 @@ const UNTOUCHED = new Set(['TFC_API_TOKEN', 'GITHUB_TOKEN']);
 
 const workflows = readdirSync(dir).filter((name) => name.endsWith('.yml')).map((name) => ({ name, text: readFileSync(join(dir, name), 'utf8') }));
 const callable = workflows.filter(({ text }) => /\n {2}workflow_call:\n/.test(text) && /\n {4}secrets:\n/.test(text.slice(0, text.indexOf('\njobs:'))) && !/^\s+TFC_API_TOKEN:/m.test(text.slice(0, text.indexOf('\njobs:'))));
+
+const label = (step) => (/name: (.*)/.exec(step)?.[1] ?? step.split('\n')[0]).trim();
+
+export function liveViolations(steps) {
+  const violations = [];
+  const live = new Set();
+  for (const step of steps) {
+    if (step.includes('actions/aws-secrets@')) {
+      for (const key of /keys: (?:>-\n\s+)?(.+)/.exec(step)[1].match(/[A-Z][A-Z0-9_]+/g)) live.add(key);
+      continue;
+    }
+    const cleared = [...step.matchAll(/echo '([A-Z0-9_]+)='/g)].map((match) => match[1]);
+    if (cleared.length && /^name: Clear /.test(step) && step.includes('>> "$GITHUB_ENV"')) {
+      for (const key of cleared) live.delete(key);
+      continue;
+    }
+    const used = new Set([...step.matchAll(/secrets\.([A-Z0-9_]+) \|\| env\.\1\b/g)].map((match) => match[1]));
+    for (const key of used) if (!live.has(key)) violations.push(`${key} not loaded before: ${label(step)}`);
+    for (const key of live) if (!used.has(key)) violations.push(`${key} still in the environment of: ${label(step)}`);
+  }
+  return violations;
+}
 
 function jobs(text) {
   const body = text.slice(text.indexOf('\njobs:\n'));
@@ -51,15 +73,16 @@ describe('aws-secrets wiring', () => {
           continue;
         }
 
-        it(`${job.name} loads its keys from AWS first, with id-token: write`, () => {
+        const steps = job.text.slice(job.text.indexOf('\n    steps:\n')).split(/\n {6}- /).slice(1);
+        const loads = steps.filter((step) => step.includes('actions/aws-secrets@'));
+
+        it(`${job.name} loads from AWS only with both inputs, and requests id-token: write`, () => {
           assert.match(job.text, /\n {4}permissions:\n(?: {6}.*\n)*? {6}id-token: write\n/);
-          const first = job.text.slice(job.text.indexOf('\n    steps:\n') + 12).split(/\n {6}- /)[0];
-          assert.match(first, /name: Load secrets from AWS/);
-          assert.ok(first.includes(`if: \${{ ${COND} }}`), 'runs only with both inputs');
-          assert.match(first, /uses: fbrissi\/github-actions\/actions\/aws-secrets@v3/);
-          const loaded = new Set([...job.text.matchAll(/keys: (?:>-\n\s+)?(.+)/g)].flatMap((match) => match[1].match(/[A-Z][A-Z0-9_]+/g)));
-          assert.deepEqual(secrets.filter((key) => !loaded.has(key)), [], 'every secret the job reads is loaded');
-          assert.deepEqual([...loaded].filter((key) => !secrets.includes(key)), [], 'no key the job does not read');
+          assert.ok(loads.length > 0, 'at least one aws-secrets step');
+          for (const step of loads) {
+            assert.match(step, /uses: fbrissi\/github-actions\/actions\/aws-secrets@v3/);
+            assert.ok(step.includes(`${COND} }}`), `runs only with both inputs: ${step.split('\n')[1]}`);
+          }
         });
 
         it(`${job.name} falls back to the exported variable for every secret`, () => {
@@ -69,24 +92,10 @@ describe('aws-secrets wiring', () => {
           }
         });
 
-        it(`${job.name} clears App private keys right after the token, and before any agent or publisher`, () => {
-          const keys = secrets.filter((secret) => secret.endsWith('_PRIVATE_KEY'));
-          for (const key of keys) {
-            const lastUse = job.text.lastIndexOf(`env.${key}`);
-            const cleared = job.text.indexOf(`echo '${key}=' >> "$GITHUB_ENV"`, lastUse);
-            assert.ok(cleared > lastUse, `${key} cleared after its last use`);
-            assert.equal((job.text.slice(lastUse, cleared).match(/\n {6}- /g) ?? []).length, 1, `${key} cleared in the next step`);
-          }
-          const live = new Set();
-          for (const step of job.text.split(/\n {6}- /).slice(1)) {
-            if (step.includes('actions/aws-secrets@')) {
-              for (const key of keys) if (step.includes(key)) live.add(key);
-            } else if (/>> "\$GITHUB_ENV"/.test(step)) {
-              for (const match of step.matchAll(/echo '([A-Z0-9_]+)=' >>/g)) live.delete(match[1]);
-            } else if (/actions\/(ai-harness|ai-task|runtime-env)@|command: publish\n/.test(step)) {
-              assert.deepEqual([...live], [], `no App key in the environment of: ${step.split('\n')[0]}`);
-            }
-          }
+        // A key is in the environment exactly for the steps that use it: loaded earlier with no clear in between, and
+        // cleared before any later step that does not use it (or the job ends).
+        it(`${job.name} keeps each key in the environment only for the steps that use it`, () => {
+          assert.deepEqual(liveViolations(steps), []);
         });
       }
     });

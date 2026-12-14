@@ -23,10 +23,11 @@ to start, even when it keeps passing GitHub secrets. Affected: `ai-task`, `ai-re
   `GITHUB_ENV` with a random heredoc delimiter. It refuses a secret that is not one JSON object and key names outside
   `^[A-Z][A-Z0-9_]*$`, never prints a value, and skips a listed key the secret does not have.
 - **Secrets from AWS Secrets Manager:** the workflows above take `aws-role-to-assume`, `aws-region` (default
-  `us-east-1`), and `secrets-id`. With the role and the secret set, each job that needs a credential first loads
-  exactly the keys it uses, named like the workflow secrets, and each credential becomes `secrets.<NAME>` or, when the
-  caller does not pass that secret, the key of the same name, so GitHub can hold only variables. App private keys are
-  cleared from the job environment right after the token step, and kept out of it while an agent or publisher runs.
+  `us-east-1`), and `secrets-id`. With the role and the secret set, each key (named like the workflow secret) is
+  loaded right before the step or back-to-back steps that use it and cleared right after, so it is in the environment
+  exactly for the steps that would get it as a GitHub secret, never for a checkout, install, or setup step. Each
+  credential becomes `secrets.<NAME>` or, when the caller does not pass that secret, the key of the same name, so
+  GitHub can hold only variables.
   `branch-update-command` passes the inputs on to `branch-update`. `GOOGLE_DRIVE_CLIENT_SECRET` and
   `GOOGLE_DRIVE_REFRESH_TOKEN` are no longer `required` in `social-content-generate` and `social-content-adjust`, so
   they can come from the secret instead. `release.yml` (`TFC_API_TOKEN`) is unchanged. See

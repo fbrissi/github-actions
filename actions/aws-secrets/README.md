@@ -7,8 +7,8 @@ values such as PEM keys stay intact. Values are never printed: the step logs the
 The role's temporary credentials stay inside the action (`output-env-credentials: false`): later steps never get
 `AWS_*` credentials or region variables from it, so an agent cannot read the rest of the secret.
 
-The reusable workflows of this repository run it as the first step of each job that needs a credential, when the
-caller sets `aws-role-to-assume` and `secrets-id`; see
+The reusable workflows of this repository run it right before each step that needs a credential, and clear the keys
+right after, when the caller sets `aws-role-to-assume` and `secrets-id`; see
 [Secrets from AWS Secrets Manager](../../docs/configuration.md#secrets-from-aws-secrets-manager).
 
 ## Usage
@@ -22,17 +22,18 @@ steps:
     with:
       role-to-assume: arn:aws:iam::123456789012:role/github-ai
       secret-id: ci/ai
-      keys: AGENT_APP_PRIVATE_KEY,ANTHROPIC_API_KEY
+      keys: AGENT_APP_PRIVATE_KEY
   - uses: actions/create-github-app-token@v3
     with:
       client-id: ${{ vars.AGENT_APP_CLIENT_ID }}
       private-key: ${{ env.AGENT_APP_PRIVATE_KEY }}
-  - name: Clear app private key
+  - name: Clear secrets from AWS
+    if: ${{ always() }}
     run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 ```
 
-Every later step of the job sees the exported variables, so clear a key (`echo 'NAME=' >> "$GITHUB_ENV"`) right after
-the step that needs it, as the workflows do for App private keys.
+Every later step of the job sees the exported variables, so load a key right before the step that needs it and clear
+it (`echo 'NAME=' >> "$GITHUB_ENV"`, with `always()`) right after, as the workflows do for every key.
 
 ## Inputs
 

@@ -185,15 +185,6 @@ jobs:
       decision: ${{ steps.decide.outputs.decision }}
       reason: ${{ steps.decide.outputs.reason }}
     steps:
-      - name: Load secrets from AWS
-        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
-        with:
-          role-to-assume: ${{ inputs.aws-role-to-assume }}
-          aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.secrets-id }}
-          keys: ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
-
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -206,6 +197,15 @@ jobs:
           source: ${{ inputs.source }}
           target: ${{ inputs.target }}
           protected-targets: ${{ inputs.protected-targets }}
+
+      - name: Load secrets from AWS
+        if: ${{ success() && (steps.inspect.outputs.status == 'fast-forward' || steps.inspect.outputs.status == 'merge') && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
 
       - name: Run the safety review
         id: review
@@ -226,6 +226,15 @@ jobs:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY }}
           claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN }}
           github-token: ${{ github.token }}
+
+      - name: Clear secrets from AWS
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: |
+          {
+            echo 'ANTHROPIC_API_KEY='
+            echo 'CLAUDE_CODE_OAUTH_TOKEN='
+            echo 'OPEN_AI_TOKEN='
+          } >> "$GITHUB_ENV"
 
       - name: Read the verdict
         id: decide
@@ -280,6 +289,23 @@ jobs:
             echo 'app=none' >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Clear secrets from AWS
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: |
+          {
+            echo 'AGENT_APP_PRIVATE_KEY='
+            echo 'APPLY_APP_PRIVATE_KEY='
+          } >> "$GITHUB_ENV"
+
+      - name: Load secrets from AWS
+        if: ${{ success() && (steps.settings.outputs.app != 'none') && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: AGENT_APP_PRIVATE_KEY,APPLY_APP_PRIVATE_KEY
+
       - name: Generate GitHub App token
         id: app-token
         if: ${{ steps.settings.outputs.app != 'none' }}
@@ -291,11 +317,13 @@ jobs:
           permission-pull-requests: write
           permission-workflows: ${{ inputs.app-token-permission-workflows }}
 
-      - name: Clear app private keys
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: |
-          echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
-          echo 'APPLY_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
+          {
+            echo 'AGENT_APP_PRIVATE_KEY='
+            echo 'APPLY_APP_PRIVATE_KEY='
+          } >> "$GITHUB_ENV"
 
       # With `resolve-conflicts`, a conflict or an unsafe verdict goes to the resolve job; the conclude job fails the run
       # for every result that did not update the target.
@@ -344,7 +372,7 @@ jobs:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
           secret-id: ${{ inputs.secrets-id }}
-          keys: AGENT_APP_PRIVATE_KEY,ANTHROPIC_API_KEY,APPLY_APP_PRIVATE_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
+          keys: AGENT_APP_PRIVATE_KEY,APPLY_APP_PRIVATE_KEY
 
       - name: Check settings
         id: settings
@@ -369,12 +397,13 @@ jobs:
             exit 1
           fi
 
-      # The agent runs before the token is needed, so the App keys leave the environment until then.
-      - name: Clear app private keys before the agent
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: |
-          echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
-          echo 'APPLY_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
+          {
+            echo 'AGENT_APP_PRIVATE_KEY='
+            echo 'APPLY_APP_PRIVATE_KEY='
+          } >> "$GITHUB_ENV"
 
       # The inspected target commit, never a branch the agent could move before the checks: the merge commit must have
       # exactly the inspected target and source as parents.
@@ -401,6 +430,15 @@ jobs:
           reason: ${{ needs.inspect.outputs.reason }}
           workflows-permission: ${{ inputs.app-token-permission-workflows }}
 
+      - name: Load secrets from AWS
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
+
       - name: Resolve the update
         id: agent
         continue-on-error: true
@@ -421,6 +459,15 @@ jobs:
           claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN }}
           github-token: ${{ github.token }}
 
+      - name: Clear secrets from AWS
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: |
+          {
+            echo 'ANTHROPIC_API_KEY='
+            echo 'CLAUDE_CODE_OAUTH_TOKEN='
+            echo 'OPEN_AI_TOKEN='
+          } >> "$GITHUB_ENV"
+
       - name: Read the resolution
         id: decide
         if: ${{ steps.agent.outcome == 'success' }}
@@ -430,14 +477,14 @@ jobs:
           output-file: ${{ steps.agent.outputs.output-file }}
           human-min-risk: ${{ inputs.resolve-human-min-risk }}
 
-      - name: Load app private keys from AWS
-        if: ${{ steps.decide.outputs.resolution == 'resolved' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+      - name: Load secrets from AWS
+        if: ${{ success() && (steps.decide.outputs.resolution == 'resolved') && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         uses: fbrissi/github-actions/actions/aws-secrets@v3
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
           secret-id: ${{ inputs.secrets-id }}
-          keys: ${{ steps.settings.outputs.app == 'apply' && 'APPLY_APP_PRIVATE_KEY' || 'AGENT_APP_PRIVATE_KEY' }}
+          keys: AGENT_APP_PRIVATE_KEY,APPLY_APP_PRIVATE_KEY
 
       - name: Generate GitHub App token
         id: app-token
@@ -450,11 +497,13 @@ jobs:
           permission-pull-requests: write
           permission-workflows: ${{ inputs.app-token-permission-workflows }}
 
-      - name: Clear app private keys
+      - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: |
-          echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
-          echo 'APPLY_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
+          {
+            echo 'AGENT_APP_PRIVATE_KEY='
+            echo 'APPLY_APP_PRIVATE_KEY='
+          } >> "$GITHUB_ENV"
 
       - name: Save the agent report
         id: report
