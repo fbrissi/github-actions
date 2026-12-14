@@ -339,9 +339,12 @@ jobs:
       TF_SHA: ${{ needs.context.outputs.sha }}
       TF_PR: ${{ needs.context.outputs.pr-number }}
     steps:
+      # The default branch, not the pull request head: /unlock skips the approval gate, so the apply role must never
+      # run pull request code (a backend block can send its session to another endpoint). force-unlock needs only the
+      # backend configuration.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TF_SHA }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - id: run
         uses: fbrissi/github-actions/actions/terraform-run@v2
@@ -356,7 +359,6 @@ jobs:
           state-key: ${{ matrix.root.state-key || format('state/{0}/{1}.tfstate', github.repository, matrix.root.name) }}
           plans-prefix: plans/${{ github.repository }}
           kms-key-id: ${{ inputs.kms-key-id || vars.TF_STATE_KMS_KEY_ID }}
-          env-secret-id: ${{ matrix.root.apply-env-secret-id || inputs.apply-env-secret-id || vars.TF_APPLY_ENV_SECRET_ID }}
           pr-number: ${{ env.TF_PR }}
           sha: ${{ env.TF_SHA }}
           lock-id: ${{ needs.context.outputs.lock-id }}
