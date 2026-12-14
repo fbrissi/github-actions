@@ -66,7 +66,9 @@ permissions: {}
 jobs:
   complement:
     if: ${{ startsWith(github.event.comment.body, '/ai-complement') }}
-    uses: fbrissi/github-actions/.github/workflows/ai-complement.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/ai-complement.yml@v3
+    permissions:
+      id-token: write # Secrets Manager through OIDC, when aws-role-to-assume is set
     with:
       node-version: 24
       install-command: npm ci
@@ -99,6 +101,9 @@ jobs:
 | `node-version` | `""` | Node.js installed before `install-command`. |
 | `install-command` | `""` | Installs the dependencies the agent may run. |
 | `dependency-cache-path`, `dependency-cache-prefix`, `dependency-cache-files` | `""`, `pr-fix-deps-v1`, lock files | Restore-only dependency cache, shared with PR Fix by default. |
+| `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC to read `secrets-id`; the caller job needs `id-token: write`. See [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager). |
+| `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
+| `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
 
 Secrets: `AGENT_APP_PRIVATE_KEY`, plus `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (`claude`) or `OPEN_AI_TOKEN`
 (`opencode`). Output: `result`, `run` when the command was accepted, else `skip`. The caller needs no `GITHUB_TOKEN`

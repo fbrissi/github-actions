@@ -8,9 +8,10 @@ the manifest format, the checks, and their limits.
 ```yaml
   terraform-permissions:
     name: Terraform / Cloudflare token permissions
-    uses: fbrissi/github-actions/.github/workflows/terraform-permissions.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/terraform-permissions.yml@v3
     permissions:
       contents: read
+      id-token: write
     with:
       change-pattern: '^(terraform/|\.github/workflows/quality-checks\.yml$)'
     secrets:
@@ -27,6 +28,9 @@ and make it required: do not merge while it is red, because the release apply wo
 | `mode` | `auto` | `auto` runs the live check on pull requests changing `change-pattern`, default-branch pushes, and other events; `static` or `live` force one. |
 | `change-pattern` | `^terraform/` | Extended regex matched against the files a pull request changes. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
+| `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC to read `secrets-id`; the caller job needs `id-token: write`. See [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager). |
+| `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
+| `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
 
 | Secret | Description |
 |---|---|

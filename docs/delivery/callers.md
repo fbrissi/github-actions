@@ -55,9 +55,10 @@ permissions: {}
 
 jobs:
   refine:
-    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v3
     permissions:
       contents: read
+      id-token: write
     with:
       task: business-refinement
       source: ${{ inputs.source || inputs.jira_key || inputs.milestone }}
@@ -107,9 +108,10 @@ permissions: {}
 
 jobs:
   task:
-    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v3
     permissions:
       contents: read
+      id-token: write
     with:
       task: technical-refinement # readiness-review, orchestrate
       milestone: ${{ inputs.milestone }}
@@ -160,9 +162,10 @@ permissions: {}
 
 jobs:
   implement:
-    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v3
     permissions:
       contents: read
+      id-token: write
     with:
       task: implement
       issue: ${{ inputs.issue }}
@@ -245,7 +248,7 @@ jobs:
       # checks on a conflicting head: each one gets a merge decision, whose gate sends it to a fix pass.
       - name: Re-decide conflicting sibling pull requests
         if: ${{ !cancelled() && (startsWith(github.event.pull_request.base.ref, 'release/')) }}
-        uses: fbrissi/github-actions/actions/pr-gate@v2
+        uses: fbrissi/github-actions/actions/pr-gate@v3
         with:
           command: sibling-conflicts
           github-token: ${{ github.token }}

@@ -74,9 +74,10 @@ permissions: {}
 
 jobs:
   update:
-    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v3
     permissions:
       contents: write
+      id-token: write
       pull-requests: write
     with:
       target: ${{ inputs.target }}
@@ -121,6 +122,9 @@ without the other fails `apply`; with neither, `apply` uses the agent App as bef
 | `app-token-permission-workflows` | `""` | Set to `write` when the App has `Workflows: Read and write`, so updates that bring in `.github/workflows/**` changes are accepted. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 | `timeout-minutes`, `job-timeout-minutes` | `15`, `25` | Agent run time and inspect job timeout. |
+| `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC to read `secrets-id`; the caller job needs `id-token: write`. See [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager). |
+| `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
+| `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
 
 Secrets: `AGENT_APP_PRIVATE_KEY` and `APPLY_APP_PRIVATE_KEY` (optional) and the harness keys (`ANTHROPIC_API_KEY` or
 `CLAUDE_CODE_OAUTH_TOKEN` for `claude`, `OPEN_AI_TOKEN` for `opencode`). Outputs: `status`, `decision`, `result` (`up-to-date`,
@@ -239,18 +243,20 @@ permissions: {}
 jobs:
   suggest:
     if: ${{ github.event_name == 'workflow_run' }}
-    uses: fbrissi/github-actions/.github/workflows/branch-update-suggest.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/branch-update-suggest.yml@v3
     permissions:
       contents: read
+      id-token: write
       pull-requests: write
     secrets:
       AGENT_APP_PRIVATE_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
 
   command:
     if: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/branch-update') }}
-    uses: fbrissi/github-actions/.github/workflows/branch-update-command.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/branch-update-command.yml@v3
     permissions:
       contents: write
+      id-token: write
       pull-requests: write
     secrets:
       AGENT_APP_PRIVATE_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
@@ -275,6 +281,9 @@ Inputs of `branch-update-suggest.yml`:
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the App that comments; `GITHUB_TOKEN` without the App key. |
 | `environment` | `""` | GitHub environment of the job, when the App key lives in one. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
+| `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC to read `secrets-id`; the caller job needs `id-token: write`. See [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager). |
+| `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
+| `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
 
 Secrets: `AGENT_APP_PRIVATE_KEY` (optional). Output: `suggested`, the numbers of the pull requests commented.
 
@@ -292,6 +301,9 @@ Inputs of `branch-update-command.yml`:
 | `environment` | `""` | GitHub environment of every job, when the harness or App keys live in one. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 | `timeout-minutes`, `job-timeout-minutes` | `15`, `25` | Agent run time and inspect job timeout of each step. |
+| `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC to read `secrets-id`; the caller job needs `id-token: write`. See [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager). |
+| `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
+| `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
 
 Secrets: `AGENT_APP_PRIVATE_KEY` and `APPLY_APP_PRIVATE_KEY` (optional) and the harness keys (`ANTHROPIC_API_KEY` or
 `CLAUDE_CODE_OAUTH_TOKEN` for `claude`, `OPEN_AI_TOKEN` for `opencode`). Outputs: `run` (`true` when the command was accepted and something was

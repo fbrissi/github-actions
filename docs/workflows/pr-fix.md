@@ -94,9 +94,10 @@ permissions: {}
 jobs:
   pr-fix:
     name: PR Fix
-    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v3
     permissions:
       checks: write
+      id-token: write
       issues: read
       pull-requests: read
     with:
@@ -136,6 +137,9 @@ The fixer GitHub App needs `Contents: Read and write`, `Pull requests: Read and 
 | `qa-check-name` | `""` | QA check run of [`qa.yml`](review-and-qa.md): the pass also fixes the findings in the report of its newest failing run on the head commit and answers them in one pull request comment. Empty fixes review feedback only. |
 | `environment` | `pr-fix` | Environment of the fix and follow-up jobs; its secrets are visible to them. |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the fixer GitHub App. |
+| `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC to read `secrets-id`; the caller job needs `id-token: write`. See [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager). |
+| `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
+| `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
 
 `harness`, `opencode-plugins` (default `""`), `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort`,
 `runs-on`, `timeout-minutes` (`40`), `job-timeout-minutes` (`45`), `node-version`, `node-cache`, `install-command`,

@@ -82,9 +82,10 @@ permissions: {}
 
 jobs:
   generate:
-    uses: fbrissi/github-actions/.github/workflows/social-content-generate.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/social-content-generate.yml@v3
     permissions:
       contents: read
+      id-token: write
       issues: write
     with:
       platforms: ${{ inputs.platforms || 'facebook instagram youtube' }}
@@ -115,8 +116,12 @@ jobs:
 | `slack-media-max-mb` | `SLACK_MEDIA_MAX_MB` variable, then `50` | Largest image or video attached to a Slack message; a larger one gets a Drive link. |
 | `environment` | `""` | Environment of the platform jobs. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label; needs Docker, apt, and Python 3.10+. |
+| `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC to read `secrets-id`; the caller job needs `id-token: write`. See [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager). |
+| `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
+| `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
 
-Secrets: `GOOGLE_DRIVE_CLIENT_SECRET` and `GOOGLE_DRIVE_REFRESH_TOKEN` (scope `drive.file`, required); `ANTHROPIC_API_KEY`
+Secrets: `GOOGLE_DRIVE_CLIENT_SECRET` and `GOOGLE_DRIVE_REFRESH_TOKEN` (scope `drive.file`, required, as GitHub secrets
+or `secrets-id` keys); `ANTHROPIC_API_KEY`
 or `CLAUDE_CODE_OAUTH_TOKEN` for `claude`, `OPEN_AI_TOKEN` for an `openai/` OpenCode model; optional
 `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_API_KEY` (public music folder), `AZURE_SPEECH_KEY` (when the profile narrates with
 the `azure` TTS engine; Piper needs no key), `SLACK_BOT_TOKEN` ([Slack](#slack)), and `AGENT_APP_PRIVATE_KEY`.
@@ -146,9 +151,10 @@ jobs:
       && contains(github.event.issue.labels.*.name, 'marketing-content')
       && github.event.comment.user.type != 'Bot'
       && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) }}
-    uses: fbrissi/github-actions/.github/workflows/social-content-adjust.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/social-content-adjust.yml@v3
     permissions:
       contents: read
+      id-token: write
       issues: write
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -158,8 +164,8 @@ jobs:
 
 Inputs: `command` (default `/adjust`, keep it equal to `review.commands.adjust`), and `profile`, `label`, `drive-root`,
 `instructions`, `video`, `extra-skills`, `skills-ref`, the harness and model inputs, `timeout-minutes` (60),
-`job-timeout-minutes` (90), `agent-client-id`, `google-drive-client-id`, `slack-approval-channel`, `slack-media-max-mb`, `environment`, and
-`runs-on`, as in Generate. Secrets: the same as Generate. A new revision gets its own Slack review message.
+`job-timeout-minutes` (90), `agent-client-id`, `google-drive-client-id`, `slack-approval-channel`, `slack-media-max-mb`, `environment`,
+`runs-on`, and `aws-role-to-assume`, `aws-region`, and `secrets-id`, as in Generate. Secrets: the same as Generate. A new revision gets its own Slack review message.
 
 ## Publish
 
@@ -252,9 +258,10 @@ jobs:
       && contains(github.event.issue.labels.*.name, 'marketing-content')
       && github.event.comment.user.type != 'Bot'
       && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) }}
-    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v3
     permissions:
       contents: read
+      id-token: write
       issues: write
     with:
       issue: ${{ inputs.issue }}
@@ -302,6 +309,9 @@ jobs:
 | `google-drive-client-id` | `GOOGLE_DRIVE_CLIENT_ID` variable, then secret | Drive app that holds the approved media. |
 | `agent-client-id`, `environment`, `runs-on` | as in Generate | App, environment, runner. |
 | `job-timeout-minutes` | `60` | Timeout of each publish job. |
+| `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC to read `secrets-id`; the caller job needs `id-token: write`. See [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager). |
+| `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
+| `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
 
 Secrets, all optional so a caller passes only its platforms': `GOOGLE_DRIVE_CLIENT_SECRET`,
 `GOOGLE_DRIVE_REFRESH_TOKEN` (and `GOOGLE_DRIVE_CLIENT_ID`); `FACEBOOK_PAGE_ACCESS_TOKEN` (Facebook:
@@ -314,6 +324,10 @@ for captions, `youtube` for playlists; ask only for `youtube.upload` when you ne
 name); `X_CLIENT_ID`, `X_CLIENT_SECRET`, `X_REFRESH_TOKEN`, and `SECRETS_APP_PRIVATE_KEY` ([X](#x));
 `THREADS_ACCESS_TOKEN` and `THREADS_USER_ID` ([Threads](#threads)); `SLACK_BOT_TOKEN` ([Slack](#slack)); and
 `AGENT_APP_PRIVATE_KEY`.
+
+Any of them can also be a key of the `secrets-id` secret ([Secrets from AWS Secrets
+Manager](../configuration.md#secrets-from-aws-secrets-manager)), except that the rotating `X_REFRESH_TOKEN` and
+`THREADS_ACCESS_TOKEN` should stay GitHub secrets: the rotated value is saved back to the GitHub secret, never to AWS.
 
 A rejected OAuth refresh token (`invalid_grant`: expired or revoked; Google tokens from a consent screen in Testing
 mode expire after 7 days) fails the run with an error that says to authorize again and update the secret, and the
@@ -329,9 +343,10 @@ on:
     - cron: "0 12 * * 2,4" # LinkedIn: Tuesday and Thursday, 9:00 in America/Sao_Paulo
 jobs:
   publish:
-    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v3
     permissions:
       contents: read
+      id-token: write
       issues: write
     with:
       scheduled-platform: linkedin
@@ -396,9 +411,10 @@ on:
     - cron: "0 12,18 * * 1-5" # X: 9:00 and 15:00 in America/Sao_Paulo
 jobs:
   publish:
-    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v3
     permissions:
       contents: read
+      id-token: write
       issues: write
     with:
       scheduled-platform: x

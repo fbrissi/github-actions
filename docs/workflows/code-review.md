@@ -37,10 +37,11 @@ permissions: {}
 jobs:
   code-review:
     name: Code Review
-    uses: fbrissi/github-actions/.github/workflows/code-review.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/code-review.yml@v3
     permissions:
       checks: write
       contents: read
+      id-token: write
       pull-requests: read
     with:
       pr-number: ${{ inputs.pr_number }}
@@ -102,11 +103,15 @@ already cancels an older review of the same pull request.
 | `dependency-cache-prefix` | `code-review-deps-v1` | Cache key prefix; the key is `<prefix>-<os>-<arch>-<hash>`. A quality workflow can pre-warm the same key. |
 | `dependency-cache-files` | `**/{package-lock.json,yarn.lock,pnpm-lock.yaml}` | Files hashed into the cache key. |
 | `save-dependency-cache` | `false` | Save the cache after installing the PR's dependencies. Keep it off and warm the same key from the default branch. |
+| `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC to read `secrets-id`; the caller job needs `id-token: write`. See [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager). |
+| `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
+| `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
 
 ## Secrets
 
 Pass them with `secrets: inherit` or explicitly under the same names. Secrets stored in the `environment` are also
-available to the review job.
+available to the review job. Or keep them as keys of an AWS Secrets Manager secret instead (`aws-role-to-assume` and `secrets-id`,
+see [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager)); a secret passed here wins.
 
 `secrets: inherit` only works when the caller belongs to the same owner as this repository (`fbrissi`). Callers in
 another organization must pass each secret explicitly, or organization secrets arrive empty:

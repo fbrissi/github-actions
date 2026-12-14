@@ -36,9 +36,10 @@ permissions: {}
 
 jobs:
   sync:
-    uses: fbrissi/github-actions/.github/workflows/branch-sync.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/branch-sync.yml@v3
     permissions:
       contents: write
+      id-token: write
       issues: write
     with:
       source: main
@@ -60,6 +61,9 @@ falls back to `GITHUB_TOKEN`, whose pushes trigger no workflows.
 | `apply-client-id` | `APPLY_APP_CLIENT_ID` | Client ID of a dedicated App used only by `apply` (with `APPLY_APP_PRIVATE_KEY`), for example the bypass actor of the `release/*` rulesets; empty uses the agent App. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 | `app-token-permission-workflows` | `""` | Set to `write` when the App has `Workflows: Read and write`, so commits that change `.github/workflows/**` are fast-forwarded. Empty does not request it. |
+| `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC to read `secrets-id`; the caller job needs `id-token: write`. See [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager). |
+| `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
+| `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
 
 Secret: `AGENT_APP_PRIVATE_KEY` (optional). Output: `result` (`updated`, `created`, `up-to-date`, `diverged`, or
 `blocked`). `blocked` means GitHub refused the update, usually a commit that changes `.github/workflows/**` without

@@ -25,9 +25,10 @@ Task PRs (`feature/*` into `release/*`), release PRs (`release/*` into `main`), 
 # .github/workflows/pr-fix.yml
 jobs:
   pr-fix:
-    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v3
     permissions:
       checks: write
+      id-token: write
       issues: read
       pull-requests: read
     with:
@@ -41,11 +42,12 @@ jobs:
 # .github/workflows/merge-decision.yml
 jobs:
   merge-decision:
-    uses: fbrissi/github-actions/.github/workflows/merge-decision.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/merge-decision.yml@v3
     permissions:
       actions: read
       checks: read
       contents: read
+      id-token: write
       issues: read
       pull-requests: read
       statuses: read

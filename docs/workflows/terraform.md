@@ -28,7 +28,7 @@ permissions: {}
 
 jobs:
   terraform:
-    uses: fbrissi/github-actions/.github/workflows/terraform.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/terraform.yml@v3
     permissions:
       contents: read
       id-token: write
