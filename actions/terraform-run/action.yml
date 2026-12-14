@@ -6,7 +6,7 @@ author: Filipe Bojikian Rissi
 
 inputs:
   mode:
-    description: "`plan`, `apply`, or `unlock`."
+    description: "`plan`, `check` (verify and show the saved plan), `apply`, or `unlock`."
     required: true
   root-name:
     description: Root name, used in the state and plan keys.
@@ -59,7 +59,7 @@ inputs:
     required: false
     default: 5m
   plan-sha256:
-    description: "`apply`: SHA-256 (or its first 32 or more hex digits) the saved plan must have; it is refused otherwise."
+    description: "`check` and `apply`: SHA-256 (or its first 32 or more hex digits) the saved plan must have; it is refused otherwise."
     required: false
     default: ""
 
@@ -74,7 +74,7 @@ outputs:
     description: "`plan`: JSON counts of the plan."
     value: ${{ steps.run.outputs.summary-file }}
   plan-sha256:
-    description: "`plan` and `apply`: SHA-256 of the saved plan."
+    description: "`plan`, `check`, and `apply`: SHA-256 of the saved plan."
     value: ${{ steps.run.outputs.plan-sha256 }}
 
 runs:

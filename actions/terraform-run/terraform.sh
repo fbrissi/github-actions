@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs one Terraform root against the S3 backend: `plan` saves the plan to S3 (SSE-KMS) and writes the redactable
-# text and counts for the comment; `apply` applies the saved plan of the same commit; `unlock` force-unlocks a lock.
+# text and counts for the comment; `check` verifies and shows the saved plan; `apply` applies the saved plan of the
+# same commit; `unlock` force-unlocks a lock.
 # The plan file and `terraform show -json` hold every value Terraform knows, so neither is ever written to the
 # workspace, logs, or artifacts: the JSON is reduced to counts in a pipe and the plan file lives in RUNNER_TEMP
 # only until it is uploaded or applied.
@@ -76,10 +77,14 @@ case "$TF_RUN_MODE" in
     tf fmt -check -recursive || fmt_status=$?
     tf validate
     plan_status=0
+    plan_start=$(wc -c <"$text_file")
     tf plan -input=false -lock-timeout="${TF_RUN_LOCK_TIMEOUT:-5m}" -detailed-exitcode -out="$plan_file" "${var_args[@]}" || plan_status=$?
     if [ "$plan_status" -eq 1 ]; then
       exit 1
     fi
+    # Hash first, then derive the counts and the comment from that same file (not from the plan's stdout): a file
+    # swapped by code the plan ran either shows in the comment or fails the hash check at apply.
+    plan_sha256=$(sha256sum "$plan_file" | cut -c1-64)
     terraform show -json "$plan_file" | jq '{
       add: [.resource_changes[]? | select(.change.actions == ["create"])] | length,
       change: [.resource_changes[]? | select(.change.actions == ["update"])] | length,
@@ -89,8 +94,8 @@ case "$TF_RUN_MODE" in
       forget: [.resource_changes[]? | select(.change.actions == ["forget"])] | length,
       outputs: [(.output_changes // {}) | to_entries[] | select(.value.actions != ["no-op"])] | length
     }' >"$summary_file"
-    # The plan status carries this hash; the apply refuses a downloaded plan with another one.
-    plan_sha256=$(sha256sum "$plan_file" | cut -c1-64)
+    truncate -s "$plan_start" "$text_file"
+    tf show "$plan_file"
     aws s3 cp --only-show-errors "${sse_args[@]}" "$plan_file" "$plan_object"
     if [ "$fmt_status" -ne 0 ]; then
       echo "::error::terraform fmt found unformatted files; run terraform fmt -recursive."
@@ -98,7 +103,9 @@ case "$TF_RUN_MODE" in
     fi
     if [ "$plan_status" -eq 2 ]; then outcome=changes; else outcome=no-changes; fi
     ;;
-  apply)
+  check | apply)
+    # `check` (no environment, plan role) shows the saved plan before anyone approves the environment; `apply`
+    # verifies the same hash again, because the file could change while the approval waits.
     if [[ ! "${TF_RUN_PLAN_SHA256:-}" =~ ^[0-9a-f]{32,64}$ ]]; then
       echo "No plan hash for ${TF_RUN_ROOT_NAME}; comment /plan ${TF_RUN_ROOT_NAME} again." | tee -a "$text_file"
       exit 1
@@ -113,8 +120,11 @@ case "$TF_RUN_MODE" in
       exit 1
     fi
     plan_sha256=$actual_sha256
-    # Record exactly what is applied, rendered from the plan file itself.
     tf show "$plan_file"
+    if [ "$TF_RUN_MODE" = check ]; then
+      outcome=success
+      exit 0
+    fi
     tf apply -input=false -lock-timeout="${TF_RUN_LOCK_TIMEOUT:-5m}" "$plan_file"
     aws s3 rm --only-show-errors "$plan_object"
     outcome=success

@@ -18,7 +18,8 @@ values_file="$RUNNER_TEMP/terraform-secret-values"
 
 while IFS= read -r key; do
   # Only Terraform input variables: names such as TF_LOG, TF_CLI_ARGS, BASH_ENV, or NODE_OPTIONS change how later
-  # steps run or what they print.
+  # steps run or what they print. Declare credential variables `ephemeral = true`: a saved plan then neither stores
+  # them nor reuses the plan's value at apply, so the apply reads its own secret.
   if [[ ! "$key" =~ ^TF_VAR_[A-Za-z0-9_]+$ ]]; then
     echo "::error::Secret key '$key' is not allowed; keys must be Terraform variables (TF_VAR_<name>)."
     exit 1

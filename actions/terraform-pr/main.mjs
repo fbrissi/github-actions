@@ -232,9 +232,18 @@ export function knownSecrets(env = process.env) {
   return [...new Set(values.filter((value) => value && value.length >= 4))].sort((a, b) => b.length - a.length);
 }
 
-// Loaded secret values first, then values Terraform did not mark sensitive but that look like credentials.
+// A value as Terraform prints it in an HCL string, and as JSON escapes it.
+const escapedForms = (value) => [
+  value,
+  value.replace(/\\|"|\$\{|%\{/g, (match) => ({ '\\': '\\\\', '"': '\\"', '${': '$${', '%{': '%%{' })[match]),
+  JSON.stringify(value).slice(1, -1)
+];
+
+// Loaded secret values first (raw and escaped), then values Terraform did not mark sensitive but that look like
+// credentials.
 export function redact(text, secrets = []) {
-  const exact = secrets.reduce((result, value) => result.split(value).join('[redacted secret]'), text);
+  const forms = [...new Set(secrets.flatMap(escapedForms))].sort((a, b) => b.length - a.length);
+  const exact = forms.reduce((result, value) => result.split(value).join('[redacted secret]'), text);
   return REDACTIONS.reduce((result, [pattern, replacement]) => result.replace(pattern, replacement), exact);
 }
 
@@ -256,13 +265,13 @@ export function fenceFor(text) {
   return '`'.repeat(longest + 1);
 }
 
-const TITLES = { plan: 'Plan', apply: 'Apply', unlock: 'Unlock' };
+const TITLES = { plan: 'Plan', check: 'Plan to apply', apply: 'Apply', unlock: 'Unlock' };
 const ICONS = { changes: '🟡', 'no-changes': '🟢', success: '🟢', failure: '🔴' };
 
 // Markdown body of a plan, apply, or unlock comment; the output is truncated to fit a comment.
 export function renderBody({ kind, root, outcome, text, summary, sha, runUrl, maxChars = DEFAULT_MAX_CHARS, marker = '', secrets = [], planSha256 = '' }) {
   const title = `${ICONS[outcome] ?? '⚪'} Terraform ${TITLES[kind] ?? kind}: \`${root}\``;
-  const line = kind === 'plan' && outcome !== 'failure' ? summaryLine(summary) : outcome === 'failure' ? 'Failed' : 'Succeeded';
+  const line = kind === 'plan' && outcome !== 'failure' ? summaryLine(summary) : outcome === 'failure' ? 'Failed' : kind === 'check' ? 'Saved plan verified; this is what the apply will run' : 'Succeeded';
   let body = redact(text ?? '', secrets).replace(/\u001b\[[0-9;]*m/g, '').trim();
   const hash = planSha256 ? ` · plan \`sha256:${planSha256}\`` : '';
   const header = `${marker ? `${marker}\n` : ''}### ${title}\n\n**${line}** on \`${sha.slice(0, 7)}\`${hash}${runUrl ? ` · [run](${runUrl})` : ''}`;
@@ -294,7 +303,7 @@ export function render(ctx, env = process.env) {
   writeFileSync(ctx['body-file'], body);
   let description = ctx.kind === 'plan' && ctx.outcome !== 'failure' ? summaryLine(summary) : ctx.outcome === 'failure' ? 'Failed' : 'Succeeded';
   // The plan status carries the hash of the saved plan; /apply refuses a plan file with another hash.
-  if (ctx.kind === 'plan' && ctx.outcome !== 'failure' && planSha256) description = `${description.slice(0, 100)} · sha256:${planSha256.slice(0, 32)}`;
+  if (ctx.kind === 'plan' && ctx.outcome !== 'failure' && planSha256) description = `${description.slice(0, 98)} · sha256:${planSha256.slice(0, 32)}`;
   return { outputs: { description: description.slice(0, 140) } };
 }
 

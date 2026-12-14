@@ -221,6 +221,23 @@ describe('redact', () => {
     assert.match(result, /token {6}= \(sensitive value\)/);
   });
 
+  it('replaces the HCL and JSON escaped forms of a secret', () => {
+    const result = redact('+ a = "pa\\"ss$${x}"\n+ b = "pa\\\\ss"', ['pa"ss${x}', 'pa\\ss']);
+    assert.doesNotMatch(result, /pa/);
+  });
+
+  it('keeps the whole plan hash in a long status description', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'terraform-pr-'));
+    try {
+      writeFileSync(join(dir, 'summary.json'), JSON.stringify({ add: 1234, change: 5678, destroy: 9012, replace: 3456, imports: 7890, forget: 1234, outputs: 5678 }));
+      const result = render({ kind: 'plan', root: 'org', outcome: 'changes', sha: HEAD, 'summary-file': join(dir, 'summary.json'), 'body-file': join(dir, 'b.md'), 'plan-sha256': 'e'.repeat(64) }, {});
+      assert.ok(result.outputs.description.length <= 140);
+      assert.equal(planHash(result.outputs), 'e'.repeat(32));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('replaces every loaded secret value exactly', () => {
     const result = redact('Error: bad token plainvalue123 in "plainvalue123-x"', ['plainvalue123']);
     assert.doesNotMatch(result, /plainvalue123/);

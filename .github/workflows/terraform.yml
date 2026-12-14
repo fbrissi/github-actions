@@ -177,9 +177,69 @@ jobs:
           state: ${{ steps.run.outcome == 'success' && steps.render.outcome == 'success' && 'success' || 'failure' }}
           description: ${{ steps.run.outcome == 'success' && steps.render.outcome == 'success' && steps.render.outputs.description || 'Plan failed' }}
 
+  apply-check:
+    # Verifies and shows the saved plan of each root before the environment approval, with the plan role: reviewers
+    # approve the plan file that the apply job will verify again.
+    name: Terraform / check ${{ matrix.root.name }}
+    needs: context
+    if: ${{ needs.context.outputs.mode == 'apply' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        root: ${{ fromJson(needs.context.outputs.roots) }}
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    env:
+      TF_SHA: ${{ needs.context.outputs.sha }}
+      TF_PR: ${{ needs.context.outputs.pr-number }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TF_SHA }}
+          persist-credentials: false
+      - id: run
+        uses: fbrissi/github-actions/actions/terraform-run@v2
+        with:
+          mode: check
+          plan-sha256: ${{ matrix.root.plan-sha256 }}
+          root-name: ${{ matrix.root.name }}
+          root-dir: ${{ matrix.root.dir }}
+          var-files: ${{ matrix.root.var-files && toJson(matrix.root.var-files) || '' }}
+          terraform-version: ${{ inputs.terraform-version || vars.TF_VERSION || '1.17.3' }}
+          role-arn: ${{ matrix.root.plan-role-arn || inputs.plan-role-arn || vars.TF_PLAN_ROLE_ARN }}
+          state-bucket: ${{ inputs.state-bucket || vars.TF_STATE_BUCKET }}
+          state-region: ${{ inputs.state-region || vars.TF_STATE_REGION || 'us-east-1' }}
+          state-key: ${{ matrix.root.state-key || format('state/{0}/{1}.tfstate', github.repository, matrix.root.name) }}
+          plans-prefix: plans/${{ github.repository }}
+          kms-key-id: ${{ inputs.kms-key-id || vars.TF_STATE_KMS_KEY_ID }}
+          pr-number: ${{ env.TF_PR }}
+          sha: ${{ env.TF_SHA }}
+      - id: render
+        if: ${{ always() && steps.run.outputs.text-file != '' }}
+        uses: fbrissi/github-actions/actions/terraform-pr@v2
+        with:
+          command: render
+          kind: check
+          root: ${{ matrix.root.name }}
+          outcome: ${{ steps.run.outcome == 'success' && 'success' || 'failure' }}
+          text-file: ${{ steps.run.outputs.text-file }}
+          body-file: ${{ runner.temp }}/terraform-check-${{ matrix.root.name }}.md
+          sha: ${{ env.TF_SHA }}
+          plan-sha256: ${{ steps.run.outputs.plan-sha256 }}
+      - if: ${{ always() && steps.render.outcome == 'success' }}
+        uses: fbrissi/github-actions/actions/terraform-pr@v2
+        with:
+          command: comment
+          pr-number: ${{ env.TF_PR }}
+          body-file: ${{ runner.temp }}/terraform-check-${{ matrix.root.name }}.md
+
   apply:
     name: Terraform / apply ${{ matrix.root.name }}
-    needs: context
+    needs: [context, apply-check]
     if: ${{ needs.context.outputs.mode == 'apply' }}
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 120

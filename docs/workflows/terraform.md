@@ -10,7 +10,7 @@ in GitHub.
 | Speculative plan on a pull request | Plan of each changed root, one comment per root (updated on every push) with the counts, the output, and the commit it was planned on; commit status `terraform/plan/<root>`. |
 | Run queue per workspace | `concurrency` per repository and root: runs on the same root never run at once. GitHub keeps one pending run per group, so a newer run can drop a queued one before it starts; the dropped root keeps a `Queued` pending status (an apply never runs from it) and `/plan` or `/apply` runs it again. |
 | State lock | S3 native lock file (`use_lockfile`); `/unlock <root> <lock-id>` force-unlocks. |
-| Confirm & Apply | `/apply` comment, optionally behind environment reviewers. Applies the saved plan only if its SHA-256 matches the hash the plan job published, shows that plan in the apply comment, and Terraform refuses it if the state changed since the plan. |
+| Confirm & Apply | `/apply` comment, optionally behind environment reviewers. A check job first verifies the saved plan's SHA-256 against the hash the plan job published and posts `terraform show` of that file ("Plan to apply"), so reviewers approve the file itself; the apply verifies the hash again and Terraform refuses the plan if the state changed since. |
 | Run history | Apply comments and the `terraform/apply/<root>` status on the commit. |
 
 ## Caller
@@ -110,14 +110,18 @@ Variables hold only non-sensitive values (bucket, region, role ARNs, secret IDs)
   that look like credentials. Keep secrets out of plans and state altogether: read provider credentials with
   ephemeral resources and set secret values with write-only arguments (Terraform 1.11 or later).
 - Plans run the pull request's code (providers, `external` data sources, or a changed workflow file), so the plan
-  role must be read-only and must not read the secrets applies need. That code can also write the saved plan; the
-  apply refuses a plan file whose SHA-256 differs from the hash in the plan status and shows the plan it applies, but
-  a pull request that changes workflow files can forge statuses too: review workflow and Terraform changes, not only
-  the plan. Applies run the pull request's code as well, which any pull request driven apply does: the permission
+  role must be read-only and must not read the secrets applies need. The plan comment is `terraform show` of the
+  hashed plan file, not the plan's stdout. Anyone with write access can still push a workflow to any branch that
+  assumes the plan role, overwrites a saved plan, and forges the plan status with its hash; the "Plan to apply"
+  comment of the check job then shows that file before the environment approval. Read it, not only the plan comment,
+  and use environment reviewers wherever more than one person has write access. Applies run the pull request's code as well, which any pull request driven apply does: the permission
   and approval gates and the environment reviewers are the control.
 - Provider credentials that a root cannot read through an ephemeral resource can come from `plan-env-secret-id` and
   `apply-env-secret-id`: each key of the JSON secret must be a Terraform variable (`TF_VAR_<name>`); its value is
-  masked in the log, exported for that job, and replaced by `[redacted secret]` wherever it appears in a comment.
+  masked in the log, exported for that job, and replaced by `[redacted secret]` (also in its escaped forms) wherever
+  it appears in a comment. Declare those variables `ephemeral = true` (Terraform 1.10 or later): a saved plan stores
+  the value of every other variable and the apply reuses it, so a non-ephemeral credential would be written to S3
+  and the apply would run with the plan's credential instead of its own.
 
 ## Permissions
 
