@@ -63,7 +63,7 @@ gets a reply with the reason.
 | Command | What it does |
 |---|---|
 | `/plan [root...]` | Plans the named roots, or the roots the pull request changes, on the current head. |
-| `/apply [root...]` | Applies the saved plans of the current head: the named roots (each needs a successful `terraform/plan/<root>` status on the head), or every root whose plan has changes. Needs `required-approvals` approvals of the head commit by people with write access, and a head that is not behind the base branch (otherwise the plan could revert what another pull request applied). Runs in the environment `<environment-prefix><root>`; the job checks again that the head did not move while it waited. |
+| `/apply [root...]` | Applies the saved plans of the current head: the named roots (each needs a successful `terraform/plan/<root>` status on the head), or every root whose plan has changes and that was not applied on the head since its last plan (a successful apply deletes the saved plan). Needs `required-approvals` approvals of the head commit by people with write access, and a head that is not behind the base branch (otherwise the plan could revert what another pull request applied). Runs in the environment `<environment-prefix><root>`; the job checks again that the head did not move while it waited. |
 | `/unlock <root> <lock-id>` | `terraform force-unlock` with the lock ID from the error, in the same environment as `/apply`. |
 
 `/apply` of several roots waits for the check of every root: if one check fails, no root is applied and the others

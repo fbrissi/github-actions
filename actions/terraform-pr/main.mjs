@@ -179,13 +179,21 @@ export async function context(ctx, api, event) {
   if (behind > 0) return reject(`the head is ${behind} commit(s) behind \`${pr.base.ref}\`; update the branch (the push plans it again) so the plan cannot revert what \`${pr.base.ref}\` already applied.`);
   const statuses = latestStatuses(await api.paginate(`/repos/${ctx.repo}/commits/${sha}/statuses`));
   const planned = (root) => statuses.get(PLAN_CONTEXT(root.name));
+  // An apply deletes its saved plan, so a root already applied on this head is never applied again from it.
+  // A newer plan of the same head re-opens it.
+  const applied = (root) => {
+    const apply = statuses.get(APPLY_CONTEXT(root.name));
+    return apply?.state === 'success' && String(apply.created_at ?? '') >= String(planned(root)?.created_at ?? '');
+  };
   let selected;
   if (named.length) {
+    const done = named.filter(applied);
+    if (done.length) return reject(`${done.map((root) => `\`${root.name}\``).join(', ')} already applied on the head \`${sha.slice(0, 7)}\`; push a change or \`/plan\` again to apply it once more.`);
     const missing = named.filter((root) => planned(root)?.state !== 'success');
     if (missing.length) return reject(`no successful plan of ${missing.map((root) => `\`${root.name}\``).join(', ')} on the head \`${sha.slice(0, 7)}\`; run \`/plan\` first.`);
     selected = named;
   } else {
-    selected = roots.filter((root) => planned(root)?.state === 'success' && !String(planned(root).description ?? '').startsWith(NO_CHANGES));
+    selected = roots.filter((root) => !applied(root) && planned(root)?.state === 'success' && !String(planned(root).description ?? '').startsWith(NO_CHANGES));
     if (selected.length === 0) return reject(`no successful plan with changes on the head \`${sha.slice(0, 7)}\`; run \`/plan\` first.`);
   }
   const unhashed = selected.filter((root) => !planHash(planned(root)));

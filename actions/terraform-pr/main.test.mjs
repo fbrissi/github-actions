@@ -148,6 +148,19 @@ describe('context', () => {
     assert.deepEqual(JSON.parse(result.outputs.roots).map((root) => [root.name, root['plan-sha256']]), [['org', HASH]]);
   });
 
+  it('skips roots already applied on the head unless planned again', async () => {
+    const statuses = [
+      { context: 'terraform/apply/org', state: 'success', description: 'Applied', created_at: '2026-01-01T10:05:00Z' },
+      { context: 'terraform/plan/org', state: 'success', description: `1 to add · sha256:${HASH}`, created_at: '2026-01-01T10:00:00Z' },
+      { context: 'terraform/plan/stacks', state: 'success', description: `2 to add · sha256:${HASH}`, created_at: '2026-01-01T10:00:00Z' }
+    ];
+    const bare = await context(ctxFor('issue_comment'), fakeApi(routes({ statuses })), commentEvent('/apply'));
+    assert.deepEqual(JSON.parse(bare.outputs.roots).map((root) => root.name), ['stacks']);
+    assert.match((await context(ctxFor('issue_comment'), fakeApi(routes({ statuses })), commentEvent('/apply org'))).reply, /already applied/);
+    const replanned = [{ ...statuses[1], created_at: '2026-01-01T10:10:00Z' }, statuses[0]];
+    assert.equal((await context(ctxFor('issue_comment'), fakeApi(routes({ statuses: replanned })), commentEvent('/apply org'))).outputs.mode, 'apply');
+  });
+
   it('refuses /apply when the plan status has no hash', async () => {
     const statuses = [{ context: 'terraform/plan/org', state: 'success', description: '1 to add' }];
     const result = await context(ctxFor('issue_comment'), fakeApi(routes({ statuses })), commentEvent('/apply org'));
