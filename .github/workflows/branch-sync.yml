@@ -53,6 +53,13 @@ on:
         required: false
         type: string
         default: ""
+      secrets-map:
+        description: >-
+          `TARGET=SOURCE` lines: which key of the JSON secret feeds each workflow secret, for example
+          `AGENT_APP_PRIVATE_KEY=AUTO_MERGE_APP_PRIVATE_KEY`; unmapped secrets use their own name.
+        required: false
+        type: string
+        default: ""
     secrets:
       AGENT_APP_PRIVATE_KEY:
         description: Private key of the GitHub App that updates the target. Optional.
@@ -87,6 +94,7 @@ jobs:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
           secret-id: ${{ inputs.secrets-id }}
+          map: ${{ inputs.secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       - name: Check settings
@@ -114,6 +122,7 @@ jobs:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
           secret-id: ${{ inputs.secrets-id }}
+          map: ${{ inputs.secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       - name: Generate GitHub App token

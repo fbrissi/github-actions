@@ -59,6 +59,7 @@ describe('aws-secrets wiring', () => {
         assert.match(text, /\n {6}aws-role-to-assume:\n(?: {8}.*\n)*? {8}type: string\n {8}default: ""\n/);
         assert.match(text, /\n {6}aws-region:\n(?: {8}.*\n)*? {8}type: string\n {8}default: us-east-1\n/);
         assert.match(text, /\n {6}secrets-id:\n(?: {8}.*\n)*? {8}type: string\n {8}default: ""\n/);
+        assert.match(text, /\n {6}secrets-map:\n(?: {8}.*\n)*? {8}type: string\n {8}default: ""\n/);
       });
 
       for (const job of jobs(text)) {
@@ -68,7 +69,7 @@ describe('aws-secrets wiring', () => {
         if (!/\n {4}steps:\n/.test(job.text)) {
           it(`${job.name} passes the AWS inputs and id-token on to the called workflow`, () => {
             assert.match(job.text, /\n {6}id-token: write\n/);
-            for (const input of ['aws-role-to-assume', 'aws-region', 'secrets-id']) assert.match(job.text, new RegExp(`\\n {6}${input}: \\$\\{\\{ inputs\\.${input} \\}\\}\\n`));
+            for (const input of ['aws-role-to-assume', 'aws-region', 'secrets-id', 'secrets-map']) assert.match(job.text, new RegExp(`\\n {6}${input}: \\$\\{\\{ inputs\\.${input} \\}\\}\\n`));
           });
           continue;
         }
@@ -82,6 +83,7 @@ describe('aws-secrets wiring', () => {
           for (const step of loads) {
             assert.match(step, /uses: fbrissi\/github-actions\/actions\/aws-secrets@v3/);
             assert.ok(step.includes(`${COND} }}`), `runs only with both inputs: ${step.split('\n')[1]}`);
+            assert.match(step, /\n {10}map: \$\{\{ inputs\.secrets-map \}\}\n/, `passes the shared map: ${step.split('\n')[1]}`);
           }
         });
 

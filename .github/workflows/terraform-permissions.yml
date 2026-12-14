@@ -48,6 +48,13 @@ on:
         required: false
         type: string
         default: ""
+      secrets-map:
+        description: >-
+          `TARGET=SOURCE` lines: which key of the JSON secret feeds each workflow secret, for example
+          `AGENT_APP_PRIVATE_KEY=AUTO_MERGE_APP_PRIVATE_KEY`; unmapped secrets use their own name.
+        required: false
+        type: string
+        default: ""
     secrets:
       CLOUDFLARE_API_TOKEN:
         description: The Cloudflare API token Terraform uses. Missing on fork and Dependabot pull requests.
@@ -76,6 +83,7 @@ jobs:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
           secret-id: ${{ inputs.secrets-id }}
+          map: ${{ inputs.secrets-map }}
           keys: CLOUDFLARE_API_TOKEN
 
       - uses: fbrissi/github-actions/actions/terraform-permissions@v3

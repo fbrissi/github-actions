@@ -207,6 +207,13 @@ on:
         required: false
         type: string
         default: ""
+      secrets-map:
+        description: >-
+          `TARGET=SOURCE` lines: which key of the JSON secret feeds each workflow secret, for example
+          `AGENT_APP_PRIVATE_KEY=AUTO_MERGE_APP_PRIVATE_KEY`; unmapped secrets use their own name.
+        required: false
+        type: string
+        default: ""
     secrets:
       AGENT_APP_PRIVATE_KEY:
         description: Private key of the agent GitHub App.
@@ -329,6 +336,7 @@ jobs:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
           secret-id: ${{ inputs.secrets-id }}
+          map: ${{ inputs.secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       - name: Resolve QA settings
@@ -469,6 +477,7 @@ jobs:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
           secret-id: ${{ inputs.secrets-id }}
+          map: ${{ inputs.secrets-map }}
           keys: RUNTIME_ENV
 
       - name: Load runtime environment
@@ -493,6 +502,7 @@ jobs:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
           secret-id: ${{ inputs.secrets-id }}
+          map: ${{ inputs.secrets-map }}
           keys: ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
 
       - name: Run AI QA
@@ -607,6 +617,7 @@ jobs:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
           secret-id: ${{ inputs.secrets-id }}
+          map: ${{ inputs.secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       - name: Generate GitHub App token
@@ -723,6 +734,7 @@ jobs:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
           secret-id: ${{ inputs.secrets-id }}
+          map: ${{ inputs.secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       # Nothing reruns QA on its own, and the join waits for a verdict, so the requester is told how to resume it.
