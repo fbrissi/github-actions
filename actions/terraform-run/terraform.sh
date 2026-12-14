@@ -42,6 +42,10 @@ if [ -n "${TF_RUN_KMS_KEY_ID:-}" ]; then
   sse_args+=(--sse-kms-key-id "$TF_RUN_KMS_KEY_ID")
 fi
 
+sha256() {
+  if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -c1-64
+}
+
 # Runs a Terraform command, appending its output to the comment text and the job log.
 tf() {
   local status=0
@@ -84,7 +88,7 @@ case "$TF_RUN_MODE" in
     fi
     # Hash first, then derive the counts and the comment from that same file (not from the plan's stdout): a file
     # swapped by code the plan ran either shows in the comment or fails the hash check at apply.
-    plan_sha256=$(sha256sum "$plan_file" | cut -c1-64)
+    plan_sha256=$(sha256 "$plan_file")
     terraform show -json "$plan_file" | jq '{
       add: [.resource_changes[]? | select(.change.actions == ["create"])] | length,
       change: [.resource_changes[]? | select(.change.actions == ["update"])] | length,
@@ -94,7 +98,7 @@ case "$TF_RUN_MODE" in
       forget: [.resource_changes[]? | select(.change.actions == ["forget"])] | length,
       outputs: [(.output_changes // {}) | to_entries[] | select(.value.actions != ["no-op"])] | length
     }' >"$summary_file"
-    truncate -s "$plan_start" "$text_file"
+    head -c "$plan_start" "$text_file" >"$text_file.tmp" && mv "$text_file.tmp" "$text_file"
     tf show "$plan_file"
     aws s3 cp --only-show-errors "${sse_args[@]}" "$plan_file" "$plan_object"
     if [ "$fmt_status" -ne 0 ]; then
@@ -111,16 +115,17 @@ case "$TF_RUN_MODE" in
       exit 1
     fi
     if ! aws s3 cp --only-show-errors "$plan_object" "$plan_file" 2>>"$text_file"; then
-      echo "No saved plan of ${TF_RUN_ROOT_NAME} for ${TF_RUN_SHA}; comment /plan ${TF_RUN_ROOT_NAME} first." | tee -a "$text_file"
+      echo "Could not download the saved plan of ${TF_RUN_ROOT_NAME} for ${TF_RUN_SHA} (error above): it is missing (comment /plan ${TF_RUN_ROOT_NAME}) or the role cannot read plans/." | tee -a "$text_file"
       exit 1
     fi
-    actual_sha256=$(sha256sum "$plan_file" | cut -c1-64)
+    actual_sha256=$(sha256 "$plan_file")
     if [[ "$actual_sha256" != "$TF_RUN_PLAN_SHA256"* ]]; then
       echo "The saved plan of ${TF_RUN_ROOT_NAME} is not the one that was planned and reviewed (hash mismatch); nothing was applied. Comment /plan ${TF_RUN_ROOT_NAME} again." | tee -a "$text_file"
       exit 1
     fi
     plan_sha256=$actual_sha256
     tf show "$plan_file"
+    echo "Verified saved plan of \`${TF_RUN_ROOT_NAME}\`: sha256 \`${plan_sha256}\`" >>"$GITHUB_STEP_SUMMARY"
     if [ "$TF_RUN_MODE" = check ]; then
       outcome=success
       exit 0

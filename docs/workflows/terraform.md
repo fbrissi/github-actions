@@ -66,6 +66,9 @@ gets a reply with the reason.
 | `/apply [root...]` | Applies the saved plans of the current head: the named roots (each needs a successful `terraform/plan/<root>` status on the head), or every root whose plan has changes. Needs `required-approvals` approvals of the head commit by people with write access, and a head that is not behind the base branch (otherwise the plan could revert what another pull request applied). Runs in the environment `<environment-prefix><root>`; the job checks again that the head did not move while it waited. |
 | `/unlock <root> <lock-id>` | `terraform force-unlock` with the lock ID from the error, in the same environment as `/apply`. |
 
+`/apply` of several roots waits for the check of every root: if one check fails, no root is applied and the others
+keep the `Queued` apply status; fix the failing root (usually `/plan` again) and comment `/apply` again.
+
 A push after a plan makes `/apply` fail until the new head is planned (the push plans it). An apply that ran while
 another pull request was planned makes that plan stale; Terraform refuses it and `/plan` refreshes it.
 
@@ -98,7 +101,7 @@ Variables hold only non-sensitive values (bucket, region, role ARNs, secret IDs)
 |---|---|
 | Bucket | Versioning, Block Public Access, SSE-KMS default encryption, a bucket policy that denies non-TLS requests. Expire `plans/` after a few days; keep noncurrent `state/` versions. |
 | OIDC provider | `token.actions.githubusercontent.com`, audience `sts.amazonaws.com`. |
-| Plan role | Trust `repo:<owner>/<repo>:pull_request` and `repo:<owner>/<repo>:ref:refs/heads/<default branch>` (comment commands run on the default branch). Read of what the roots manage, `s3:GetObject` on the state, `s3:PutObject`/`s3:DeleteObject` on `*.tflock` and `plans/`, `kms:Decrypt`/`kms:GenerateDataKey`, and only the secrets plans need. |
+| Plan role | Trust `repo:<owner>/<repo>:pull_request` and `repo:<owner>/<repo>:ref:refs/heads/<default branch>` (comment commands run on the default branch). Read of what the roots manage, `s3:GetObject` on the state, `s3:PutObject`/`s3:DeleteObject` on `*.tflock`, `s3:GetObject`/`s3:PutObject` on `plans/` (the check job reads the saved plan with this role), `kms:Decrypt`/`kms:GenerateDataKey`, and only the secrets plans need. |
 | Apply role | Trust only `repo:<owner>/<repo>:environment:<prefix><root>`. What the roots manage, state read and write, `plans/` read and delete, KMS, and the secrets applies need. |
 | Environments | **Required:** each `<prefix><root>` environment allows deployments only from the default branch (Deployment branches and tags: Selected, the default branch). Comment commands run on the default branch, so they keep working, while a workflow pushed to any other branch cannot enter the environment and assume the apply role. Add required reviewers for production roots. |
 
@@ -114,7 +117,9 @@ Variables hold only non-sensitive values (bucket, region, role ARNs, secret IDs)
   hashed plan file, not the plan's stdout. Anyone with write access can still push a workflow to any branch that
   assumes the plan role, overwrites a saved plan, and forges the plan status with its hash; the "Plan to apply"
   comment of the check job then shows that file before the environment approval. Read it, not only the plan comment,
-  and use environment reviewers wherever more than one person has write access. Applies run the pull request's code as well, which any pull request driven apply does: the permission
+  and use environment reviewers wherever more than one person has write access. A bot comment can be edited by any
+  workflow run with `pull-requests: write`, so the authoritative copy is the check job's log and summary (hash and
+  `terraform show`), behind the comment's run link. Applies run the pull request's code as well, which any pull request driven apply does: the permission
   and approval gates and the environment reviewers are the control.
 - Provider credentials that a root cannot read through an ephemeral resource can come from `plan-env-secret-id` and
   `apply-env-secret-id`: each key of the JSON secret must be a Terraform variable (`TF_VAR_<name>`); its value is
