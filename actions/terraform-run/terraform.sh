@@ -81,8 +81,8 @@ case "$TF_RUN_MODE" in
     tf fmt -check -recursive || fmt_status=$?
     tf validate
     plan_status=0
-    plan_start=$(wc -c <"$text_file")
-    tf plan -input=false -lock-timeout="${TF_RUN_LOCK_TIMEOUT:-5m}" -detailed-exitcode -out="$plan_file" "${var_args[@]}" || plan_status=$?
+    plan_start=$(wc -c <"$text_file" | tr -d ' ')
+    tf plan -input=false -lock-timeout="${TF_RUN_LOCK_TIMEOUT:-5m}" -detailed-exitcode -out="$plan_file" ${var_args[@]+"${var_args[@]}"} || plan_status=$?
     if [ "$plan_status" -eq 1 ]; then
       exit 1
     fi
