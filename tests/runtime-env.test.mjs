@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const workflows = join(dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows');
 const CASES = {
-  'ai-task.yml': { before: ['- name: Set up test environment', 'uses: fbrissi/github-actions/actions/ai-task@v2'] },
+  'ai-task.yml': { before: ['- name: Set up test environment', 'uses: fbrissi/github-actions/actions/ai-task@v3'] },
   'qa.yml': { before: ['- name: Set up test environment', '- name: Run AI QA'] },
   'pr-fix.yml': { before: ['- name: Run AI fix'] }
 };
@@ -28,7 +28,7 @@ describe('runtime environment wiring', () => {
       const load = text.indexOf('- name: Load runtime environment');
       assert.ok(load > 0, 'load step');
       assert.equal(text.indexOf('- name: Load runtime environment', load + 1), -1, 'one load step');
-      assert.match(text.slice(load, load + 400), /uses: fbrissi\/github-actions\/actions\/runtime-env@v2/);
+      assert.match(text.slice(load, load + 400), /uses: fbrissi\/github-actions\/actions\/runtime-env@v3/);
       assert.match(text.slice(load, load + 400), /secrets\.RUNTIME_ENV/);
       assert.ok(text.indexOf('- name: Install dependencies') < load, 'after install');
       for (const step of before) assert.ok(load < text.indexOf(step), `before ${step}`);
@@ -37,6 +37,6 @@ describe('runtime environment wiring', () => {
 
   it('ai-task.yml never gives it to dependency-update', () => {
     const text = readFileSync(join(workflows, 'ai-task.yml'), 'utf8');
-    assert.match(text, /env: \$\{\{ inputs\.task != 'dependency-update' && secrets\.RUNTIME_ENV \|\| '' \}\}/);
+    assert.match(text, /env: \$\{\{ inputs\.task != 'dependency-update' && \(secrets\.RUNTIME_ENV \|\| env\.RUNTIME_ENV\) \|\| '' \}\}/);
   });
 });

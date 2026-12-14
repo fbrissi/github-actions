@@ -40,6 +40,7 @@ Reference for the reusable workflows and composite actions of this repository. S
 | Topic | Docs |
 | --- | --- |
 | Versioning, variables, model per stage, caller permissions | [Configuration](configuration.md) |
+| Secrets from AWS Secrets Manager through GitHub OIDC | [Configuration](configuration.md#secrets-from-aws-secrets-manager) |
 | Safeguards and what not to do | [Security](security.md) |
 
 ## Composite actions
@@ -52,6 +53,7 @@ Reference for the reusable workflows and composite actions of this repository. S
 | `ai-complement` | [README](../actions/ai-complement/README.md) |
 | `social-content` | [README](../actions/social-content/README.md) |
 | `qa-evidence` | [README](../actions/qa-evidence/README.md) |
+| `aws-secrets` | [README](../actions/aws-secrets/README.md) |
 | `runtime-env` | [README](../actions/runtime-env/README.md) |
 | `setup-gh` | [README](../actions/setup-gh/README.md) |
 | `branch-update` | [README](../actions/branch-update/README.md) |

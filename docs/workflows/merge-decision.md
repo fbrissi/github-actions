@@ -112,11 +112,12 @@ permissions: {}
 jobs:
   merge-decision:
     name: Merge Decision
-    uses: fbrissi/github-actions/.github/workflows/merge-decision.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/merge-decision.yml@v3
     permissions:
       actions: read
       checks: read
       contents: read
+      id-token: write
       issues: read
       pull-requests: read
       statuses: read
@@ -159,6 +160,9 @@ The review request uses the same App with `pull-requests: write`.
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the merge GitHub App. |
 | `timeout-minutes` | `15` | Harness run timeout. |
 | `job-timeout-minutes` | `20` | Decision job timeout. |
+| `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC to read `secrets-id`; the caller job needs `id-token: write`. See [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager). |
+| `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
+| `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
 
 `harness`, `opencode-plugins` (default `""`), `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort`,
 and `runs-on` work as in [Code Review](code-review.md#inputs). Secrets are the same as [Code Review](code-review.md#secrets). Output: `result`

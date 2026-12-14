@@ -38,10 +38,11 @@ permissions: {}
 
 jobs:
   quality-failure:
-    uses: fbrissi/github-actions/.github/workflows/quality-failure.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/quality-failure.yml@v3
     permissions:
       actions: write
       checks: read
+      id-token: write
       pull-requests: write
     with:
       branch-prefixes: feature/ release/ hotfix/ bugfix/
@@ -62,5 +63,8 @@ prompt. The handoff job runs in `environment` with the agent App (`AGENT_APP_CLI
 | `environment` | `pr-fix` | Environment of the handoff job. |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the App that posts the handoff. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value. |
+| `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC to read `secrets-id`; the caller job needs `id-token: write`. See [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager). |
+| `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
+| `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
 
 Secret: `AGENT_APP_PRIVATE_KEY` (optional). Output: `result` (`fix`, `handoff`, or `skip`).

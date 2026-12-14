@@ -6,6 +6,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.0.0
+
+**Breaking: callers must grant `id-token: write`, and the internal references moved to `@v3`.** Every reusable
+workflow that takes secrets now has jobs that request `id-token: write`, so they can read AWS Secrets Manager through
+GitHub OIDC; a reusable workflow cannot get more than its caller grants, so a caller job that does not grant it fails
+to start, even when it keeps passing GitHub secrets. Affected: `ai-task`, `ai-resume`, `ai-complement`, `code-review`,
+`qa`, `pr-fix`, `merge-decision`, `quality-failure`, `branch-sync`, `branch-update`, `branch-update-suggest`,
+`branch-update-command`, `social-content-generate`, `social-content-adjust`, `social-content-publish`, and
+`terraform-permissions`. The workflows and actions now call this repository at `@v3`, and releases move the `v3` tag;
+`@v2` stays on the last v2 release. With the new inputs empty, nothing else changes.
+
+- **aws-secrets:** new composite action. Assumes an IAM role through GitHub OIDC
+  (`aws-actions/configure-aws-credentials`, account ID masked), reads one Secrets Manager JSON secret, and exports only
+  the listed keys that exist in it to the next steps: every value line is masked first and each key goes to
+  `GITHUB_ENV` with a random heredoc delimiter. It refuses a secret that is not one JSON object and key names outside
+  `^[A-Z][A-Z0-9_]*$`, never prints a value, and skips a listed key the secret does not have.
+- **Secrets from AWS Secrets Manager:** the workflows above take `aws-role-to-assume`, `aws-region` (default
+  `us-east-1`), and `secrets-id`. With the role and the secret set, each key (named like the workflow secret) is
+  loaded right before the step or back-to-back steps that use it and cleared right after, so it is in the environment
+  exactly for the steps that would get it as a GitHub secret, never for a checkout, install, or setup step. Each
+  credential becomes `secrets.<NAME>` or, when the caller does not pass that secret, the key of the same name, so
+  GitHub can hold only variables.
+  `branch-update-command` passes the inputs on to `branch-update`. `GOOGLE_DRIVE_CLIENT_SECRET` and
+  `GOOGLE_DRIVE_REFRESH_TOKEN` are no longer `required` in `social-content-generate` and `social-content-adjust`, so
+  they can come from the secret instead. `release.yml` (`TFC_API_TOKEN`) is unchanged. See
+  [Secrets from AWS Secrets Manager](docs/configuration.md#secrets-from-aws-secrets-manager) for the keys, the IAM
+  trust (`sub` per event and environment), and the minimal policy.
+
+### Migrating from v2
+
+1. Change every `fbrissi/github-actions/...@v2` reference to `@v3` (or pin `@v3.0.0`).
+2. Add `id-token: write` to the `permissions` of each caller job of the workflows listed above, next to the
+   permissions it already grants (callers with no `permissions` block grant only `id-token: write`).
+3. Optional: create an IAM role trusted by GitHub OIDC for the repository, store the secrets as keys of one JSON
+   secret, set `aws-role-to-assume` and `secrets-id` on the callers, and drop the GitHub secrets. Keep
+   `X_REFRESH_TOKEN` and `THREADS_ACCESS_TOKEN` as GitHub secrets: they rotate and are saved back to GitHub.
+
 ## v2.4.0
 
 - **terraform:** new `terraform.yml` reusable workflow and `terraform-pr` and `terraform-run` actions that run

@@ -1,0 +1,49 @@
+name: AWS Secrets
+description: >-
+  Assumes an AWS role through GitHub OIDC and exports the listed keys of one AWS Secrets Manager JSON secret to the
+  following steps of the job, masking every value first. Keys missing from the secret are skipped.
+author: Filipe Bojikian Rissi
+
+inputs:
+  role-to-assume:
+    description: "AWS IAM role ARN assumed through GitHub OIDC. The job needs `id-token: write`."
+    required: true
+  aws-region:
+    description: AWS region of the role session and the secret.
+    required: false
+    default: us-east-1
+  secret-id:
+    description: Secrets Manager secret ID or ARN. Its value must be a JSON object.
+    required: true
+  keys:
+    description: Comma- or newline-separated keys this job may export (each `^[A-Z][A-Z0-9_]*$`). Keys missing from the secret are skipped.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The credentials stay in this action: they can read the whole secret, so later steps (an agent included) never
+    # get them as environment variables.
+    - id: aws
+      uses: aws-actions/configure-aws-credentials@v6
+      with:
+        role-to-assume: ${{ inputs.role-to-assume }}
+        aws-region: ${{ inputs.aws-region }}
+        role-session-name: aws-secrets-${{ github.run_id }}
+        mask-aws-account-id: true
+        output-credentials: true
+        output-env-credentials: false
+    - name: Load secrets
+      shell: bash
+      env:
+        AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+        AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
+        AWS_SECRETS_ID: ${{ inputs.secret-id }}
+        AWS_SECRETS_REGION: ${{ inputs.aws-region }}
+        AWS_SECRETS_KEYS: ${{ inputs.keys }}
+      run: bash "$GITHUB_ACTION_PATH/aws-secrets.sh"
+
+branding:
+  icon: lock
+  color: purple

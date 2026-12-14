@@ -6,13 +6,13 @@ Versioning, the variables every workflow reads from the calling repository, the 
 
 Releases follow [Semantic Versioning](https://semver.org/) and are cut from [CHANGELOG.md](../CHANGELOG.md): every
 pull request adds a `## vX.Y.Z` heading, and merging it creates the `vX.Y.Z` tag and GitHub release and moves the
-major tag (`v2` for 2.x) to it.
+major tag (`v3` for 3.x) to it.
 
-- `@v2` follows every compatible release. This is what the examples use; `@v1` stays on the last v1 release.
-- `@v2.0.0` or a full commit SHA freezes the version; Dependabot (`github-actions` ecosystem) can bump it.
+- `@v3` follows every compatible release. This is what the examples use; `@v2` and `@v1` stay on their last releases.
+- `@v3.0.0` or a full commit SHA freezes the version; Dependabot (`github-actions` ecosystem) can bump it.
 
 Breaking input, secret, or behavior changes only ship in a new major version. The reusable workflows (which also
-run `ai-delivery`), and the `ai-task` action (which runs `ai-harness`), call this repository's own actions at the same major tag (`@v2`): a
+run `ai-delivery`), and the `ai-task` action (which runs `ai-harness`), call this repository's own actions at the same major tag (`@v3`): a
 composite action cannot reference a sibling action by a relative path once it is called from a remote ref.
 
 
@@ -85,23 +85,129 @@ effort of each stage and why.
 ## Permissions
 
 Reusable workflows can only use the permissions the calling job grants. Set `permissions: {}` at the top of callers
-and grant per job:
+and grant per job. Since v3, every workflow that takes secrets has jobs that request `id-token: write` (for
+[Secrets from AWS Secrets Manager](#secrets-from-aws-secrets-manager)), so the caller job must grant it even when it
+keeps passing GitHub secrets; GitHub refuses to start the run otherwise:
 
 | Workflow | Caller job permissions |
 |---|---|
-| `code-review.yml` | `checks: write`, `contents: read`, `pull-requests: read` |
+| `code-review.yml` | `checks: write`, `contents: read`, `id-token: write`, `pull-requests: read` |
 | `pr-feedback-dispatch.yml` | `actions: write`, `pull-requests: read` |
-| `pr-fix.yml` | `checks: write`, `issues: read`, `pull-requests: read` |
-| `merge-decision.yml` | `actions: read`, `checks: read`, `contents: read`, `issues: read`, `pull-requests: read`, `statuses: read` |
-| `ai-task.yml` | `contents: read` |
-| `ai-resume.yml` | none (`{}`); it acts through the App token |
-| `ai-complement.yml` | none (`{}`); it acts through the App token |
-| `branch-sync.yml` | `contents: write`, `issues: write` |
-| `branch-update.yml` | `contents: write`, `pull-requests: write` |
-| `branch-update-suggest.yml` | `contents: read`, `pull-requests: write` |
-| `branch-update-command.yml` | `contents: write`, `pull-requests: write` |
+| `qa.yml` | `actions: write`, `checks: write`, `contents: read`, `id-token: write`, `pull-requests: write` |
+| `pr-fix.yml` | `checks: write`, `id-token: write`, `issues: read`, `pull-requests: read` |
+| `merge-decision.yml` | `actions: read`, `checks: read`, `contents: read`, `id-token: write`, `issues: read`, `pull-requests: read`, `statuses: read` |
+| `quality-failure.yml` | `actions: write`, `checks: read`, `id-token: write`, `pull-requests: write` |
+| `ai-task.yml` | `contents: read`, `id-token: write` |
+| `ai-resume.yml` | `id-token: write` only; it acts through the App token |
+| `ai-complement.yml` | `id-token: write` only; it acts through the App token |
+| `branch-sync.yml` | `contents: write`, `id-token: write`, `issues: write` |
+| `branch-update.yml` | `contents: write`, `id-token: write`, `pull-requests: write` |
+| `branch-update-suggest.yml` | `contents: read`, `id-token: write`, `pull-requests: write` |
+| `branch-update-command.yml` | `contents: write`, `id-token: write`, `pull-requests: write` |
 | `release-note.yml` | `contents: read` |
 | `release.yml` | `actions: write`, `contents: write` |
 | `terraform.yml` | `contents: read`, `id-token: write`, `pull-requests: write`, `statuses: write` |
-| `terraform-permissions.yml` | `contents: read` |
-| `social-content-generate.yml`, `social-content-adjust.yml`, `social-content-publish.yml` | `contents: read`, `issues: write` |
+| `terraform-permissions.yml` | `contents: read`, `id-token: write` |
+| `social-content-generate.yml`, `social-content-adjust.yml`, `social-content-publish.yml` | `contents: read`, `id-token: write`, `issues: write` |
+
+## Secrets from AWS Secrets Manager
+
+GitHub can hold only the non-sensitive configuration (variables and inputs) while every secret lives in one AWS
+Secrets Manager JSON secret, read at run time through GitHub OIDC. Every reusable workflow that takes `secrets:`
+accepts these inputs:
+
+| Input | Default | Description |
+|---|---|---|
+| `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC. |
+| `aws-region` | `us-east-1` | Region of the role session and of the secret. |
+| `secrets-id` | `""` | Secrets Manager secret ID or ARN; its value is one JSON object. |
+
+With both `aws-role-to-assume` and `secrets-id` set, a key is in the job environment exactly for the steps that would
+get it as a GitHub secret: [`aws-secrets`](../actions/aws-secrets/README.md) exports it (masked) right before the step,
+or the back-to-back steps, that use it, and a `Clear secrets from AWS` step (`always()`) empties it right after. So the
+harness keys reach only the agent step, the App private key only the settings check and the token step, and no key is
+in the environment of a checkout, install, setup, or other step that does not use it. Each credential is then
+`secrets.<NAME>` when the caller passes that GitHub secret, otherwise the key of the same name from the JSON secret,
+so a caller can move one secret at a time. A job can therefore assume the role more than once.
+With either input empty, nothing changes: no AWS call is made and only GitHub secrets are used.
+
+```yaml
+jobs:
+  fix:
+    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v3
+    permissions:
+      checks: write
+      id-token: write
+      issues: read
+      pull-requests: read
+    with:
+      pr-number: ${{ inputs.pr_number }}
+      aws-role-to-assume: ${{ vars.AI_SECRETS_ROLE_ARN }}
+      secrets-id: ${{ vars.AI_SECRETS_ID }}
+    # No secrets: block; any GitHub secret still passed here wins over the AWS key of the same name.
+```
+
+### Keys
+
+Name the JSON keys exactly like the workflow secrets; each job exports only the ones it uses, and a key that is
+missing is skipped, so the job fails later as it would with a missing GitHub secret. Keys must match
+`^[A-Z][A-Z0-9_]*$`; string values are used as they are (multi-line PEM keys included), other JSON values as compact
+JSON. Non-secret configuration (App client IDs, models, harness, URLs) stays in variables and inputs.
+
+| Workflow | Keys it reads |
+|---|---|
+| `ai-task.yml` | `AGENT_APP_PRIVATE_KEY`, `OPEN_AI_TOKEN`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `SENTRY_AUTH_TOKEN`, `RUNTIME_ENV` |
+| `code-review.yml`, `merge-decision.yml`, `ai-complement.yml` | `AGENT_APP_PRIVATE_KEY`, `OPEN_AI_TOKEN`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` |
+| `qa.yml`, `pr-fix.yml` | the four above and `RUNTIME_ENV` |
+| `branch-update.yml`, `branch-update-command.yml` | the four above and `APPLY_APP_PRIVATE_KEY` (the command passes the inputs on to `branch-update.yml`) |
+| `ai-resume.yml`, `branch-sync.yml`, `branch-update-suggest.yml`, `quality-failure.yml` | `AGENT_APP_PRIVATE_KEY` |
+| `social-content-generate.yml`, `social-content-adjust.yml` | `AGENT_APP_PRIVATE_KEY`, `OPEN_AI_TOKEN`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN`, `GOOGLE_API_KEY`, `AZURE_SPEECH_KEY`, `SLACK_BOT_TOKEN` |
+| `social-content-publish.yml` | `AGENT_APP_PRIVATE_KEY`, `SECRETS_APP_PRIVATE_KEY`, `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN`, `FACEBOOK_PAGE_ACCESS_TOKEN`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_ACCOUNT_ID`, `R2_ENDPOINT`, `R2_BUCKET`, `R2_PUBLIC_BASE_URL`, `LINKEDIN_ORGANIZATION_ID`, `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET`, `LINKEDIN_REFRESH_TOKEN`, `X_CLIENT_ID`, `X_CLIENT_SECRET`, `X_REFRESH_TOKEN`, `THREADS_ACCESS_TOKEN`, `THREADS_USER_ID`, `SLACK_BOT_TOKEN` |
+| `terraform-permissions.yml` | `CLOUDFLARE_API_TOKEN` |
+
+`X_REFRESH_TOKEN` and `THREADS_ACCESS_TOKEN` rotate: `social-content-publish.yml` saves the new value back to the
+GitHub secret of the same name (through the secrets App), never to AWS. Keep those two as GitHub secrets passed by the
+caller, since the GitHub secret wins; a rotated X token kept only in AWS stops working after the next refresh.
+
+`release.yml` keeps `TFC_API_TOKEN` as a GitHub secret, and `terraform.yml` already reads provider credentials from
+its own Secrets Manager secrets.
+
+### IAM role
+
+Trust the GitHub OIDC provider (`token.actions.githubusercontent.com`, audience `sts.amazonaws.com`) and limit `sub` to
+the calling repository and the events its callers run on. The claims come from the caller's run, not from this
+repository:
+
+- `repo:<owner>/<repo>:ref:refs/heads/<default branch>` for `workflow_dispatch`, `issue_comment`, `schedule`, and
+  `workflow_run` callers (they run on the default branch).
+- `repo:<owner>/<repo>:pull_request` for workflows called from `pull_request` events (`code-review.yml`, `qa.yml`,
+  `branch-update-suggest.yml`, `terraform-permissions.yml`, when their callers run on pull requests). Fork pull
+  requests get no OIDC token, as they get no secrets.
+- `repo:<owner>/<repo>:environment:<name>` instead of the two above for jobs that run in an environment (the
+  `environment` input; `code-review.yml`, `merge-decision.yml`, and `pr-fix.yml` default to one).
+
+Optionally also require `job_workflow_ref` to start with `fbrissi/github-actions/.github/workflows/` so only these
+workflows can assume the role. The role's only permission is reading that secret:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": "arn:aws:secretsmanager:<region>:<account>:secret:<name>-*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "kms:Decrypt",
+      "Resource": "arn:aws:kms:<region>:<account>:key/<key-id>",
+      "Condition": { "StringEquals": { "kms:ViaService": "secretsmanager.<region>.amazonaws.com" } }
+    }
+  ]
+}
+```
+
+The `kms:Decrypt` statement is needed only when the secret uses a customer managed KMS key. Each caller job must grant
+`id-token: write` (see [Permissions](#permissions)); the runner needs the AWS CLI and `jq`, which GitHub-hosted runners
+and the [actions-runner image](../images/actions-runner/README.md) have.

@@ -41,6 +41,7 @@ delivery, issue, dependency, social content, and release flows is in [docs/flows
 | [`ai-complement`](actions/ai-complement/README.md) | Composite action | Deterministic `/ai-complement` steps: command and permission check, agent prompt, dispatch validation, and the reply. |
 | [`social-content`](actions/social-content/README.md) | Composite action | Deterministic social content steps: comment gate, prompt, review issue fallback, publisher runs, state, and reports. |
 | [`qa-evidence`](actions/qa-evidence/README.md) | Composite action | Publishes the screenshots and recordings an AI QA run saved as a validated artifact of the run, and links it in a comment on the pull request and on the issues it closes. |
+| [`aws-secrets`](actions/aws-secrets/README.md) | Composite action | Assumes an AWS role through GitHub OIDC and exports the listed keys of one Secrets Manager JSON secret, masked, to the next steps; the AI workflows run it when `aws-role-to-assume` and `secrets-id` are set. |
 | [`runtime-env`](actions/runtime-env/README.md) | Composite action | Exports a masked dotenv blob of development-only runtime variables (`RUNTIME_ENV`) to the setup command and the agent of a job. |
 | [`setup-gh`](actions/setup-gh/README.md) | Composite action | Makes `gh` available on any Linux runner: keeps the installed one, else installs a pinned, checksum-verified release without root. |
 | [`branch-update`](actions/branch-update/README.md) | Composite action | Deterministic steps of the Branch Update workflows: inspect the update with git, read the agent verdict, apply it without force (or open a pull request when a repository rule requires one), refuse protected targets, plan a pull request's update, suggest it, read `/branch-update`, and decide whether step 2 runs, for wrappers that load secrets at run time. |
@@ -153,11 +154,12 @@ request reviews and check runs are not commands: they drive [PR Feedback Dispatc
 
 ## Reference
 
-- [Configuration](docs/configuration.md): versioning, variables, model per stage, and caller permissions.
+- [Configuration](docs/configuration.md): versioning, variables, model per stage, caller permissions, and
+  [secrets from AWS Secrets Manager](docs/configuration.md#secrets-from-aws-secrets-manager).
 - [Security](docs/security.md): safeguards and what not to do.
 - [Documentation index](docs/README.md): every page.
 
-Releases follow [Semantic Versioning](https://semver.org/) from [CHANGELOG.md](CHANGELOG.md). `@v2` follows every compatible release; pin `@v2.0.0` or a commit SHA to freeze it.
+Releases follow [Semantic Versioning](https://semver.org/) from [CHANGELOG.md](CHANGELOG.md). `@v3` follows every compatible release; pin `@v3.0.0` or a commit SHA to freeze it. `@v2` stays on the last v2 release; see the [v3.0.0 migration](CHANGELOG.md#v300).
 
 ## Contributing
 

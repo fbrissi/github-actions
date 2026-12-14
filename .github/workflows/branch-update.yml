@@ -109,6 +109,26 @@ on:
         required: false
         type: number
         default: 25
+      aws-role-to-assume:
+        description: >-
+          AWS IAM role ARN assumed through GitHub OIDC to read `secrets-id`. With `secrets-id`, each job that needs a
+          credential loads it from AWS Secrets Manager; a GitHub secret of the same name still wins. Empty uses only
+          GitHub secrets.
+        required: false
+        type: string
+        default: ""
+      aws-region:
+        description: AWS region of the role session and of `secrets-id`.
+        required: false
+        type: string
+        default: us-east-1
+      secrets-id:
+        description: >-
+          AWS Secrets Manager secret ID or ARN holding a JSON object whose keys are named like this workflow's secrets
+          (for example `AGENT_APP_PRIVATE_KEY`). Each job exports only the keys it uses. Empty uses only GitHub secrets.
+        required: false
+        type: string
+        default: ""
     secrets:
       AGENT_APP_PRIVATE_KEY:
         description: Private key of the GitHub App that updates the target. Optional.
@@ -152,6 +172,7 @@ jobs:
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
+      id-token: write
       pull-requests: read
     timeout-minutes: ${{ inputs.job-timeout-minutes }}
     environment:
@@ -170,17 +191,26 @@ jobs:
 
       - name: Inspect the update
         id: inspect
-        uses: fbrissi/github-actions/actions/branch-update@v2
+        uses: fbrissi/github-actions/actions/branch-update@v3
         with:
           command: inspect
           source: ${{ inputs.source }}
           target: ${{ inputs.target }}
           protected-targets: ${{ inputs.protected-targets }}
 
+      - name: Load secrets from AWS
+        if: ${{ success() && (steps.inspect.outputs.status == 'fast-forward' || steps.inspect.outputs.status == 'merge') && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
+
       - name: Run the safety review
         id: review
         if: ${{ steps.inspect.outputs.status == 'fast-forward' || steps.inspect.outputs.status == 'merge' }}
-        uses: fbrissi/github-actions/actions/ai-harness@v2
+        uses: fbrissi/github-actions/actions/ai-harness@v3
         with:
           harness: ${{ inputs.harness || vars.AI_HARNESS || 'claude' }}
           prompt: ${{ steps.inspect.outputs.prompt }}
@@ -192,15 +222,24 @@ jobs:
           claude-effort: ${{ inputs.claude-effort || vars.CLAUDE_EFFORT_BRANCH_UPDATE || vars.CLAUDE_EFFORT }}
           rtk: ${{ vars.AI_RTK || 'true' }}
           timeout-minutes: ${{ inputs.timeout-minutes }}
-          openai-api-key: ${{ secrets.OPEN_AI_TOKEN }}
-          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          openai-api-key: ${{ secrets.OPEN_AI_TOKEN || env.OPEN_AI_TOKEN }}
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY }}
+          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN }}
           github-token: ${{ github.token }}
+
+      - name: Clear secrets from AWS
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: |
+          {
+            echo 'ANTHROPIC_API_KEY='
+            echo 'CLAUDE_CODE_OAUTH_TOKEN='
+            echo 'OPEN_AI_TOKEN='
+          } >> "$GITHUB_ENV"
 
       - name: Read the verdict
         id: decide
         if: ${{ steps.review.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/branch-update@v2
+        uses: fbrissi/github-actions/actions/branch-update@v3
         with:
           command: decide
           output-file: ${{ steps.review.outputs.output-file }}
@@ -211,6 +250,7 @@ jobs:
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: write
+      id-token: write
       pull-requests: write
     timeout-minutes: 5
     environment:
@@ -219,13 +259,22 @@ jobs:
       result: ${{ steps.apply.outputs.result }}
       pull-request-url: ${{ steps.apply.outputs.pull-request-url }}
     steps:
+      - name: Load secrets from AWS
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: AGENT_APP_PRIVATE_KEY,APPLY_APP_PRIVATE_KEY
+
       - name: Check settings
         id: settings
         env:
           APPLY_CLIENT_ID: ${{ inputs.apply-client-id || vars.APPLY_APP_CLIENT_ID }}
-          HAS_APPLY_KEY: ${{ secrets.APPLY_APP_PRIVATE_KEY != '' }}
+          HAS_APPLY_KEY: ${{ (secrets.APPLY_APP_PRIVATE_KEY || env.APPLY_APP_PRIVATE_KEY) != '' }}
           APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
-          HAS_APP_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY != '' }}
+          HAS_APP_KEY: ${{ (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) != '' }}
         run: |
           set -euo pipefail
           if [ -n "$APPLY_CLIENT_ID" ] && [ "$HAS_APPLY_KEY" = 'true' ]; then
@@ -240,23 +289,48 @@ jobs:
             echo 'app=none' >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Clear secrets from AWS
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: |
+          {
+            echo 'AGENT_APP_PRIVATE_KEY='
+            echo 'APPLY_APP_PRIVATE_KEY='
+          } >> "$GITHUB_ENV"
+
+      - name: Load secrets from AWS
+        if: ${{ success() && (steps.settings.outputs.app != 'none') && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: AGENT_APP_PRIVATE_KEY,APPLY_APP_PRIVATE_KEY
+
       - name: Generate GitHub App token
         id: app-token
         if: ${{ steps.settings.outputs.app != 'none' }}
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ steps.settings.outputs.app == 'apply' && (inputs.apply-client-id || vars.APPLY_APP_CLIENT_ID) || (inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID) }}
-          private-key: ${{ steps.settings.outputs.app == 'apply' && secrets.APPLY_APP_PRIVATE_KEY || secrets.AGENT_APP_PRIVATE_KEY }}
+          private-key: ${{ steps.settings.outputs.app == 'apply' && (secrets.APPLY_APP_PRIVATE_KEY || env.APPLY_APP_PRIVATE_KEY) || (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) }}
           permission-contents: write
           permission-pull-requests: write
           permission-workflows: ${{ inputs.app-token-permission-workflows }}
+
+      - name: Clear secrets from AWS
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: |
+          {
+            echo 'AGENT_APP_PRIVATE_KEY='
+            echo 'APPLY_APP_PRIVATE_KEY='
+          } >> "$GITHUB_ENV"
 
       # With `resolve-conflicts`, a conflict or an unsafe verdict goes to the resolve job; the conclude job fails the run
       # for every result that did not update the target.
       - name: Apply the update
         id: apply
         continue-on-error: ${{ inputs.resolve-conflicts && !inputs.dry-run }}
-        uses: fbrissi/github-actions/actions/branch-update@v2
+        uses: fbrissi/github-actions/actions/branch-update@v3
         with:
           command: apply
           github-token: ${{ steps.app-token.outputs.token || github.token }}
@@ -282,6 +356,7 @@ jobs:
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
+      id-token: write
       pull-requests: read
     timeout-minutes: ${{ inputs.job-timeout-minutes }}
     environment:
@@ -290,13 +365,22 @@ jobs:
       result: ${{ steps.push.outputs.result != 'failed' && steps.push.outputs.result || '' }}
       pull-request-url: ${{ steps.push.outputs.pull-request-url }}
     steps:
+      - name: Load secrets from AWS
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: AGENT_APP_PRIVATE_KEY,APPLY_APP_PRIVATE_KEY
+
       - name: Check settings
         id: settings
         env:
           APPLY_CLIENT_ID: ${{ inputs.apply-client-id || vars.APPLY_APP_CLIENT_ID }}
-          HAS_APPLY_KEY: ${{ secrets.APPLY_APP_PRIVATE_KEY != '' }}
+          HAS_APPLY_KEY: ${{ (secrets.APPLY_APP_PRIVATE_KEY || env.APPLY_APP_PRIVATE_KEY) != '' }}
           APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
-          HAS_APP_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY != '' }}
+          HAS_APP_KEY: ${{ (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) != '' }}
           MIN_RISK: ${{ inputs.resolve-human-min-risk }}
         run: |
           set -euo pipefail
@@ -312,6 +396,14 @@ jobs:
             echo '::error::resolve-conflicts needs a GitHub App (agent-client-id and AGENT_APP_PRIVATE_KEY, or the apply App) to push the resolution.'
             exit 1
           fi
+
+      - name: Clear secrets from AWS
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: |
+          {
+            echo 'AGENT_APP_PRIVATE_KEY='
+            echo 'APPLY_APP_PRIVATE_KEY='
+          } >> "$GITHUB_ENV"
 
       # The inspected target commit, never a branch the agent could move before the checks: the merge commit must have
       # exactly the inspected target and source as parents.
@@ -329,7 +421,7 @@ jobs:
 
       - name: Build the resolution prompt
         id: prompt
-        uses: fbrissi/github-actions/actions/branch-update@v2
+        uses: fbrissi/github-actions/actions/branch-update@v3
         with:
           command: resolve-prompt
           source: ${{ inputs.source }}
@@ -338,10 +430,19 @@ jobs:
           reason: ${{ needs.inspect.outputs.reason }}
           workflows-permission: ${{ inputs.app-token-permission-workflows }}
 
+      - name: Load secrets from AWS
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
+
       - name: Resolve the update
         id: agent
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/ai-harness@v2
+        uses: fbrissi/github-actions/actions/ai-harness@v3
         with:
           harness: ${{ inputs.harness || vars.AI_HARNESS || 'claude' }}
           prompt: ${{ steps.prompt.outputs.prompt }}
@@ -353,19 +454,37 @@ jobs:
           claude-effort: ${{ inputs.claude-effort || vars.CLAUDE_EFFORT_BRANCH_UPDATE || vars.CLAUDE_EFFORT }}
           rtk: ${{ vars.AI_RTK || 'true' }}
           timeout-minutes: ${{ inputs.timeout-minutes }}
-          openai-api-key: ${{ secrets.OPEN_AI_TOKEN }}
-          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          openai-api-key: ${{ secrets.OPEN_AI_TOKEN || env.OPEN_AI_TOKEN }}
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY }}
+          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN }}
           github-token: ${{ github.token }}
+
+      - name: Clear secrets from AWS
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: |
+          {
+            echo 'ANTHROPIC_API_KEY='
+            echo 'CLAUDE_CODE_OAUTH_TOKEN='
+            echo 'OPEN_AI_TOKEN='
+          } >> "$GITHUB_ENV"
 
       - name: Read the resolution
         id: decide
         if: ${{ steps.agent.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/branch-update@v2
+        uses: fbrissi/github-actions/actions/branch-update@v3
         with:
           command: resolve-decide
           output-file: ${{ steps.agent.outputs.output-file }}
           human-min-risk: ${{ inputs.resolve-human-min-risk }}
+
+      - name: Load secrets from AWS
+        if: ${{ success() && (steps.decide.outputs.resolution == 'resolved') && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: AGENT_APP_PRIVATE_KEY,APPLY_APP_PRIVATE_KEY
 
       - name: Generate GitHub App token
         id: app-token
@@ -373,10 +492,18 @@ jobs:
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ steps.settings.outputs.app == 'apply' && (inputs.apply-client-id || vars.APPLY_APP_CLIENT_ID) || (inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID) }}
-          private-key: ${{ steps.settings.outputs.app == 'apply' && secrets.APPLY_APP_PRIVATE_KEY || secrets.AGENT_APP_PRIVATE_KEY }}
+          private-key: ${{ steps.settings.outputs.app == 'apply' && (secrets.APPLY_APP_PRIVATE_KEY || env.APPLY_APP_PRIVATE_KEY) || (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) }}
           permission-contents: write
           permission-pull-requests: write
           permission-workflows: ${{ inputs.app-token-permission-workflows }}
+
+      - name: Clear secrets from AWS
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: |
+          {
+            echo 'AGENT_APP_PRIVATE_KEY='
+            echo 'APPLY_APP_PRIVATE_KEY='
+          } >> "$GITHUB_ENV"
 
       - name: Save the agent report
         id: report
@@ -391,7 +518,7 @@ jobs:
       - name: Push the resolution
         id: push
         if: ${{ steps.decide.outputs.resolution == 'resolved' }}
-        uses: fbrissi/github-actions/actions/branch-update@v2
+        uses: fbrissi/github-actions/actions/branch-update@v3
         with:
           command: resolve-push
           github-token: ${{ steps.app-token.outputs.token }}

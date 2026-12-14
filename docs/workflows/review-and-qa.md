@@ -47,7 +47,7 @@ on:
 permissions: {}
 jobs:
   join:
-    uses: fbrissi/github-actions/.github/workflows/quality-join.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/quality-join.yml@v3
     permissions:
       actions: write
       checks: read
@@ -68,11 +68,12 @@ on:
 permissions: {}
 jobs:
   qa:
-    uses: fbrissi/github-actions/.github/workflows/qa.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/qa.yml@v3
     permissions:
       actions: write
       checks: write
       contents: read
+      id-token: write
       pull-requests: write
     with:
       pr-number: ${{ inputs.pr_number }}
@@ -105,7 +106,7 @@ jobs:
       group: quality-join-${{ github.repository }}-${{ inputs.pr_number }}
       cancel-in-progress: false
     steps:
-      - uses: fbrissi/github-actions/actions/pr-gate@v2
+      - uses: fbrissi/github-actions/actions/pr-gate@v3
         with:
           command: quality-join
           pr-number: ${{ inputs.pr_number }}
@@ -124,7 +125,9 @@ and the last matching pattern decides; QA runs only when a changed file, either 
 `ignore-authors`, `review-check-name` (`Code Review`), `qa-workflow` (`qa.yml`, the caller's file name), and
 `review-workflow` (`code-review.yml`); `prompt` (it must keep the `qa-result:` last line) and `instructions`;
 `environment`, `timeout-minutes` (`40`), and `job-timeout-minutes` (`55`); and `harness`, the model inputs,
-`agent-client-id`, `runs-on`, and the dependency inputs as in [Code Review](code-review.md#inputs). Secrets are those of
+`agent-client-id`, `runs-on`, the dependency inputs, and `aws-role-to-assume`, `aws-region`, and `secrets-id`
+([Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager)) as in
+[Code Review](code-review.md#inputs). Secrets are those of
 [Code Review](code-review.md#secrets) plus the optional [`RUNTIME_ENV`](../delivery/runtime-environment.md). The agent App needs `Contents`
 and `Checks: Read`, and `Issues` and `Pull requests: Read and write`: the agent gets a read-only token, and the write
 token that links its evidence is created in a separate job on a fresh runner that runs no repository code. Output: `result` (`approved`, `changes-required`, `skipped`, or `none`).

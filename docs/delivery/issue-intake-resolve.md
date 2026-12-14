@@ -58,9 +58,10 @@ permissions: {}
 
 jobs:
   intake:
-    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v3
     permissions:
       contents: read
+      id-token: write
     with:
       task: issue-intake
       requested-by: ${{ inputs.requested_by }}
@@ -102,9 +103,10 @@ permissions: {}
 jobs:
   resolve:
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.label.name == 'ai:resolve' }}
-    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v3
     permissions:
       contents: read
+      id-token: write
     with:
       task: issue-resolve
       issue: ${{ inputs.issue || github.event.issue.number }}

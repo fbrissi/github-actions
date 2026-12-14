@@ -57,9 +57,10 @@ permissions: {}
 
 jobs:
   dependency-update:
-    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v2
+    uses: fbrissi/github-actions/.github/workflows/ai-task.yml@v3
     permissions:
       contents: read
+      id-token: write
     with:
       task: dependency-update
       requested-by: ${{ inputs.requested_by }}
