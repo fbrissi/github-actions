@@ -125,7 +125,7 @@ and the last matching pattern decides; QA runs only when a changed file, either 
 `ignore-authors`, `review-check-name` (`Code Review`), `qa-workflow` (`qa.yml`, the caller's file name), and
 `review-workflow` (`code-review.yml`); `prompt` (it must keep the `qa-result:` last line) and `instructions`;
 `environment`, `timeout-minutes` (`40`), and `job-timeout-minutes` (`55`); and `harness`, the model inputs,
-`agent-client-id`, `runs-on`, the dependency inputs, and `aws-role-to-assume`, `aws-region`, and `secrets-id`
+`agent-client-id`, `runs-on`, the dependency inputs, and `aws-role-to-assume`, `aws-region`, `secrets-id`, and `secrets-map`
 ([Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager)) as in
 [Code Review](code-review.md#inputs). Secrets are those of
 [Code Review](code-review.md#secrets) plus the optional [`RUNTIME_ENV`](../delivery/runtime-environment.md). The agent App needs `Contents`

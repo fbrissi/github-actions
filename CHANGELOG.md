@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.1.0
+
+- **aws-secrets:** new optional `map` input, newline-separated `TARGET=SOURCE` lines. Exporting key TARGET reads the
+  JSON key SOURCE, so the exported name stays the one the workflow reads (`env.TARGET`) while the value comes from
+  another key; keys without a line read their own name, and lines for keys the step does not export are ignored. Both
+  names must match `^[A-Z][A-Z0-9_]*$` and a TARGET can appear once; an invalid line fails the step before the secret
+  is read and is reported by line number only. A SOURCE missing from the secret is skipped like a missing key.
+- **Secrets from AWS Secrets Manager:** every workflow with `secrets-id` takes `secrets-map` (default `""`) and passes
+  it to each of its `aws-secrets` steps; `branch-update-command` passes it on to `branch-update`. One JSON secret per
+  organization can now mirror that organization's GitHub secret names, and a caller that feeds another secret into a
+  workflow secret (`AGENT_APP_PRIVATE_KEY: ${{ secrets.AUTO_MERGE_APP_PRIVATE_KEY }}`) says the same with
+  `AGENT_APP_PRIVATE_KEY=AUTO_MERGE_APP_PRIVATE_KEY`. Empty keeps v3.0.0 behavior. See
+  [One secret per organization and `secrets-map`](docs/configuration.md#one-secret-per-organization-and-secrets-map).
+
 ## v3.0.0
 
 **Breaking: callers must grant `id-token: write`, and the internal references moved to `@v3`.** Every reusable
