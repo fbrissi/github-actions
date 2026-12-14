@@ -131,6 +131,7 @@ jobs:
 | `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC to read `secrets-id`; the caller job needs `id-token: write`. See [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager). |
 | `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
 | `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
+| `secrets-map` | `""` | `TARGET=SOURCE` lines: which key of the JSON secret feeds each workflow secret; unmapped secrets use their own name. See [Secrets from AWS Secrets Manager](../configuration.md#one-secret-per-organization-and-secrets-map). |
 
 Secret: `AGENT_APP_PRIVATE_KEY` (or the `secrets-id` key of the same name). The caller grants only `id-token: write`: the App token (`actions`,
 `issues`, and `pull-requests` write) dispatches the stage, edits the handoff, and posts the reactions and replies, so

@@ -121,6 +121,7 @@ accepts these inputs:
 | `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC. |
 | `aws-region` | `us-east-1` | Region of the role session and of the secret. |
 | `secrets-id` | `""` | Secrets Manager secret ID or ARN; its value is one JSON object. |
+| `secrets-map` | `""` | `TARGET=SOURCE` lines: which key of the JSON secret feeds each workflow secret; unmapped secrets use their own name. |
 
 With both `aws-role-to-assume` and `secrets-id` set, a key is in the job environment exactly for the steps that would
 get it as a GitHub secret: [`aws-secrets`](../actions/aws-secrets/README.md) exports it (masked) right before the step,
@@ -146,6 +147,54 @@ jobs:
       secrets-id: ${{ vars.AI_SECRETS_ID }}
     # No secrets: block; any GitHub secret still passed here wins over the AWS key of the same name.
 ```
+
+### One secret per organization and `secrets-map`
+
+Keep one JSON secret per organization (or per repository), with keys named exactly like that organization's GitHub
+secrets, for example:
+
+- `ci/fbrissi`: `AGENT_APP_PRIVATE_KEY`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPEN_AI_TOKEN`.
+- `ci/oliblish-dev`: `AGENT_APP_PRIVATE_KEY`, `AUTO_MERGE_APP_PRIVATE_KEY`, `BRANCH_UPDATE_APP_PRIVATE_KEY`,
+  `SECRETS_APP_PRIVATE_KEY`, and the model tokens.
+
+A caller that feeds a different organization secret into a workflow secret today, such as
+`AGENT_APP_PRIVATE_KEY: ${{ secrets.AUTO_MERGE_APP_PRIVATE_KEY }}`, says the same in AWS mode with `secrets-map`:
+newline-separated `TARGET=SOURCE` lines, where TARGET is the workflow secret (the name the workflow reads) and SOURCE
+the JSON key that feeds it. Secrets without a line read the key of their own name. Each load step uses only the lines
+of the keys it exports, so one map serves the whole workflow; every line is still validated (both names
+`^[A-Z][A-Z0-9_]*$`, one line per TARGET), and a missing SOURCE is skipped like a missing key.
+
+```yaml
+jobs:
+  fix:
+    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v3
+    permissions:
+      checks: write
+      id-token: write
+      issues: read
+      pull-requests: read
+    with:
+      pr-number: ${{ inputs.pr_number }}
+      aws-role-to-assume: ${{ vars.AI_SECRETS_ROLE_ARN }}
+      secrets-id: ci/oliblish-dev
+      secrets-map: |
+        AGENT_APP_PRIVATE_KEY=AUTO_MERGE_APP_PRIVATE_KEY
+
+  update:
+    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v3
+    permissions:
+      contents: write
+      id-token: write
+      pull-requests: write
+    with:
+      target: release/1.2
+      aws-role-to-assume: ${{ vars.AI_SECRETS_ROLE_ARN }}
+      secrets-id: ci/oliblish-dev
+      secrets-map: |
+        APPLY_APP_PRIVATE_KEY=BRANCH_UPDATE_APP_PRIVATE_KEY
+```
+
+`branch-update-command.yml` passes `secrets-map` on to `branch-update.yml`.
 
 ### Keys
 
