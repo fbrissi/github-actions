@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: fbrissi/github-actions/actions/terraform-cloud-wait@v2
+      - uses: fbrissi/github-actions/actions/terraform-cloud-wait@v3
         with:
           organization: my-org
           workspace: my-workspace

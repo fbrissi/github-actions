@@ -118,6 +118,26 @@ on:
         required: false
         type: string
         default: ""
+      aws-role-to-assume:
+        description: >-
+          AWS IAM role ARN assumed through GitHub OIDC to read `secrets-id`. With `secrets-id`, each job that needs a
+          credential loads it from AWS Secrets Manager; a GitHub secret of the same name still wins. Empty uses only
+          GitHub secrets.
+        required: false
+        type: string
+        default: ""
+      aws-region:
+        description: AWS region of the role session and of `secrets-id`.
+        required: false
+        type: string
+        default: us-east-1
+      secrets-id:
+        description: >-
+          AWS Secrets Manager secret ID or ARN holding a JSON object whose keys are named like this workflow's secrets
+          (for example `AGENT_APP_PRIVATE_KEY`). Each job exports only the keys it uses. Empty uses only GitHub secrets.
+        required: false
+        type: string
+        default: ""
     secrets:
       AGENT_APP_PRIVATE_KEY:
         description: Private key of the optional GitHub App.
@@ -135,11 +155,11 @@ on:
         description: Google OAuth client ID, when it is kept as a secret instead of an input or variable.
         required: false
       GOOGLE_DRIVE_CLIENT_SECRET:
-        description: Google OAuth client secret of the Drive app.
-        required: true
+        description: Google OAuth client secret of the Drive app. Required here or as a `secrets-id` key.
+        required: false
       GOOGLE_DRIVE_REFRESH_TOKEN:
-        description: OAuth refresh token with the `drive.file` scope.
-        required: true
+        description: OAuth refresh token with the `drive.file` scope. Required here or as a `secrets-id` key.
+        required: false
       GOOGLE_API_KEY:
         description: Optional Google API key that lists a public Drive music folder.
         required: false
@@ -163,7 +183,7 @@ jobs:
     steps:
       - name: Build platform matrix
         id: matrix
-        uses: fbrissi/github-actions/actions/social-content@v2
+        uses: fbrissi/github-actions/actions/social-content@v3
         with:
           command: matrix
           platforms: ${{ inputs.platforms }}
@@ -174,6 +194,7 @@ jobs:
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
+      id-token: write
       issues: write
     timeout-minutes: ${{ inputs.job-timeout-minutes }}
     environment:
@@ -187,15 +208,24 @@ jobs:
       group: fbrissi-social-content-generate-${{ github.repository }}-${{ matrix.platform }}
       cancel-in-progress: false
     steps:
+      - name: Load secrets from AWS
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: AGENT_APP_PRIVATE_KEY,ANTHROPIC_API_KEY,AZURE_SPEECH_KEY,CLAUDE_CODE_OAUTH_TOKEN,GOOGLE_API_KEY,GOOGLE_DRIVE_CLIENT_ID,GOOGLE_DRIVE_CLIENT_SECRET,GOOGLE_DRIVE_REFRESH_TOKEN,OPEN_AI_TOKEN,SLACK_BOT_TOKEN
+
       - name: Check settings
         id: settings
         env:
           HARNESS: ${{ inputs.harness || vars.AI_HARNESS }}
           OPENCODE_MODEL: ${{ inputs.opencode-model || vars.OPENCODE_MODEL_SOCIAL_CONTENT_GENERATE || vars.OPENCODE_MODEL }}
           APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
-          HAS_APP_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY != '' }}
-          HAS_CLAUDE_CREDENTIAL: ${{ secrets.ANTHROPIC_API_KEY != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
-          HAS_DRIVE_CLIENT_ID: ${{ inputs.google-drive-client-id != '' || vars.GOOGLE_DRIVE_CLIENT_ID != '' || secrets.GOOGLE_DRIVE_CLIENT_ID != '' }}
+          HAS_APP_KEY: ${{ (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) != '' }}
+          HAS_CLAUDE_CREDENTIAL: ${{ (secrets.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY) != '' || (secrets.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN) != '' }}
+          HAS_DRIVE_CLIENT_ID: ${{ inputs.google-drive-client-id != '' || vars.GOOGLE_DRIVE_CLIENT_ID != '' || (secrets.GOOGLE_DRIVE_CLIENT_ID || env.GOOGLE_DRIVE_CLIENT_ID) != '' }}
           PLATFORM: ${{ matrix.platform }}
           VIDEO: ${{ inputs.video }}
           EXTRA_SKILLS: ${{ inputs.extra-skills }}
@@ -249,9 +279,13 @@ jobs:
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
-          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
           permission-contents: read
           permission-issues: write
+
+      - name: Clear app private key
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v7
         with:
@@ -263,7 +297,7 @@ jobs:
 
       - name: Build agent prompt
         id: prompt
-        uses: fbrissi/github-actions/actions/social-content@v2
+        uses: fbrissi/github-actions/actions/social-content@v3
         with:
           command: prompt
           mode: generate
@@ -276,7 +310,7 @@ jobs:
 
       - name: Install media tools
         if: ${{ steps.settings.outputs.video == 'true' }}
-        uses: fbrissi/github-actions/actions/social-content@v2
+        uses: fbrissi/github-actions/actions/social-content@v3
         with:
           command: setup-media-tools
 
@@ -298,13 +332,13 @@ jobs:
       - name: Run ${{ matrix.platform }}-content agent
         id: agent
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/ai-harness@v2
+        uses: fbrissi/github-actions/actions/ai-harness@v3
         env:
-          GOOGLE_DRIVE_CLIENT_ID: ${{ inputs.google-drive-client-id || vars.GOOGLE_DRIVE_CLIENT_ID || secrets.GOOGLE_DRIVE_CLIENT_ID }}
-          GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
-          GOOGLE_DRIVE_REFRESH_TOKEN: ${{ secrets.GOOGLE_DRIVE_REFRESH_TOKEN }}
-          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-          AZURE_SPEECH_KEY: ${{ secrets.AZURE_SPEECH_KEY }}
+          GOOGLE_DRIVE_CLIENT_ID: ${{ inputs.google-drive-client-id || vars.GOOGLE_DRIVE_CLIENT_ID || (secrets.GOOGLE_DRIVE_CLIENT_ID || env.GOOGLE_DRIVE_CLIENT_ID) }}
+          GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET || env.GOOGLE_DRIVE_CLIENT_SECRET }}
+          GOOGLE_DRIVE_REFRESH_TOKEN: ${{ secrets.GOOGLE_DRIVE_REFRESH_TOKEN || env.GOOGLE_DRIVE_REFRESH_TOKEN }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY || env.GOOGLE_API_KEY }}
+          AZURE_SPEECH_KEY: ${{ secrets.AZURE_SPEECH_KEY || env.AZURE_SPEECH_KEY }}
           AZURE_SPEECH_REGION: ${{ inputs.azure-speech-region || vars.AZURE_SPEECH_REGION }}
         with:
           harness: ${{ steps.settings.outputs.harness }}
@@ -320,9 +354,9 @@ jobs:
           claude-effort: ${{ inputs.claude-effort || vars.CLAUDE_EFFORT_SOCIAL_CONTENT_GENERATE || vars.CLAUDE_EFFORT }}
           rtk: ${{ vars.AI_RTK || 'true' }}
           timeout-minutes: ${{ inputs.timeout-minutes }}
-          openai-api-key: ${{ secrets.OPEN_AI_TOKEN }}
-          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          openai-api-key: ${{ secrets.OPEN_AI_TOKEN || env.OPEN_AI_TOKEN }}
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY }}
+          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN }}
           github-token: ${{ steps.app-token.outputs.token || github.token }}
 
       - name: Save media cache
@@ -337,7 +371,7 @@ jobs:
       - name: Fetch review scripts
         id: skills
         if: ${{ !cancelled() }}
-        uses: fbrissi/github-actions/actions/social-content@v2
+        uses: fbrissi/github-actions/actions/social-content@v3
         with:
           command: fetch-skills
           skills: social-review copy-guard
@@ -346,11 +380,11 @@ jobs:
       - name: Open missing review issue
         id: open
         if: ${{ !cancelled() && steps.skills.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/social-content@v2
+        uses: fbrissi/github-actions/actions/social-content@v3
         env:
-          GOOGLE_DRIVE_CLIENT_ID: ${{ inputs.google-drive-client-id || vars.GOOGLE_DRIVE_CLIENT_ID || secrets.GOOGLE_DRIVE_CLIENT_ID }}
-          GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
-          GOOGLE_DRIVE_REFRESH_TOKEN: ${{ secrets.GOOGLE_DRIVE_REFRESH_TOKEN }}
+          GOOGLE_DRIVE_CLIENT_ID: ${{ inputs.google-drive-client-id || vars.GOOGLE_DRIVE_CLIENT_ID || (secrets.GOOGLE_DRIVE_CLIENT_ID || env.GOOGLE_DRIVE_CLIENT_ID) }}
+          GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET || env.GOOGLE_DRIVE_CLIENT_SECRET }}
+          GOOGLE_DRIVE_REFRESH_TOKEN: ${{ secrets.GOOGLE_DRIVE_REFRESH_TOKEN || env.GOOGLE_DRIVE_REFRESH_TOKEN }}
         with:
           command: open-review
           github-token: ${{ steps.app-token.outputs.token || github.token }}
@@ -365,9 +399,9 @@ jobs:
       # Opt-in: one Slack message per review issue of this run; without SLACK_BOT_TOKEN it only logs that it is off.
       - name: Notify Slack
         if: ${{ !cancelled() && steps.open.outcome == 'success' && (inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL) != '' }}
-        uses: fbrissi/github-actions/actions/social-content@v2
+        uses: fbrissi/github-actions/actions/social-content@v3
         env:
-          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN || env.SLACK_BOT_TOKEN }}
         with:
           command: notify-review
           github-token: ${{ steps.app-token.outputs.token || github.token }}

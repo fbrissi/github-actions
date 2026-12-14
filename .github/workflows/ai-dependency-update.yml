@@ -32,6 +32,7 @@ jobs:
     uses: ./.github/workflows/ai-task.yml
     permissions:
       contents: read
+      id-token: write
     with:
       task: dependency-update
       requested-by: ${{ inputs.requested_by }}

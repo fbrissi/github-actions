@@ -137,6 +137,26 @@ on:
         required: false
         type: boolean
         default: false
+      aws-role-to-assume:
+        description: >-
+          AWS IAM role ARN assumed through GitHub OIDC to read `secrets-id`. With `secrets-id`, each job that needs a
+          credential loads it from AWS Secrets Manager; a GitHub secret of the same name still wins. Empty uses only
+          GitHub secrets.
+        required: false
+        type: string
+        default: ""
+      aws-region:
+        description: AWS region of the role session and of `secrets-id`.
+        required: false
+        type: string
+        default: us-east-1
+      secrets-id:
+        description: >-
+          AWS Secrets Manager secret ID or ARN holding a JSON object whose keys are named like this workflow's secrets
+          (for example `AGENT_APP_PRIVATE_KEY`). Each job exports only the keys it uses. Empty uses only GitHub secrets.
+        required: false
+        type: string
+        default: ""
     secrets:
       AGENT_APP_PRIVATE_KEY:
         description: Private key of the review GitHub App.
@@ -263,10 +283,20 @@ jobs:
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
+      id-token: write
     timeout-minutes: ${{ inputs.job-timeout-minutes }}
     environment:
       name: ${{ inputs.environment }}
     steps:
+      - name: Load secrets from AWS
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: AGENT_APP_PRIVATE_KEY,ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
+
       - name: Resolve review settings
         id: settings
         env:
@@ -277,7 +307,7 @@ jobs:
           APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID || inputs.agent-app-id || vars.AGENT_APP_ID }}
           SKILL_SOURCE: ${{ inputs.review-skill-source }}
           PR_NUMBER: ${{ needs.start-review.outputs.pr_number }}
-          HAS_APP_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY != '' }}
+          HAS_APP_KEY: ${{ (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) != '' }}
         run: |
           set -euo pipefail
           harness="${HARNESS:-claude}"
@@ -342,10 +372,14 @@ jobs:
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID || inputs.agent-app-id || vars.AGENT_APP_ID }}
-          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
           permission-contents: read
           permission-issues: read
           permission-pull-requests: write
+
+      - name: Clear app private key
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v7
         with:
@@ -441,7 +475,7 @@ jobs:
 
       # The published-review check below uses `gh api --slurp`.
       - name: Setup GitHub CLI
-        uses: fbrissi/github-actions/actions/setup-gh@v2
+        uses: fbrissi/github-actions/actions/setup-gh@v3
         with:
           min-version: 2.48.0
 
@@ -451,7 +485,7 @@ jobs:
 
       - name: Run AI review
         id: review
-        uses: fbrissi/github-actions/actions/ai-harness@v2
+        uses: fbrissi/github-actions/actions/ai-harness@v3
         with:
           harness: ${{ steps.settings.outputs.harness }}
           prompt: ${{ steps.settings.outputs.prompt }}
@@ -467,9 +501,9 @@ jobs:
           skills-ref: ${{ inputs.ai-skills-ref }}
           skills-local-dir: ${{ steps.base-skills.outputs.dir }}
           timeout-minutes: ${{ inputs.timeout-minutes }}
-          openai-api-key: ${{ secrets.OPEN_AI_TOKEN }}
-          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          openai-api-key: ${{ secrets.OPEN_AI_TOKEN || env.OPEN_AI_TOKEN }}
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY }}
+          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN }}
           github-token: ${{ steps.app-token.outputs.token }}
 
       - name: Verify published review
@@ -516,7 +550,17 @@ jobs:
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       checks: write
+      id-token: write
     steps:
+      - name: Load secrets from AWS
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: AGENT_APP_PRIVATE_KEY
+
       - uses: actions/github-script@v9
         env:
           REVIEW_RESULT: ${{ needs.review.result }}
@@ -550,14 +594,18 @@ jobs:
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID || inputs.agent-app-id || vars.AGENT_APP_ID }}
-          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
           permission-issues: read
           permission-pull-requests: write
+
+      - name: Clear app private key
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - name: Hand off a failed review
         if: ${{ needs.review.result != 'success' && steps.app-token.outcome == 'success' }}
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/ai-delivery@v2
+        uses: fbrissi/github-actions/actions/ai-delivery@v3
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}

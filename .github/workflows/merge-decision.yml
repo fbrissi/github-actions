@@ -188,6 +188,26 @@ on:
         required: false
         type: number
         default: 20
+      aws-role-to-assume:
+        description: >-
+          AWS IAM role ARN assumed through GitHub OIDC to read `secrets-id`. With `secrets-id`, each job that needs a
+          credential loads it from AWS Secrets Manager; a GitHub secret of the same name still wins. Empty uses only
+          GitHub secrets.
+        required: false
+        type: string
+        default: ""
+      aws-region:
+        description: AWS region of the role session and of `secrets-id`.
+        required: false
+        type: string
+        default: us-east-1
+      secrets-id:
+        description: >-
+          AWS Secrets Manager secret ID or ARN holding a JSON object whose keys are named like this workflow's secrets
+          (for example `AGENT_APP_PRIVATE_KEY`). Each job exports only the keys it uses. Empty uses only GitHub secrets.
+        required: false
+        type: string
+        default: ""
     secrets:
       AGENT_APP_PRIVATE_KEY:
         description: Private key of the merge GitHub App.
@@ -237,7 +257,7 @@ jobs:
     steps:
       - name: Check gates
         id: gate
-        uses: fbrissi/github-actions/actions/pr-gate@v2
+        uses: fbrissi/github-actions/actions/pr-gate@v3
         with:
           command: merge-gate
           pr-number: ${{ inputs.pr-number }}
@@ -263,12 +283,22 @@ jobs:
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
+      id-token: write
     timeout-minutes: ${{ inputs.job-timeout-minutes }}
     environment:
       name: ${{ inputs.environment }}
     outputs:
       human_approval: ${{ steps.outcome.outputs.human_approval }}
     steps:
+      - name: Load secrets from AWS
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: AGENT_APP_PRIVATE_KEY,ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
+
       - name: Resolve decision settings
         id: settings
         env:
@@ -287,7 +317,7 @@ jobs:
           RISK_APPROVALS: ${{ needs.gate.outputs.risk_approvals }}
           BASE_REF: ${{ needs.gate.outputs.base_ref }}
           HOLD_LABELS: ${{ inputs.hold-labels }}
-          HAS_APP_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY != '' }}
+          HAS_APP_KEY: ${{ (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) != '' }}
         run: |
           set -euo pipefail
           harness="${HARNESS:-claude}"
@@ -357,15 +387,19 @@ jobs:
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
-          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
           permission-checks: read
           permission-contents: ${{ inputs.auto-merge && 'write' || 'read' }}
           permission-issues: read
           permission-pull-requests: write
           permission-statuses: read
 
+      - name: Clear app private key
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
+
       - name: Setup GitHub CLI
-        uses: fbrissi/github-actions/actions/setup-gh@v2
+        uses: fbrissi/github-actions/actions/setup-gh@v3
 
       # The pull request's base.sha only moves when its head is pushed, so a profile change on the base branch after
       # that would be missed: read the current tip of the base branch instead.
@@ -414,7 +448,7 @@ jobs:
 
       - name: Run merge decision
         id: decide
-        uses: fbrissi/github-actions/actions/ai-harness@v2
+        uses: fbrissi/github-actions/actions/ai-harness@v3
         with:
           harness: ${{ steps.settings.outputs.harness }}
           prompt: ${{ steps.settings.outputs.prompt }}
@@ -431,9 +465,9 @@ jobs:
           skills-local-dir: ${{ steps.base-skills.outputs.dir }}
           agents: ${{ inputs.agents }}
           timeout-minutes: ${{ inputs.timeout-minutes }}
-          openai-api-key: ${{ secrets.OPEN_AI_TOKEN }}
-          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          openai-api-key: ${{ secrets.OPEN_AI_TOKEN || env.OPEN_AI_TOKEN }}
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY }}
+          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN }}
           github-token: ${{ steps.app-token.outputs.token }}
 
       # merge-risk ends with `merge-risk-result: merged | held | not-evaluated`. Only a real decision marks the head as
@@ -441,7 +475,7 @@ jobs:
       - name: Read decision
         id: outcome
         if: ${{ always() && steps.app-token.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/pr-gate@v2
+        uses: fbrissi/github-actions/actions/pr-gate@v3
         with:
           command: merge-outcome
           output-file: ${{ steps.decide.outputs.output-file }}
@@ -451,7 +485,7 @@ jobs:
       # approval dispatches the decision again, and it must run on the same head.
       - name: Record decision
         if: ${{ always() && (steps.outcome.outputs.result == 'merged' || steps.outcome.outputs.result == 'held') && steps.outcome.outputs.human_approval != 'required' }}
-        uses: fbrissi/github-actions/actions/pr-gate@v2
+        uses: fbrissi/github-actions/actions/pr-gate@v3
         with:
           command: merge-record
           github-token: ${{ steps.app-token.outputs.token }}
@@ -462,7 +496,7 @@ jobs:
       # dependent issues of the milestone start only after it merges.
       - name: Hand off a held pull request
         if: ${{ always() && steps.outcome.outputs.result == 'held' && steps.outcome.outputs.human_approval != 'required' }}
-        uses: fbrissi/github-actions/actions/ai-delivery@v2
+        uses: fbrissi/github-actions/actions/ai-delivery@v3
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}
@@ -476,7 +510,7 @@ jobs:
 
       - name: Hand off an undecided pull request
         if: ${{ always() && steps.outcome.outputs.result == 'not-evaluated' }}
-        uses: fbrissi/github-actions/actions/ai-delivery@v2
+        uses: fbrissi/github-actions/actions/ai-delivery@v3
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}
@@ -492,23 +526,37 @@ jobs:
     needs: gate
     if: ${{ inputs.request-human-review && needs.gate.outputs.request_review == 'true' }}
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
-    permissions: {}
+    permissions:
+      id-token: write
     timeout-minutes: 5
     environment:
       name: ${{ inputs.environment }}
     steps:
+      - name: Load secrets from AWS
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: AGENT_APP_PRIVATE_KEY
+
       - name: Generate GitHub App token
         id: app-token
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
-          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
           permission-issues: read
           permission-pull-requests: write
 
+      - name: Clear app private key
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
+
       # Asks the person who started the flow once per pull request; their approval dispatches the decision again.
       - name: Request review from the requester
-        uses: fbrissi/github-actions/actions/ai-delivery@v2
+        uses: fbrissi/github-actions/actions/ai-delivery@v3
         with:
           command: request-review
           github-token: ${{ steps.app-token.outputs.token }}
@@ -521,22 +569,36 @@ jobs:
     needs: [gate, decide]
     if: ${{ always() && inputs.request-human-review && needs.decide.outputs.human_approval == 'required' }}
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
-    permissions: {}
+    permissions:
+      id-token: write
     timeout-minutes: 5
     environment:
       name: ${{ inputs.environment }}
     steps:
+      - name: Load secrets from AWS
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: AGENT_APP_PRIVATE_KEY
+
       - name: Generate GitHub App token
         id: app-token
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
-          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
           permission-issues: read
           permission-pull-requests: write
 
+      - name: Clear app private key
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
+
       - name: Request review from the requester
-        uses: fbrissi/github-actions/actions/ai-delivery@v2
+        uses: fbrissi/github-actions/actions/ai-delivery@v3
         with:
           command: request-review
           github-token: ${{ steps.app-token.outputs.token }}
@@ -551,24 +613,38 @@ jobs:
     needs: gate
     if: ${{ needs.gate.outputs.handoff == 'true' }}
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
-    permissions: {}
+    permissions:
+      id-token: write
     timeout-minutes: 5
     environment:
       name: ${{ inputs.environment }}
     steps:
+      - name: Load secrets from AWS
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: AGENT_APP_PRIVATE_KEY
+
       - name: Generate GitHub App token
         id: app-token
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
-          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
           permission-issues: read
           permission-pull-requests: write
+
+      - name: Clear app private key
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       # Every other gate passed and no fix pass is queued, so nothing else resolves the threads. One open handoff per
       # pull request; resuming decides again.
       - name: Hand off to the requester
-        uses: fbrissi/github-actions/actions/ai-delivery@v2
+        uses: fbrissi/github-actions/actions/ai-delivery@v3
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}
@@ -584,20 +660,34 @@ jobs:
     needs: gate
     if: ${{ needs.gate.outputs.repair == 'fix' || needs.gate.outputs.repair == 'handoff' }}
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
-    permissions: {}
+    permissions:
+      id-token: write
     timeout-minutes: 5
     environment:
       name: ${{ inputs.environment }}
     steps:
+      - name: Load secrets from AWS
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          keys: AGENT_APP_PRIVATE_KEY
+
       - name: Generate GitHub App token
         id: app-token
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
-          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
           permission-actions: ${{ needs.gate.outputs.repair == 'fix' && 'write' || 'read' }}
           permission-issues: read
           permission-pull-requests: write
+
+      - name: Clear app private key
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       # Conflicts and red CI get a fix pass: it merges the base and repairs the checks, and its push runs the checks,
       # the review, and QA again, whose join dispatches the decision again. An App without Actions write hands off.
@@ -621,7 +711,7 @@ jobs:
 
       - name: Hand off to the requester
         if: ${{ needs.gate.outputs.repair == 'handoff' || steps.dispatch.outcome == 'failure' }}
-        uses: fbrissi/github-actions/actions/ai-delivery@v2
+        uses: fbrissi/github-actions/actions/ai-delivery@v3
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}

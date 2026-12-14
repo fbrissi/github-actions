@@ -12,12 +12,21 @@ const job = text.slice(text.indexOf('\n  resolve:\n'), text.indexOf('\n  conclud
 
 describe('branch-update resolve job', () => {
   it('runs the agent with read permissions and no persisted credentials', () => {
-    assert.match(job, /permissions:\n\s+contents: read\n\s+pull-requests: read/);
+    assert.match(job, /permissions:\n\s+contents: read\n\s+id-token: write\n\s+pull-requests: read/);
     assert.match(job, /persist-credentials: false/);
     assert.match(job, /ref: \$\{\{ needs\.inspect\.outputs\.target-sha \}\}/);
     const agent = job.slice(job.indexOf('name: Resolve the update'), job.indexOf('name: Read the resolution'));
     assert.match(agent, /github-token: \$\{\{ github\.token \}\}/);
     assert.doesNotMatch(agent, /app-token|APP_PRIVATE_KEY/);
+  });
+
+  it('keeps the App keys loaded from AWS out of the environment while the agent runs', () => {
+    const agent = job.indexOf('name: Resolve the update');
+    const cleared = job.indexOf('name: Clear app private keys before the agent');
+    const reload = job.indexOf('name: Load app private keys from AWS');
+    assert.ok(job.indexOf('name: Check settings') < cleared && cleared < agent, 'cleared after the settings check');
+    assert.ok(agent < reload && reload < job.indexOf('create-github-app-token'), 'loaded again only for the token');
+    assert.match(job.slice(reload, job.indexOf('create-github-app-token')), /if: \$\{\{ steps\.decide\.outputs\.resolution == 'resolved' && inputs\.aws-role-to-assume != '' && inputs\.secrets-id != '' \}\}/);
   });
 
   it('creates the App token after the agent, with workflows write only when the caller allows it', () => {
