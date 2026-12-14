@@ -203,3 +203,69 @@ describe('aws-secrets.sh rejection', () => {
     assert.equal(awsLog(), '');
   });
 });
+
+describe('aws-secrets.sh map', () => {
+  const SECRET = {
+    AGENT_APP_PRIVATE_KEY: 'agent-pem-111',
+    AUTO_MERGE_APP_PRIVATE_KEY: '-----BEGIN KEY-----\nautomerge-222\n-----END KEY-----',
+    BRANCH_UPDATE_APP_PRIVATE_KEY: 'branch-pem-333',
+    ANTHROPIC_API_KEY: 'sk-ant-444'
+  };
+  const MAP = 'AGENT_APP_PRIVATE_KEY=AUTO_MERGE_APP_PRIVATE_KEY\n APPLY_APP_PRIVATE_KEY = BRANCH_UPDATE_APP_PRIVATE_KEY \r\n\n';
+
+  it('exports each target from its mapped source and unmapped keys from their own name', () => {
+    const result = run(SECRET, 'AGENT_APP_PRIVATE_KEY,APPLY_APP_PRIVATE_KEY,ANTHROPIC_API_KEY', { AWS_SECRETS_MAP: MAP });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(parseEnv(result.env).vars, {
+      AGENT_APP_PRIVATE_KEY: SECRET.AUTO_MERGE_APP_PRIVATE_KEY,
+      APPLY_APP_PRIVATE_KEY: 'branch-pem-333',
+      ANTHROPIC_API_KEY: 'sk-ant-444'
+    });
+    assert.deepEqual(masks(result.stdout).sort(), ['-----BEGIN KEY-----', '-----END KEY-----', 'automerge-222', 'branch-pem-333', 'sk-ant-444'].sort());
+    assert.match(result.stdout, /^Mapped \(target<-source\): AGENT_APP_PRIVATE_KEY<-AUTO_MERGE_APP_PRIVATE_KEY APPLY_APP_PRIVATE_KEY<-BRANCH_UPDATE_APP_PRIVATE_KEY$/m);
+    assert.equal(result.stdout.includes('agent-pem-111'), false, 'the unmapped own-name value is not read');
+    assertNoLeak(result, Object.values(SECRET));
+  });
+
+  it('ignores lines for targets this step does not export', () => {
+    const result = run(SECRET, 'ANTHROPIC_API_KEY', { AWS_SECRETS_MAP: MAP });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(parseEnv(result.env).vars, { ANTHROPIC_API_KEY: 'sk-ant-444' });
+    assert.doesNotMatch(result.stdout, /Mapped/);
+    assertNoLeak(result, Object.values(SECRET));
+  });
+
+  it('skips a target whose source is missing, like a missing key', () => {
+    const result = run(SECRET, 'APPLY_APP_PRIVATE_KEY,ANTHROPIC_API_KEY', { AWS_SECRETS_MAP: 'APPLY_APP_PRIVATE_KEY=NOT_THERE' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(parseEnv(result.env).vars, { ANTHROPIC_API_KEY: 'sk-ant-444' });
+    assert.match(result.stdout, /^Not in the secret \(skipped\): NOT_THERE$/m);
+    assertNoLeak(result, Object.values(SECRET));
+  });
+
+  for (const [label, map] of [
+    ['a line without =', 'AGENT_APP_PRIVATE_KEY'],
+    ['a lowercase target', 'agent=AUTO_MERGE_APP_PRIVATE_KEY'],
+    ['an invalid source', 'AGENT_APP_PRIVATE_KEY=auto-merge'],
+    ['an empty source', 'AGENT_APP_PRIVATE_KEY='],
+    ['a source with a command', 'AGENT_APP_PRIVATE_KEY=$(id)'],
+    ['a duplicate target', 'AGENT_APP_PRIVATE_KEY=AUTO_MERGE_APP_PRIVATE_KEY\nAGENT_APP_PRIVATE_KEY=BRANCH_UPDATE_APP_PRIVATE_KEY'],
+    ['an invalid line for a key this step does not export', 'UNUSED_KEY=bad name']
+  ]) {
+    it(`refuses ${label} before reading the secret`, () => {
+      const result = run(SECRET, 'AGENT_APP_PRIVATE_KEY', { AWS_SECRETS_MAP: map });
+      assert.equal(result.status, 1);
+      assert.equal(result.env, '');
+      assert.match(result.stdout, /invalid map line\(s\); nothing was exported/);
+      assert.equal(awsLog(), '');
+      assertNoLeak(result, Object.values(SECRET));
+    });
+  }
+
+  it('names the line, never its text, when a line is invalid', () => {
+    const result = run(SECRET, 'AGENT_APP_PRIVATE_KEY', { AWS_SECRETS_MAP: 'AGENT_APP_PRIVATE_KEY=AUTO_MERGE_APP_PRIVATE_KEY\nsk-pasted-secret-555' });
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /Map line 2 is not a TARGET=SOURCE line/);
+    assertNoLeak(result, ['sk-pasted-secret-555']);
+  });
+});

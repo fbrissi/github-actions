@@ -18,6 +18,13 @@ inputs:
   keys:
     description: Comma- or newline-separated keys this job may export (each `^[A-Z][A-Z0-9_]*$`). Keys missing from the secret are skipped.
     required: true
+  map:
+    description: >-
+      Optional newline-separated `TARGET=SOURCE` lines: exporting key TARGET reads the JSON key SOURCE (each name
+      `^[A-Z][A-Z0-9_]*$`, one line per TARGET). Keys without a line read their own name; lines for keys this step does
+      not export are ignored.
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -42,6 +49,7 @@ runs:
         AWS_SECRETS_ID: ${{ inputs.secret-id }}
         AWS_SECRETS_REGION: ${{ inputs.aws-region }}
         AWS_SECRETS_KEYS: ${{ inputs.keys }}
+        AWS_SECRETS_MAP: ${{ inputs.map }}
       run: bash "$GITHUB_ACTION_PATH/aws-secrets.sh"
 
 branding:

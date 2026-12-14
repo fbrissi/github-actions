@@ -43,6 +43,7 @@ it (`echo 'NAME=' >> "$GITHUB_ENV"`, with `always()`) right after, as the workfl
 | `aws-region` | `us-east-1` | Region of the role session and the secret. |
 | `secret-id` | required | Secrets Manager secret ID or ARN. Its value must be a JSON object. |
 | `keys` | required | Comma- or newline-separated keys this job may export. |
+| `map` | `""` | Newline-separated `TARGET=SOURCE` lines: exporting key TARGET reads the JSON key SOURCE. Keys without a line read their own name; lines for keys this step does not export are ignored. |
 
 ## Rules
 
@@ -50,6 +51,11 @@ it (`echo 'NAME=' >> "$GITHUB_ENV"`, with `always()`) right after, as the workfl
 - Each listed key must match `^[A-Z][A-Z0-9_]*$`; an invalid name fails the step before the secret is read.
 - Only listed keys are exported; other keys in the secret are ignored. A listed key missing from the secret (or
   `null`) is skipped, so the job fails later as it would with a missing GitHub secret.
+- `map` lets the exported name differ from the JSON key, for example `AGENT_APP_PRIVATE_KEY=AUTO_MERGE_APP_PRIVATE_KEY`
+  exports `AGENT_APP_PRIVATE_KEY` with the value of `AUTO_MERGE_APP_PRIVATE_KEY`. Every line must be `TARGET=SOURCE`
+  with both names matching `^[A-Z][A-Z0-9_]*$` and no TARGET repeated; an invalid line fails the step before the secret
+  is read, and the error names the line number, never its text. A SOURCE missing from the secret is skipped like a
+  missing key.
 - String values are exported as they are; other JSON values as compact JSON.
 - The runner needs `aws` (AWS CLI v2) and `jq`; GitHub-hosted runners and the
   [actions-runner image](../../images/actions-runner/README.md) have both.
