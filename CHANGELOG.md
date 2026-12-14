@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v2.4.0
+
+- **terraform:** new `terraform.yml` reusable workflow and `terraform-pr` and `terraform-run` actions that run
+  Terraform from pull requests with an S3 backend, in place of HCP Terraform. Each pull request that changes a root
+  gets one plan comment per root (counts, redacted output, the planned commit) and a `terraform/plan/<root>` status;
+  `/apply [root...]` applies the saved plan of the current head in the `terraform-<root>` environment, `/plan` plans
+  again, and `/unlock <root> <lock-id>` force-unlocks. Commands need write permission, never run for bots or fork pull
+  requests, and `/apply` can require approvals. State uses the S3 native lock file and SSE-KMS; saved plans go only
+  to S3, never to GitHub; AWS access is GitHub OIDC with separate plan and apply roles, and provider credentials can
+  come from a Secrets Manager secret (`TF_VAR_*` keys declared `ephemeral`, values replaced in comments), so no
+  secret is stored in GitHub. `/apply` first posts `terraform show` of the saved plan after checking its SHA-256
+  against the plan status, then applies only that file; it counts only approvals of the head
+  commit by people with write access, refuses a head behind its base branch, and checks the head again before
+  applying. The `terraform-<root>` environments must allow only the default branch. Documented in
+  `docs/workflows/terraform.md`.
+
 ## v2.3.0
 
 - **ai-task:** new `app-token-permission-workflows` input (default empty). With `write`, the `implement` and

@@ -19,6 +19,7 @@ Reference for the reusable workflows and composite actions of this repository. S
 | `branch-update.yml`, `branch-update-suggest.yml`, `branch-update-command.yml` | Brings a branch up to date after an AI safety review | [Branch Update](workflows/branch-update.md) |
 | `release-note.yml` | Requires one changelog release per pull request | [Release Note](workflows/release-note.md) |
 | `release.yml` | Tags and publishes the changelog release, then deploys | [Release](workflows/release.md) |
+| `terraform.yml` | Terraform from pull requests: plan comments, `/apply`, S3 state and lock | [Terraform](workflows/terraform.md) |
 | `terraform-permissions.yml` | Fails when the Cloudflare Terraform token lacks a permission | [Terraform Permissions](workflows/terraform-permissions.md) |
 | `social-content-*.yml` | Generates, adjusts, and publishes social content batches | [Social Content](workflows/social-content.md) |
 
@@ -55,5 +56,7 @@ Reference for the reusable workflows and composite actions of this repository. S
 | `setup-gh` | [README](../actions/setup-gh/README.md) |
 | `branch-update` | [README](../actions/branch-update/README.md) |
 | `pr-gate` | [README](../actions/pr-gate/README.md) |
+| `terraform-pr` | [README](../actions/terraform-pr/README.md) |
+| `terraform-run` | [README](../actions/terraform-run/README.md) |
 | `terraform-cloud-wait` | [README](../actions/terraform-cloud-wait/README.md) |
 | `terraform-permissions` | [README](../actions/terraform-permissions/README.md) |

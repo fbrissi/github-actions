@@ -1,0 +1,125 @@
+name: Terraform Run
+description: >-
+  Plans, applies a saved plan, or force-unlocks one Terraform root with an S3 backend (native lock file, SSE-KMS),
+  after assuming an AWS role through GitHub OIDC. Saved plans go to S3, never to GitHub.
+author: Filipe Bojikian Rissi
+
+inputs:
+  mode:
+    description: "`plan`, `check` (verify and show the saved plan), `apply`, or `unlock`."
+    required: true
+  root-name:
+    description: Root name, used in the state and plan keys.
+    required: true
+  root-dir:
+    description: Root directory, relative to the repository root.
+    required: true
+  var-files:
+    description: JSON array of `-var-file` paths, relative to the root directory.
+    required: false
+    default: ""
+  terraform-version:
+    description: Terraform version to install.
+    required: true
+  role-arn:
+    description: AWS role assumed through GitHub OIDC.
+    required: true
+  state-bucket:
+    description: S3 bucket of the state and the saved plans.
+    required: true
+  state-region:
+    description: Region of the bucket (also used for Secrets Manager).
+    required: true
+  state-key:
+    description: State object key.
+    required: true
+  plans-prefix:
+    description: Key prefix of the saved plans.
+    required: true
+  kms-key-id:
+    description: KMS key for the state and the saved plans; empty uses the bucket default encryption.
+    required: false
+    default: ""
+  env-secret-id:
+    description: Secrets Manager JSON secret whose `TF_VAR_*` keys are exported (masked) as environment variables; empty for none.
+    required: false
+    default: ""
+  pr-number:
+    description: Pull request number (part of the plan key).
+    required: true
+  sha:
+    description: Commit SHA the plan belongs to.
+    required: true
+  lock-id:
+    description: "`unlock`: lock ID."
+    required: false
+    default: ""
+  lock-timeout:
+    description: How long to wait for the state lock.
+    required: false
+    default: 5m
+  plan-sha256:
+    description: "`check` and `apply`: SHA-256 (or its first 32 or more hex digits) the saved plan must have; it is refused otherwise."
+    required: false
+    default: ""
+
+outputs:
+  outcome:
+    description: "`changes`, `no-changes`, `success`, or `failure`."
+    value: ${{ steps.run.outputs.outcome }}
+  text-file:
+    description: File with the Terraform output, for the comment.
+    value: ${{ steps.run.outputs.text-file }}
+  summary-file:
+    description: "`plan`: JSON counts of the plan."
+    value: ${{ steps.run.outputs.summary-file }}
+  plan-sha256:
+    description: "`plan`, `check`, and `apply`: SHA-256 of the saved plan."
+    value: ${{ steps.run.outputs.plan-sha256 }}
+
+runs:
+  using: composite
+  steps:
+    - uses: hashicorp/setup-terraform@v4
+      with:
+        terraform_version: ${{ inputs.terraform-version }}
+        terraform_wrapper: false
+    - uses: aws-actions/configure-aws-credentials@v6
+      with:
+        role-to-assume: ${{ inputs.role-arn }}
+        aws-region: ${{ inputs.state-region }}
+        role-session-name: terraform-${{ inputs.mode }}-${{ github.run_id }}
+        mask-aws-account-id: true
+    - name: Load provider credentials
+      if: ${{ inputs.env-secret-id != '' }}
+      shell: bash
+      env:
+        TF_RUN_ENV_SECRET_ID: ${{ inputs.env-secret-id }}
+        TF_RUN_STATE_REGION: ${{ inputs.state-region }}
+      run: bash "$GITHUB_ACTION_PATH/load-secret.sh"
+    - name: Terraform ${{ inputs.mode }}
+      id: run
+      shell: bash
+      env:
+        TF_IN_AUTOMATION: "true"
+        TF_INPUT: "false"
+        TF_RUN_MODE: ${{ inputs.mode }}
+        TF_RUN_ROOT_NAME: ${{ inputs.root-name }}
+        TF_RUN_ROOT_DIR: ${{ inputs.root-dir }}
+        TF_RUN_VAR_FILES: ${{ inputs.var-files }}
+        TF_RUN_STATE_BUCKET: ${{ inputs.state-bucket }}
+        TF_RUN_STATE_REGION: ${{ inputs.state-region }}
+        TF_RUN_STATE_KEY: ${{ inputs.state-key }}
+        TF_RUN_PLANS_PREFIX: ${{ inputs.plans-prefix }}
+        TF_RUN_KMS_KEY_ID: ${{ inputs.kms-key-id }}
+        TF_RUN_PR_NUMBER: ${{ inputs.pr-number }}
+        TF_RUN_SHA: ${{ inputs.sha }}
+        TF_RUN_LOCK_ID: ${{ inputs.lock-id }}
+        TF_RUN_LOCK_TIMEOUT: ${{ inputs.lock-timeout }}
+        TF_RUN_PLAN_SHA256: ${{ inputs.plan-sha256 }}
+        TF_RUN_OUT_DIR: ${{ runner.temp }}/terraform-out/${{ inputs.root-name }}
+      run: bash "$GITHUB_ACTION_PATH/terraform.sh"
+
+branding:
+  icon: layers
+  color: purple

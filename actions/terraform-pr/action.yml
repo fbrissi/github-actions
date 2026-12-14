@@ -1,0 +1,129 @@
+name: Terraform PR
+description: >-
+  Pull request side of the Terraform workflow: resolves the roots a pull request or a `/plan`, `/apply`, or `/unlock`
+  comment runs on, renders plan and apply comments with secrets redacted, and publishes comments and commit statuses.
+author: Filipe Bojikian Rissi
+
+inputs:
+  command:
+    description: "`context`, `render`, `comment`, `status`, or `verify-head`."
+    required: true
+  github-token:
+    description: "Token for the GitHub API (`pull-requests: write` for replies and comments, `statuses: write` for statuses)."
+    required: false
+    default: ${{ github.token }}
+  roots:
+    description: "`context`: JSON array of roots (`name`, `dir`, optional `paths`)."
+    required: false
+    default: ""
+  always-plan-pattern:
+    description: "`context`: extended regular expression; a changed file that matches it plans every root."
+    required: false
+    default: ""
+  required-approvals:
+    description: "`context`: approvals `/apply` needs."
+    required: false
+    default: "0"
+  pr-number:
+    description: "`comment` and `verify-head`: pull request number."
+    required: false
+    default: ""
+  sha:
+    description: "`render`, `status`, and `verify-head`: head commit SHA."
+    required: false
+    default: ""
+  root:
+    description: "`render`: root name."
+    required: false
+    default: ""
+  kind:
+    description: "`render`: `plan`, `apply`, or `unlock`."
+    required: false
+    default: ""
+  outcome:
+    description: "`render`: `changes`, `no-changes`, `success`, or `failure`."
+    required: false
+    default: ""
+  text-file:
+    description: "`render`: file with the Terraform output."
+    required: false
+    default: ""
+  summary-file:
+    description: "`render`: JSON file with the plan counts (`add`, `change`, `destroy`, `replace`, `imports`)."
+    required: false
+    default: ""
+  body-file:
+    description: "`render` writes and `comment` reads the comment body here."
+    required: false
+    default: ""
+  marker:
+    description: "`comment`: HTML marker of the comment to update instead of creating one."
+    required: false
+    default: ""
+  state:
+    description: "`status`: `pending`, `success`, `failure`, or `error`."
+    required: false
+    default: ""
+  description:
+    description: "`status`: status description (cut at 140 characters)."
+    required: false
+    default: ""
+  context:
+    description: "`status`: status context."
+    required: false
+    default: ""
+  plan-sha256:
+    description: "`render`: SHA-256 of the saved plan, shown in the plan comment and carried by the plan status."
+    required: false
+    default: ""
+
+outputs:
+  mode:
+    description: "`context`: `plan`, `apply`, `unlock`, or `skip`."
+    value: ${{ steps.run.outputs.mode }}
+  roots:
+    description: "`context`: JSON array of the selected roots."
+    value: ${{ steps.run.outputs.roots }}
+  pr-number:
+    description: "`context`: pull request number."
+    value: ${{ steps.run.outputs.pr-number }}
+  sha:
+    description: "`context`: head SHA the command runs on."
+    value: ${{ steps.run.outputs.sha }}
+  lock-id:
+    description: "`context`: lock ID of an `/unlock`."
+    value: ${{ steps.run.outputs.lock-id }}
+  description:
+    description: "`render`: one-line result for the commit status."
+    value: ${{ steps.run.outputs.description }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run terraform-pr
+      id: run
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        TERRAFORM_PR_COMMAND: ${{ inputs.command }}
+        TERRAFORM_PR_ROOTS: ${{ inputs.roots }}
+        TERRAFORM_PR_ALWAYS_PLAN_PATTERN: ${{ inputs.always-plan-pattern }}
+        TERRAFORM_PR_REQUIRED_APPROVALS: ${{ inputs.required-approvals }}
+        TERRAFORM_PR_PR_NUMBER: ${{ inputs.pr-number }}
+        TERRAFORM_PR_SHA: ${{ inputs.sha }}
+        TERRAFORM_PR_ROOT: ${{ inputs.root }}
+        TERRAFORM_PR_KIND: ${{ inputs.kind }}
+        TERRAFORM_PR_OUTCOME: ${{ inputs.outcome }}
+        TERRAFORM_PR_TEXT_FILE: ${{ inputs.text-file }}
+        TERRAFORM_PR_SUMMARY_FILE: ${{ inputs.summary-file }}
+        TERRAFORM_PR_BODY_FILE: ${{ inputs.body-file }}
+        TERRAFORM_PR_MARKER: ${{ inputs.marker }}
+        TERRAFORM_PR_STATE: ${{ inputs.state }}
+        TERRAFORM_PR_DESCRIPTION: ${{ inputs.description }}
+        TERRAFORM_PR_CONTEXT: ${{ inputs.context }}
+        TERRAFORM_PR_PLAN_SHA256: ${{ inputs.plan-sha256 }}
+      run: node "$GITHUB_ACTION_PATH/main.mjs"
+
+branding:
+  icon: git-pull-request
+  color: purple
