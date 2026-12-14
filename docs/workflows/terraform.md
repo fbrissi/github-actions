@@ -8,9 +8,9 @@ in GitHub.
 | HCP Terraform | This workflow |
 |---|---|
 | Speculative plan on a pull request | Plan of each changed root, one comment per root (updated on every push) with the counts, the output, and the commit it was planned on; commit status `terraform/plan/<root>`. |
-| Run queue per workspace | `concurrency` per repository and root: runs on the same root queue, never cancel each other. |
+| Run queue per workspace | `concurrency` per repository and root: runs on the same root never run at once. GitHub keeps one pending run per group, so a newer run can drop a queued one before it starts; the dropped root keeps a `Queued` pending status (an apply never runs from it) and `/plan` or `/apply` runs it again. |
 | State lock | S3 native lock file (`use_lockfile`); `/unlock <root> <lock-id>` force-unlocks. |
-| Confirm & Apply | `/apply` comment, optionally behind environment reviewers. Applies the saved plan; Terraform refuses it if the state changed since the plan. |
+| Confirm & Apply | `/apply` comment, optionally behind environment reviewers. Applies the saved plan only if its SHA-256 matches the hash the plan job published, shows that plan in the apply comment, and Terraform refuses it if the state changed since the plan. |
 | Run history | Apply comments and the `terraform/apply/<root>` status on the commit. |
 
 ## Caller
@@ -63,7 +63,7 @@ gets a reply with the reason.
 | Command | What it does |
 |---|---|
 | `/plan [root...]` | Plans the named roots, or the roots the pull request changes, on the current head. |
-| `/apply [root...]` | Applies the saved plans of the current head: the named roots (each needs a successful `terraform/plan/<root>` status on the head), or every root whose plan has changes. Needs `required-approvals` approvals. Runs in the environment `<environment-prefix><root>`. |
+| `/apply [root...]` | Applies the saved plans of the current head: the named roots (each needs a successful `terraform/plan/<root>` status on the head), or every root whose plan has changes. Needs `required-approvals` approvals of the head commit by people with write access, and a head that is not behind the base branch (otherwise the plan could revert what another pull request applied). Runs in the environment `<environment-prefix><root>`; the job checks again that the head did not move while it waited. |
 | `/unlock <root> <lock-id>` | `terraform force-unlock` with the lock ID from the error, in the same environment as `/apply`. |
 
 A push after a plan makes `/apply` fail until the new head is planned (the push plans it). An apply that ran while
@@ -85,7 +85,7 @@ Make `terraform/apply/<root>` a required status if pull requests must not merge 
 | `plan-env-secret-id` | `TF_PLAN_ENV_SECRET_ID` | Secrets Manager JSON secret exported (masked) as environment variables for plans. |
 | `apply-env-secret-id` | `TF_APPLY_ENV_SECRET_ID` | Same, for applies and unlocks. |
 | `always-plan-pattern` | `^(\.github/workflows/\|\.terraform-version$)` | A changed file that matches plans every root. |
-| `required-approvals` | `0` | Approvals `/apply` needs (latest review per person, bots excluded). |
+| `required-approvals` | `0` | Approvals `/apply` needs: latest review per person, of the head commit, by people with write access (bots excluded). |
 | `environment-prefix` | `terraform-` | Applies and unlocks run in `<prefix><root>`. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 
@@ -100,6 +100,7 @@ Variables hold only non-sensitive values (bucket, region, role ARNs, secret IDs)
 | OIDC provider | `token.actions.githubusercontent.com`, audience `sts.amazonaws.com`. |
 | Plan role | Trust `repo:<owner>/<repo>:pull_request` and `repo:<owner>/<repo>:ref:refs/heads/<default branch>` (comment commands run on the default branch). Read of what the roots manage, `s3:GetObject` on the state, `s3:PutObject`/`s3:DeleteObject` on `*.tflock` and `plans/`, `kms:Decrypt`/`kms:GenerateDataKey`, and only the secrets plans need. |
 | Apply role | Trust only `repo:<owner>/<repo>:environment:<prefix><root>`. What the roots manage, state read and write, `plans/` read and delete, KMS, and the secrets applies need. |
+| Environments | **Required:** each `<prefix><root>` environment allows deployments only from the default branch (Deployment branches and tags: Selected, the default branch). Comment commands run on the default branch, so they keep working, while a workflow pushed to any other branch cannot enter the environment and assume the apply role. Add required reviewers for production roots. |
 
 ## Secrets
 
@@ -108,11 +109,15 @@ Variables hold only non-sensitive values (bucket, region, role ARNs, secret IDs)
 - Comments and logs show `terraform show` output, which hides sensitive values; a redaction pass also hides values
   that look like credentials. Keep secrets out of plans and state altogether: read provider credentials with
   ephemeral resources and set secret values with write-only arguments (Terraform 1.11 or later).
-- Plans run the pull request's code (providers, `external` data sources), so the plan role must be read-only and must
-  not read the secrets applies need. Applies run it too, which any pull request driven apply does: the permission and
-  approval gates and the environment reviewers are the control.
+- Plans run the pull request's code (providers, `external` data sources, or a changed workflow file), so the plan
+  role must be read-only and must not read the secrets applies need. That code can also write the saved plan; the
+  apply refuses a plan file whose SHA-256 differs from the hash in the plan status and shows the plan it applies, but
+  a pull request that changes workflow files can forge statuses too: review workflow and Terraform changes, not only
+  the plan. Applies run the pull request's code as well, which any pull request driven apply does: the permission
+  and approval gates and the environment reviewers are the control.
 - Provider credentials that a root cannot read through an ephemeral resource can come from `plan-env-secret-id` and
-  `apply-env-secret-id`: each key of the JSON secret is masked and exported as an environment variable for that job.
+  `apply-env-secret-id`: each key of the JSON secret must be a Terraform variable (`TF_VAR_<name>`); its value is
+  masked in the log, exported for that job, and replaced by `[redacted secret]` wherever it appears in a comment.
 
 ## Permissions
 

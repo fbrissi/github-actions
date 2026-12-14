@@ -15,7 +15,11 @@ merging a pull request that adds one tags the release and moves the major tag.
   again, and `/unlock <root> <lock-id>` force-unlocks. Commands need write permission, never run for bots or fork pull
   requests, and `/apply` can require approvals. State uses the S3 native lock file and SSE-KMS; saved plans go only
   to S3, never to GitHub; AWS access is GitHub OIDC with separate plan and apply roles, and provider credentials can
-  come from a Secrets Manager secret, so no secret is stored in GitHub. Documented in `docs/workflows/terraform.md`.
+  come from a Secrets Manager secret (`TF_VAR_*` keys only, values replaced in comments), so no secret is stored in
+  GitHub. `/apply` applies only a saved plan whose SHA-256 matches the plan status, counts only approvals of the head
+  commit by people with write access, refuses a head behind its base branch, and checks the head again before
+  applying. The `terraform-<root>` environments must allow only the default branch. Documented in
+  `docs/workflows/terraform.md`.
 
 ## v2.3.0
 

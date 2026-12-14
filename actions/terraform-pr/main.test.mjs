@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
-  changedRoots, comment, context, countApprovals, latestStatuses, markerFor, parseCommand, parseRoots, redact, render,
-  renderBody, status, summaryLine
+  approvers, changedRoots, comment, context, fenceFor, knownSecrets, latestStatuses, markerFor, parseCommand, parseRoots,
+  planHash, redact, render, renderBody, run, status, summaryLine, verifyHead
 } from './main.mjs';
 
 const REPO = 'octo/infra';
 const HEAD = 'a'.repeat(40);
+const BASE = 'b'.repeat(40);
+const HASH = 'c'.repeat(32);
 const ROOTS = JSON.stringify([{ name: 'org', dir: 'org' }, { name: 'stacks', dir: './stacks/', paths: ['modules'] }, { name: 'top', dir: '.' }]);
 
 function fakeApi(routes) {
@@ -32,12 +34,16 @@ function fakeApi(routes) {
 }
 
 const pr = (overrides = {}) => ({
-  number: 7, state: 'open', head: { sha: HEAD, repo: { full_name: REPO } }, base: { repo: { full_name: REPO } }, ...overrides
+  number: 7, state: 'open', head: { sha: HEAD, repo: { full_name: REPO } }, base: { ref: 'main', repo: { full_name: REPO } }, ...overrides
 });
 const ctxFor = (eventName, overrides = {}) => ({ repo: REPO, eventName, roots: ROOTS, 'always-plan-pattern': '^\\.github/workflows/', 'required-approvals': '0', runUrl: 'https://run', ...overrides });
 const commentEvent = (body, user = { login: 'filipe', type: 'User' }) => ({ action: 'created', issue: { number: 7, pull_request: {} }, comment: { body, user } });
-const routes = ({ role = 'write', files = ['org/main.tf'], statuses = [], reviews = [], pull = pr() } = {}) => [
-  ['GET', /\/collaborators\/[^/]+\/permission$/, { role_name: role }],
+const routes = ({ role = 'write', roles = {}, files = ['org/main.tf'], statuses = [], reviews = [], pull = pr(), behind = 0 } = {}) => [
+  ['GET', /\/collaborators\/([^/]+)\/permission$/, (match) => ({ role_name: roles[match[1]] ?? role, permission: roles[match[1]] ?? role })],
+  ['GET', /\/branches\/main$/, { commit: { sha: BASE } }],
+  ['GET', /\/compare\/b{40}\.\.\.a{40}$/, { behind_by: behind }],
+  ['POST', /\/statuses\/[0-9a-f]{40}$/, {}],
+  ['POST', /\/issues\/7\/comments$/, { id: 1 }],
   ['GET', /\/pulls\/7\/files/, files.map((filename) => ({ filename }))],
   ['GET', /\/pulls\/7\/reviews/, reviews],
   ['GET', /\/pulls\/7$/, pull],
@@ -83,16 +89,21 @@ describe('parseCommand', () => {
   });
 });
 
-describe('countApprovals and latestStatuses', () => {
-  it('counts the latest approval per person and ignores bots', () => {
+describe('approvers and latestStatuses', () => {
+  it('keeps the latest approval per person of the head commit and ignores bots', () => {
     const reviews = [
-      { user: { login: 'a', type: 'User' }, state: 'APPROVED' },
-      { user: { login: 'a', type: 'User' }, state: 'CHANGES_REQUESTED' },
-      { user: { login: 'b', type: 'User' }, state: 'APPROVED' },
-      { user: { login: 'b', type: 'User' }, state: 'COMMENTED' },
-      { user: { login: 'bot', type: 'Bot' }, state: 'APPROVED' }
+      { user: { login: 'a', type: 'User' }, state: 'APPROVED', commit_id: HEAD },
+      { user: { login: 'a', type: 'User' }, state: 'CHANGES_REQUESTED', commit_id: HEAD },
+      { user: { login: 'b', type: 'User' }, state: 'APPROVED', commit_id: HEAD },
+      { user: { login: 'b', type: 'User' }, state: 'COMMENTED', commit_id: HEAD },
+      { user: { login: 'c', type: 'User' }, state: 'APPROVED', commit_id: BASE },
+      { user: { login: 'bot', type: 'Bot' }, state: 'APPROVED', commit_id: HEAD }
     ];
-    assert.equal(countApprovals(reviews), 1);
+    assert.deepEqual(approvers(reviews, HEAD), ['b']);
+  });
+  it('reads the plan hash from a status description', () => {
+    assert.equal(planHash({ description: `1 to add · sha256:${HASH}` }), HASH);
+    assert.equal(planHash({ description: '1 to add' }), '');
   });
   it('keeps the newest status per context', () => {
     const latest = latestStatuses([{ context: 'x', state: 'success' }, { context: 'x', state: 'pending' }]);
@@ -128,13 +139,26 @@ describe('context', () => {
 
   it('applies only roots with a successful plan with changes on the head', async () => {
     const statuses = [
-      { context: 'terraform/plan/org', state: 'success', description: '1 to add, 0 to change, 0 to destroy' },
-      { context: 'terraform/plan/stacks', state: 'success', description: 'No changes' },
+      { context: 'terraform/plan/org', state: 'success', description: `1 to add, 0 to change, 0 to destroy · sha256:${HASH}` },
+      { context: 'terraform/plan/stacks', state: 'success', description: `No changes · sha256:${HASH}` },
       { context: 'terraform/plan/top', state: 'failure', description: 'Plan failed' }
     ];
     const result = await context(ctxFor('issue_comment'), fakeApi(routes({ statuses })), commentEvent('/apply'));
     assert.equal(result.outputs.mode, 'apply');
-    assert.deepEqual(JSON.parse(result.outputs.roots).map((root) => root.name), ['org']);
+    assert.deepEqual(JSON.parse(result.outputs.roots).map((root) => [root.name, root['plan-sha256']]), [['org', HASH]]);
+  });
+
+  it('refuses /apply when the plan status has no hash', async () => {
+    const statuses = [{ context: 'terraform/plan/org', state: 'success', description: '1 to add' }];
+    const result = await context(ctxFor('issue_comment'), fakeApi(routes({ statuses })), commentEvent('/apply org'));
+    assert.match(result.reply, /no plan hash/);
+  });
+
+  it('refuses /apply when the head is behind the base branch', async () => {
+    const statuses = [{ context: 'terraform/plan/org', state: 'success', description: `1 to add · sha256:${HASH}` }];
+    const result = await context(ctxFor('issue_comment'), fakeApi(routes({ statuses, behind: 2 })), commentEvent('/apply'));
+    assert.equal(result.outputs.mode, 'skip');
+    assert.match(result.reply, /2 commit\(s\) behind `main`/);
   });
 
   it('refuses /apply without a plan on the head', async () => {
@@ -144,11 +168,15 @@ describe('context', () => {
   });
 
   it('enforces required approvals', async () => {
-    const statuses = [{ context: 'terraform/plan/org', state: 'success', description: '1 to add' }];
+    const statuses = [{ context: 'terraform/plan/org', state: 'success', description: `1 to add · sha256:${HASH}` }];
     const ctx = ctxFor('issue_comment', { 'required-approvals': '1' });
     const denied = await context(ctx, fakeApi(routes({ statuses })), commentEvent('/apply'));
     assert.match(denied.reply, /needs 1 approval/);
-    const reviews = [{ user: { login: 'b', type: 'User' }, state: 'APPROVED' }];
+    const stale = [{ user: { login: 'b', type: 'User' }, state: 'APPROVED', commit_id: BASE }];
+    assert.match((await context(ctx, fakeApi(routes({ statuses, reviews: stale })), commentEvent('/apply'))).reply, /needs 1 approval/);
+    const outsider = [{ user: { login: 'x', type: 'User' }, state: 'APPROVED', commit_id: HEAD }];
+    assert.match((await context(ctx, fakeApi(routes({ statuses, reviews: outsider, roles: { x: 'read' } })), commentEvent('/apply'))).reply, /needs 1 approval/);
+    const reviews = [{ user: { login: 'b', type: 'User' }, state: 'APPROVED', commit_id: HEAD }];
     const allowed = await context(ctx, fakeApi(routes({ statuses, reviews })), commentEvent('/apply'));
     assert.equal(allowed.outputs.mode, 'apply');
   });
@@ -156,6 +184,18 @@ describe('context', () => {
   it('rejects unknown roots and closed pull requests', async () => {
     assert.match((await context(ctxFor('issue_comment'), fakeApi(routes()), commentEvent('/plan nope'))).reply, /unknown root/);
     assert.match((await context(ctxFor('issue_comment'), fakeApi(routes({ pull: pr({ state: 'closed' }) })), commentEvent('/plan'))).reply, /not open/);
+  });
+
+  it('accepts a custom role based on write', async () => {
+    const api = fakeApi([['GET', /\/permission$/, { role_name: 'deployer', permission: 'write' }], ...routes()]);
+    assert.equal((await context(ctxFor('issue_comment'), api, commentEvent('/plan org'))).outputs.mode, 'plan');
+  });
+
+  it('marks the selected roots as queued before the jobs start', async () => {
+    const api = fakeApi(routes());
+    await run({ ...ctxFor('issue_comment'), command: 'context' }, api, commentEvent('/plan org'));
+    const queued = api.calls.filter((call) => call.method === 'POST' && call.path.includes('/statuses/'));
+    assert.deepEqual(queued.map((call) => [call.body.context, call.body.state, call.body.description]), [['terraform/plan/org', 'pending', 'Queued']]);
   });
 
   it('validates /unlock arguments', async () => {
@@ -180,12 +220,38 @@ describe('redact', () => {
     assert.doesNotMatch(result, /AKIAABCDEFGHIJKLMNOP|hunter2|BEGIN RSA|ghp_0123/);
     assert.match(result, /token {6}= \(sensitive value\)/);
   });
+
+  it('replaces every loaded secret value exactly', () => {
+    const result = redact('Error: bad token plainvalue123 in "plainvalue123-x"', ['plainvalue123']);
+    assert.doesNotMatch(result, /plainvalue123/);
+    assert.match(result, /\[redacted secret\]-x/);
+  });
+
+  it('reads loaded secret values and AWS credentials, skipping short ones', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'terraform-pr-'));
+    try {
+      writeFileSync(join(dir, 'terraform-secret-values'), 'abc\nlong-secret-1\n\nline-two-of-pem\n');
+      const values = knownSecrets({ RUNNER_TEMP: dir, AWS_SECRET_ACCESS_KEY: 'aws-secret', AWS_SESSION_TOKEN: '' });
+      assert.deepEqual(values, ['line-two-of-pem', 'long-secret-1', 'aws-secret']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('render', () => {
   it('summarizes plan counts', () => {
     assert.equal(summaryLine({ add: 0, change: 0, destroy: 0 }), 'No changes');
     assert.equal(summaryLine({ add: 1, change: 2, destroy: 0, replace: 1 }), '1 to add, 2 to change, 0 to destroy, 1 to replace');
+    assert.equal(summaryLine({ outputs: 1 }), '0 to add, 0 to change, 0 to destroy, 1 output(s) to change');
+    assert.equal(summaryLine({ forget: 2 }), '0 to add, 0 to change, 0 to destroy, 2 to forget');
+  });
+
+  it('uses a fence longer than any backtick run in the output', () => {
+    assert.equal(fenceFor('plain'), '```');
+    assert.equal(fenceFor('x ```` y'), '`````');
+    const body = renderBody({ kind: 'apply', root: 'org', outcome: 'success', text: 'a\n````\n# injected', sha: HEAD });
+    assert.match(body, /`````text\n/);
   });
 
   it('renders a plan comment with the marker and the apply hint', () => {
@@ -206,9 +272,13 @@ describe('render', () => {
     try {
       writeFileSync(join(dir, 'out.txt'), 'Plan: 2 to add');
       writeFileSync(join(dir, 'summary.json'), JSON.stringify({ add: 2, change: 0, destroy: 0 }));
-      const result = render({ kind: 'plan', root: 'org', outcome: 'changes', sha: HEAD, runUrl: 'https://run', 'text-file': join(dir, 'out.txt'), 'summary-file': join(dir, 'summary.json'), 'body-file': join(dir, 'body.md') });
-      assert.equal(result.outputs.description, '2 to add, 0 to change, 0 to destroy');
-      assert.match(readFileSync(join(dir, 'body.md'), 'utf8'), /Plan: 2 to add/);
+      const ctx = { kind: 'plan', root: 'org', outcome: 'changes', sha: HEAD, runUrl: 'https://run', 'text-file': join(dir, 'out.txt'), 'summary-file': join(dir, 'summary.json'), 'body-file': join(dir, 'body.md') };
+      assert.equal(render(ctx, {}).outputs.description, '2 to add, 0 to change, 0 to destroy');
+      const full = 'd'.repeat(64);
+      assert.equal(render({ ...ctx, 'plan-sha256': full }, {}).outputs.description, `2 to add, 0 to change, 0 to destroy · sha256:${'d'.repeat(32)}`);
+      const body = readFileSync(join(dir, 'body.md'), 'utf8');
+      assert.match(body, /Plan: 2 to add/);
+      assert.match(body, new RegExp(`sha256:${full}`));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -235,5 +305,13 @@ describe('comment and status', () => {
     await status({ repo: REPO, sha: HEAD, state: 'success', context: 'terraform/plan/org', description: 'ok', runUrl: '' }, api);
     assert.equal(api.calls[0].body.context, 'terraform/plan/org');
     await assert.rejects(status({ repo: REPO, sha: 'x', state: 'success', context: 'c', description: '' }, api), /Invalid sha/);
+  });
+
+  it('verifies the head did not move before an apply', async () => {
+    const ctx = { repo: REPO, 'pr-number': '7', sha: HEAD };
+    await verifyHead(ctx, fakeApi(routes()));
+    const moved = pr({ head: { sha: BASE, repo: { full_name: REPO } } });
+    await assert.rejects(verifyHead(ctx, fakeApi(routes({ pull: moved }))), /head moved/);
+    await assert.rejects(verifyHead(ctx, fakeApi(routes({ pull: pr({ state: 'closed' }) }))), /no longer open/);
   });
 });

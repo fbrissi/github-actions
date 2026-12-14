@@ -9,7 +9,8 @@ import { createClient } from '../ai-delivery/github.mjs';
 
 const NAMES = [
   'command', 'roots', 'always-plan-pattern', 'required-approvals', 'pr-number', 'sha', 'root', 'kind', 'outcome',
-  'text-file', 'summary-file', 'body-file', 'marker', 'state', 'description', 'context', 'output-file', 'max-chars'
+  'text-file', 'summary-file', 'body-file', 'marker', 'state', 'description', 'context', 'output-file', 'max-chars',
+  'plan-sha256'
 ];
 
 export const envName = (name) => `TERRAFORM_PR_${name.toUpperCase().replaceAll('-', '_')}`;
@@ -80,21 +81,40 @@ export function parseCommand(body = '') {
 const reject = (reason) => ({ outputs: { mode: 'skip', roots: '[]' }, reply: `Terraform: ${reason}`, notice: reason });
 const skip = (reason) => ({ outputs: { mode: 'skip', roots: '[]' }, notice: reason });
 
-async function permission(api, repo, user) {
+// Write access: a built-in role, or a custom role whose base permission is write or admin.
+async function canWrite(api, repo, user) {
   const { data } = await api.request('GET', `/repos/${repo}/collaborators/${encodeURIComponent(user)}/permission`);
-  return data?.role_name || data?.permission || '';
+  return WRITE_ROLES.has(data?.role_name ?? '') || ['write', 'admin'].includes(data?.permission ?? '');
 }
 
-// Distinct people whose latest review is an approval.
-export function countApprovals(reviews) {
+// People whose latest review is an approval of `sha` (a review of an older commit does not count).
+export function approvers(reviews, sha) {
   const latest = new Map();
   for (const review of reviews) {
     if (!review.user || review.user.type === 'Bot') continue;
     if (!['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) continue;
-    latest.set(review.user.login, review.state);
+    latest.set(review.user.login, review);
   }
-  return [...latest.values()].filter((state) => state === 'APPROVED').length;
+  return [...latest.values()].filter((review) => review.state === 'APPROVED' && review.commit_id === sha).map((review) => review.user.login);
 }
+
+async function countApprovals(api, repo, number, sha) {
+  let count = 0;
+  for (const login of approvers(await api.paginate(`/repos/${repo}/pulls/${number}/reviews`), sha)) {
+    if (await canWrite(api, repo, login)) count += 1;
+  }
+  return count;
+}
+
+// Commits of the base branch that the head does not have.
+async function behindBy(api, repo, pr) {
+  const { data: branch } = await api.request('GET', `/repos/${repo}/branches/${pr.base.ref.split('/').map(encodeURIComponent).join('/')}`);
+  const { data } = await api.request('GET', `/repos/${repo}/compare/${branch.commit.sha}...${pr.head.sha}`);
+  return Number(data?.behind_by ?? 0);
+}
+
+const PLAN_HASH = /sha256:([0-9a-f]{32,64})/;
+export const planHash = (status) => PLAN_HASH.exec(String(status?.description ?? ''))?.[1] ?? '';
 
 // Latest status per context on the head commit (the API lists newest first).
 export function latestStatuses(statuses) {
@@ -118,7 +138,7 @@ export async function context(ctx, api, event) {
     if (!sameRepo(pr)) return skip('Pull requests from forks are not planned.');
     const selected = changedRoots(roots, await prFiles(api, ctx.repo, pr.number), ctx['always-plan-pattern']);
     if (selected.length === 0) return skip('No Terraform root changed.');
-    return { outputs: output('plan', selected, pr.number, pr.head.sha), summary: [`plan: ${selected.map((root) => root.name).join(', ')}`] };
+    return { outputs: output('plan', selected, pr.number, pr.head.sha), queue: { kind: 'plan', roots: selected, sha: pr.head.sha }, summary: [`plan: ${selected.map((root) => root.name).join(', ')}`] };
   }
   if (ctx.eventName !== 'issue_comment') return skip(`${ctx.eventName} is not handled.`);
   if (event.action !== 'created' || !event.issue?.pull_request) return skip('Not a new pull request comment.');
@@ -126,7 +146,7 @@ export async function context(ctx, api, event) {
   if (!command) return skip('Not a Terraform command.');
   const user = event.comment.user ?? {};
   if (user.type === 'Bot') return skip('Bot comments never run a command.');
-  if (!WRITE_ROLES.has(await permission(api, ctx.repo, user.login))) return reject(`@${user.login} needs write, maintain, or admin permission to run \`/${command.verb}\`.`);
+  if (!(await canWrite(api, ctx.repo, user.login))) return reject(`@${user.login} needs write, maintain, or admin permission to run \`/${command.verb}\`.`);
   const { data: pr } = await api.request('GET', `/repos/${ctx.repo}/pulls/${event.issue.number}`);
   if (pr.state !== 'open') return reject('the pull request is not open.');
   if (!sameRepo(pr)) return reject('pull requests from forks are not run.');
@@ -146,15 +166,17 @@ export async function context(ctx, api, event) {
   if (command.verb === 'plan') {
     const selected = named.length ? named : changedRoots(roots, await prFiles(api, ctx.repo, pr.number), ctx['always-plan-pattern']);
     if (selected.length === 0) return reject('no Terraform root changed in this pull request; name one: `/plan <root>`.');
-    return { outputs: output('plan', selected, pr.number, sha), reply: `Terraform: planning ${selected.map((root) => `\`${root.name}\``).join(', ')} on \`${sha.slice(0, 7)}\`. ${ctx.runUrl}` };
+    return { outputs: output('plan', selected, pr.number, sha), queue: { kind: 'plan', roots: selected, sha }, reply: `Terraform: planning ${selected.map((root) => `\`${root.name}\``).join(', ')} on \`${sha.slice(0, 7)}\` (queued behind other runs of the same root). ${ctx.runUrl}` };
   }
 
   const required = Number(ctx['required-approvals'] || '0');
   if (!Number.isInteger(required) || required < 0) throw new Error(`Invalid required-approvals: ${ctx['required-approvals']}`);
   if (required > 0) {
-    const approvals = countApprovals(await api.paginate(`/repos/${ctx.repo}/pulls/${pr.number}/reviews`));
-    if (approvals < required) return reject(`\`/apply\` needs ${required} approval(s); the pull request has ${approvals}.`);
+    const approvals = await countApprovals(api, ctx.repo, pr.number, sha);
+    if (approvals < required) return reject(`\`/apply\` needs ${required} approval(s) of \`${sha.slice(0, 7)}\` by people with write access; it has ${approvals}.`);
   }
+  const behind = await behindBy(api, ctx.repo, pr);
+  if (behind > 0) return reject(`the head is ${behind} commit(s) behind \`${pr.base.ref}\`; update the branch (the push plans it again) so the plan cannot revert what \`${pr.base.ref}\` already applied.`);
   const statuses = latestStatuses(await api.paginate(`/repos/${ctx.repo}/commits/${sha}/statuses`));
   const planned = (root) => statuses.get(PLAN_CONTEXT(root.name));
   let selected;
@@ -166,7 +188,29 @@ export async function context(ctx, api, event) {
     selected = roots.filter((root) => planned(root)?.state === 'success' && !String(planned(root).description ?? '').startsWith(NO_CHANGES));
     if (selected.length === 0) return reject(`no successful plan with changes on the head \`${sha.slice(0, 7)}\`; run \`/plan\` first.`);
   }
-  return { outputs: output('apply', selected, pr.number, sha), reply: `Terraform: applying ${selected.map((root) => `\`${root.name}\``).join(', ')} from the plan of \`${sha.slice(0, 7)}\`. ${ctx.runUrl}` };
+  const unhashed = selected.filter((root) => !planHash(planned(root)));
+  if (unhashed.length) return reject(`the plan status of ${unhashed.map((root) => `\`${root.name}\``).join(', ')} has no plan hash; run \`/plan\` again.`);
+  const withHash = selected.map((root) => ({ ...root, 'plan-sha256': planHash(planned(root)) }));
+  return { outputs: output('apply', withHash, pr.number, sha), queue: { kind: 'apply', roots: selected, sha }, reply: `Terraform: applying ${selected.map((root) => `\`${root.name}\``).join(', ')} from the plan of \`${sha.slice(0, 7)}\` (queued behind other runs of the same root). ${ctx.runUrl}` };
+}
+
+// Marks each selected root as queued, so a run that concurrency drops before it starts stays visible as pending.
+async function markQueued(ctx, api, queue) {
+  const context = queue.kind === 'plan' ? PLAN_CONTEXT : APPLY_CONTEXT;
+  for (const root of queue.roots) {
+    await api.request('POST', `/repos/${ctx.repo}/statuses/${queue.sha}`, {
+      state: 'pending', context: context(root.name), description: 'Queued', target_url: ctx.runUrl || undefined
+    });
+  }
+}
+
+// Fails unless the pull request is still open with `sha` as its head (an apply may wait long for reviewers).
+export async function verifyHead(ctx, api) {
+  if (!SHA.test(ctx.sha)) throw new Error(`Invalid sha: ${ctx.sha}`);
+  const { data: pr } = await api.request('GET', `/repos/${ctx.repo}/pulls/${prNumber(ctx)}`);
+  if (pr.state !== 'open') throw new Error('The pull request is no longer open.');
+  if (pr.head.sha !== ctx.sha) throw new Error(`The head moved to ${pr.head.sha.slice(0, 7)} after /apply; comment /apply again after the new plan.`);
+  return { outputs: {} };
 }
 
 const REDACTIONS = [
@@ -180,30 +224,48 @@ const REDACTIONS = [
   [/((?:password|passwd|secret|token|api_key|apikey|private_key|client_secret|access_key)[A-Za-z0-9_]*"?\s*[:=]\s*")(?!\(sensitive value\)|\(known after apply\))[^"\n]{4,}(")/gi, '$1[redacted]$2']
 ];
 
-// Defence in depth: values Terraform did not mark sensitive but that look like credentials.
-export function redact(text) {
-  return REDACTIONS.reduce((result, [pattern, replacement]) => result.replace(pattern, replacement), text);
+// Every exact value the job loaded as a secret (load-secret.sh) or holds as AWS credentials, longest first.
+export function knownSecrets(env = process.env) {
+  const values = [env.AWS_SECRET_ACCESS_KEY, env.AWS_SESSION_TOKEN];
+  const file = env.RUNNER_TEMP ? `${env.RUNNER_TEMP}/terraform-secret-values` : '';
+  if (file && existsSync(file)) values.push(...readFileSync(file, 'utf8').split('\n'));
+  return [...new Set(values.filter((value) => value && value.length >= 4))].sort((a, b) => b.length - a.length);
+}
+
+// Loaded secret values first, then values Terraform did not mark sensitive but that look like credentials.
+export function redact(text, secrets = []) {
+  const exact = secrets.reduce((result, value) => result.split(value).join('[redacted secret]'), text);
+  return REDACTIONS.reduce((result, [pattern, replacement]) => result.replace(pattern, replacement), exact);
 }
 
 export function summaryLine(summary) {
   if (!summary) return '';
-  const { add = 0, change = 0, destroy = 0, replace = 0, imports = 0 } = summary;
-  if (add + change + destroy + replace + imports === 0) return NO_CHANGES;
+  const { add = 0, change = 0, destroy = 0, replace = 0, imports = 0, forget = 0, outputs = 0 } = summary;
+  if (add + change + destroy + replace + imports + forget + outputs === 0) return NO_CHANGES;
   const parts = [`${add} to add`, `${change} to change`, `${destroy} to destroy`];
   if (replace) parts.push(`${replace} to replace`);
   if (imports) parts.push(`${imports} to import`);
+  if (forget) parts.push(`${forget} to forget`);
+  if (outputs) parts.push(`${outputs} output(s) to change`);
   return parts.join(', ');
+}
+
+// A fence longer than any backtick run in the text, so the output cannot close it.
+export function fenceFor(text) {
+  const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
+  return '`'.repeat(longest + 1);
 }
 
 const TITLES = { plan: 'Plan', apply: 'Apply', unlock: 'Unlock' };
 const ICONS = { changes: '🟡', 'no-changes': '🟢', success: '🟢', failure: '🔴' };
 
 // Markdown body of a plan, apply, or unlock comment; the output is truncated to fit a comment.
-export function renderBody({ kind, root, outcome, text, summary, sha, runUrl, maxChars = DEFAULT_MAX_CHARS, marker = '' }) {
+export function renderBody({ kind, root, outcome, text, summary, sha, runUrl, maxChars = DEFAULT_MAX_CHARS, marker = '', secrets = [], planSha256 = '' }) {
   const title = `${ICONS[outcome] ?? '⚪'} Terraform ${TITLES[kind] ?? kind}: \`${root}\``;
   const line = kind === 'plan' && outcome !== 'failure' ? summaryLine(summary) : outcome === 'failure' ? 'Failed' : 'Succeeded';
-  let body = redact(text ?? '').replace(/\u001b\[[0-9;]*m/g, '').trim();
-  const header = `${marker ? `${marker}\n` : ''}### ${title}\n\n**${line}** on \`${sha.slice(0, 7)}\`${runUrl ? ` · [run](${runUrl})` : ''}`;
+  let body = redact(text ?? '', secrets).replace(/\u001b\[[0-9;]*m/g, '').trim();
+  const hash = planSha256 ? ` · plan \`sha256:${planSha256}\`` : '';
+  const header = `${marker ? `${marker}\n` : ''}### ${title}\n\n**${line}** on \`${sha.slice(0, 7)}\`${hash}${runUrl ? ` · [run](${runUrl})` : ''}`;
   const footer = kind === 'plan' && outcome === 'changes'
     ? `\nComment \`/apply ${root}\` (or \`/apply\` for every planned root) to apply this plan. A new push needs a new plan.`
     : '';
@@ -213,23 +275,26 @@ export function renderBody({ kind, root, outcome, text, summary, sha, runUrl, ma
     body = body.slice(0, Math.max(0, budget));
     note = `\n\n_Output truncated; the full output is in the [run](${runUrl})._`;
   }
-  const fence = body.includes('```') ? '````' : '```';
+  const fence = fenceFor(body);
   const details = body ? `\n\n<details${outcome === 'failure' ? ' open' : ''}><summary>Output</summary>\n\n${fence}text\n${body}\n${fence}${note}\n</details>` : '';
   return `${header}${details}\n${footer}`.trimEnd() + '\n';
 }
 
 export const markerFor = (kind, root) => `<!-- terraform:${kind}:${root} -->`;
 
-export function render(ctx) {
+export function render(ctx, env = process.env) {
   const text = ctx['text-file'] && existsSync(ctx['text-file']) ? readFileSync(ctx['text-file'], 'utf8') : '';
   const summary = ctx['summary-file'] && existsSync(ctx['summary-file']) ? JSON.parse(readFileSync(ctx['summary-file'], 'utf8')) : null;
   const marker = ctx.kind === 'plan' ? markerFor('plan', ctx.root) : '';
+  const planSha256 = /^[0-9a-f]{32,64}$/.test(ctx['plan-sha256']) ? ctx['plan-sha256'] : '';
   const body = renderBody({
     kind: ctx.kind, root: ctx.root, outcome: ctx.outcome, text, summary, sha: ctx.sha, runUrl: ctx.runUrl,
-    maxChars: Number(ctx['max-chars'] || DEFAULT_MAX_CHARS), marker
+    maxChars: Number(ctx['max-chars'] || DEFAULT_MAX_CHARS), marker, secrets: knownSecrets(env), planSha256
   });
   writeFileSync(ctx['body-file'], body);
-  const description = ctx.kind === 'plan' && ctx.outcome !== 'failure' ? summaryLine(summary) : ctx.outcome === 'failure' ? 'Failed' : 'Succeeded';
+  let description = ctx.kind === 'plan' && ctx.outcome !== 'failure' ? summaryLine(summary) : ctx.outcome === 'failure' ? 'Failed' : 'Succeeded';
+  // The plan status carries the hash of the saved plan; /apply refuses a plan file with another hash.
+  if (ctx.kind === 'plan' && ctx.outcome !== 'failure' && planSha256) description = `${description.slice(0, 100)} · sha256:${planSha256.slice(0, 32)}`;
   return { outputs: { description: description.slice(0, 140) } };
 }
 
@@ -268,6 +333,7 @@ export async function run(ctx, api, event) {
   switch (ctx.command) {
     case 'context': {
       const result = await context(ctx, api, event);
+      if (result.queue) await markQueued(ctx, api, result.queue);
       if (result.reply && event?.issue?.number) {
         await api.request('POST', `/repos/${ctx.repo}/issues/${event.issue.number}/comments`, { body: result.reply });
       }
@@ -276,6 +342,7 @@ export async function run(ctx, api, event) {
     case 'render': return render(ctx);
     case 'comment': return comment(ctx, api);
     case 'status': return status(ctx, api);
+    case 'verify-head': return verifyHead(ctx, api);
     default: throw new Error(`Unknown command: ${ctx.command}`);
   }
 }

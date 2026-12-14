@@ -16,12 +16,14 @@ plan_file="$RUNNER_TEMP/terraform-${TF_RUN_ROOT_NAME}.tfplan"
 : >"$text_file"
 
 outcome=failure
+plan_sha256=
 finish() {
   rm -f "$plan_file"
   {
     echo "outcome=$outcome"
     echo "text-file=$text_file"
     echo "summary-file=$summary_file"
+    echo "plan-sha256=$plan_sha256"
   } >>"$GITHUB_OUTPUT"
 }
 trap finish EXIT
@@ -83,8 +85,12 @@ case "$TF_RUN_MODE" in
       change: [.resource_changes[]? | select(.change.actions == ["update"])] | length,
       destroy: [.resource_changes[]? | select(.change.actions == ["delete"])] | length,
       replace: [.resource_changes[]? | select((.change.actions | length) == 2)] | length,
-      imports: [.resource_changes[]? | select(.change.importing != null)] | length
+      imports: [.resource_changes[]? | select(.change.importing != null)] | length,
+      forget: [.resource_changes[]? | select(.change.actions == ["forget"])] | length,
+      outputs: [(.output_changes // {}) | to_entries[] | select(.value.actions != ["no-op"])] | length
     }' >"$summary_file"
+    # The plan status carries this hash; the apply refuses a downloaded plan with another one.
+    plan_sha256=$(sha256sum "$plan_file" | cut -c1-64)
     aws s3 cp --only-show-errors "${sse_args[@]}" "$plan_file" "$plan_object"
     if [ "$fmt_status" -ne 0 ]; then
       echo "::error::terraform fmt found unformatted files; run terraform fmt -recursive."
@@ -93,10 +99,22 @@ case "$TF_RUN_MODE" in
     if [ "$plan_status" -eq 2 ]; then outcome=changes; else outcome=no-changes; fi
     ;;
   apply)
+    if [[ ! "${TF_RUN_PLAN_SHA256:-}" =~ ^[0-9a-f]{32,64}$ ]]; then
+      echo "No plan hash for ${TF_RUN_ROOT_NAME}; comment /plan ${TF_RUN_ROOT_NAME} again." | tee -a "$text_file"
+      exit 1
+    fi
     if ! aws s3 cp --only-show-errors "$plan_object" "$plan_file" 2>>"$text_file"; then
       echo "No saved plan of ${TF_RUN_ROOT_NAME} for ${TF_RUN_SHA}; comment /plan ${TF_RUN_ROOT_NAME} first." | tee -a "$text_file"
       exit 1
     fi
+    actual_sha256=$(sha256sum "$plan_file" | cut -c1-64)
+    if [[ "$actual_sha256" != "$TF_RUN_PLAN_SHA256"* ]]; then
+      echo "The saved plan of ${TF_RUN_ROOT_NAME} is not the one that was planned and reviewed (hash mismatch); nothing was applied. Comment /plan ${TF_RUN_ROOT_NAME} again." | tee -a "$text_file"
+      exit 1
+    fi
+    plan_sha256=$actual_sha256
+    # Record exactly what is applied, rendered from the plan file itself.
+    tf show "$plan_file"
     tf apply -input=false -lock-timeout="${TF_RUN_LOCK_TIMEOUT:-5m}" "$plan_file"
     aws s3 rm --only-show-errors "$plan_object"
     outcome=success

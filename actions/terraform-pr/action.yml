@@ -6,7 +6,7 @@ author: Filipe Bojikian Rissi
 
 inputs:
   command:
-    description: "`context`, `render`, `comment`, or `status`."
+    description: "`context`, `render`, `comment`, `status`, or `verify-head`."
     required: true
   github-token:
     description: "Token for the GitHub API (`pull-requests: write` for replies and comments, `statuses: write` for statuses)."
@@ -25,11 +25,11 @@ inputs:
     required: false
     default: "0"
   pr-number:
-    description: "`comment`: pull request number."
+    description: "`comment` and `verify-head`: pull request number."
     required: false
     default: ""
   sha:
-    description: "`render` and `status`: head commit SHA."
+    description: "`render`, `status`, and `verify-head`: head commit SHA."
     required: false
     default: ""
   root:
@@ -70,6 +70,10 @@ inputs:
     default: ""
   context:
     description: "`status`: status context."
+    required: false
+    default: ""
+  plan-sha256:
+    description: "`render`: SHA-256 of the saved plan, shown in the plan comment and carried by the plan status."
     required: false
     default: ""
 
@@ -117,6 +121,7 @@ runs:
         TERRAFORM_PR_STATE: ${{ inputs.state }}
         TERRAFORM_PR_DESCRIPTION: ${{ inputs.description }}
         TERRAFORM_PR_CONTEXT: ${{ inputs.context }}
+        TERRAFORM_PR_PLAN_SHA256: ${{ inputs.plan-sha256 }}
       run: node "$GITHUB_ACTION_PATH/main.mjs"
 
 branding:

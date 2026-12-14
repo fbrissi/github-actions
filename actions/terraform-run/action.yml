@@ -41,7 +41,7 @@ inputs:
     required: false
     default: ""
   env-secret-id:
-    description: Secrets Manager JSON secret whose keys are exported (masked) as environment variables; empty for none.
+    description: Secrets Manager JSON secret whose `TF_VAR_*` keys are exported (masked) as environment variables; empty for none.
     required: false
     default: ""
   pr-number:
@@ -58,6 +58,10 @@ inputs:
     description: How long to wait for the state lock.
     required: false
     default: 5m
+  plan-sha256:
+    description: "`apply`: SHA-256 (or its first 32 or more hex digits) the saved plan must have; it is refused otherwise."
+    required: false
+    default: ""
 
 outputs:
   outcome:
@@ -69,6 +73,9 @@ outputs:
   summary-file:
     description: "`plan`: JSON counts of the plan."
     value: ${{ steps.run.outputs.summary-file }}
+  plan-sha256:
+    description: "`plan` and `apply`: SHA-256 of the saved plan."
+    value: ${{ steps.run.outputs.plan-sha256 }}
 
 runs:
   using: composite
@@ -109,6 +116,7 @@ runs:
         TF_RUN_SHA: ${{ inputs.sha }}
         TF_RUN_LOCK_ID: ${{ inputs.lock-id }}
         TF_RUN_LOCK_TIMEOUT: ${{ inputs.lock-timeout }}
+        TF_RUN_PLAN_SHA256: ${{ inputs.plan-sha256 }}
         TF_RUN_OUT_DIR: ${{ runner.temp }}/terraform-out/${{ inputs.root-name }}
       run: bash "$GITHUB_ACTION_PATH/terraform.sh"
 

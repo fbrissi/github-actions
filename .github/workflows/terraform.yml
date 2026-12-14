@@ -82,6 +82,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+      statuses: write
     outputs:
       mode: ${{ steps.context.outputs.mode }}
       roots: ${{ steps.context.outputs.roots }}
@@ -159,6 +160,7 @@ jobs:
           summary-file: ${{ steps.run.outputs.summary-file }}
           body-file: ${{ runner.temp }}/terraform-plan-${{ matrix.root.name }}.md
           sha: ${{ env.TF_SHA }}
+          plan-sha256: ${{ steps.run.outputs.plan-sha256 }}
       - if: ${{ always() && steps.render.outcome == 'success' }}
         uses: fbrissi/github-actions/actions/terraform-pr@v2
         with:
@@ -172,8 +174,8 @@ jobs:
           command: status
           sha: ${{ env.TF_SHA }}
           context: terraform/plan/${{ matrix.root.name }}
-          state: ${{ steps.run.outcome == 'success' && 'success' || 'failure' }}
-          description: ${{ steps.run.outcome == 'success' && steps.render.outputs.description || 'Plan failed' }}
+          state: ${{ steps.run.outcome == 'success' && steps.render.outcome == 'success' && 'success' || 'failure' }}
+          description: ${{ steps.run.outcome == 'success' && steps.render.outcome == 'success' && steps.render.outputs.description || 'Plan failed' }}
 
   apply:
     name: Terraform / apply ${{ matrix.root.name }}
@@ -205,6 +207,11 @@ jobs:
           context: terraform/apply/${{ matrix.root.name }}
           state: pending
           description: Applying
+      - uses: fbrissi/github-actions/actions/terraform-pr@v2
+        with:
+          command: verify-head
+          pr-number: ${{ env.TF_PR }}
+          sha: ${{ env.TF_SHA }}
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.TF_SHA }}
@@ -213,6 +220,7 @@ jobs:
         uses: fbrissi/github-actions/actions/terraform-run@v2
         with:
           mode: apply
+          plan-sha256: ${{ matrix.root.plan-sha256 }}
           root-name: ${{ matrix.root.name }}
           root-dir: ${{ matrix.root.dir }}
           var-files: ${{ matrix.root.var-files && toJson(matrix.root.var-files) || '' }}
@@ -237,6 +245,7 @@ jobs:
           text-file: ${{ steps.run.outputs.text-file }}
           body-file: ${{ runner.temp }}/terraform-apply-${{ matrix.root.name }}.md
           sha: ${{ env.TF_SHA }}
+          plan-sha256: ${{ steps.run.outputs.plan-sha256 }}
       - if: ${{ always() && steps.render.outcome == 'success' }}
         uses: fbrissi/github-actions/actions/terraform-pr@v2
         with:
