@@ -6,6 +6,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.3.0
+
+### Security
+
+- **A task App for the agents that write, with its key only in AWS.** In v3.2.0 the `ai-task` and `ai-complement`
+  agents, which create issues, branches, and pull requests as they work, still minted their App token from the
+  `AGENT_APP_PRIVATE_KEY` GitHub secret. New inputs `task-role-to-assume`, `task-secrets-id`, `task-secrets-map`,
+  `task-environment` (default `ai-task`), and `task-client-id` (default the `TASK_APP_CLIENT_ID` variable). With
+  `task-role-to-assume`, the agent's job runs in `task-environment`, loads `TASK_APP_PRIVATE_KEY` from a secret that
+  holds only that key for the settings check and the token step and clears it right after, loads the model tokens from
+  `secrets-id` as before, and never reads `app-secrets-id`. It fails before any key or agent when `task-environment` is
+  empty or equals `publish-environment` (case-insensitive). The other jobs of these workflows keep the apps role.
+- The task token never asks for `actions` or `workflows`: give the task App `contents`, `issues`, `pull-requests`, and
+  `issue-fields` write and organization `projects` write only, so an agent misled by what it read cannot merge, change
+  workflows, or dispatch runs. In this mode `orchestrate` cannot dispatch the implementation runs itself, and
+  `app-token-permission-workflows` does not reach the agent; `ai-complement`'s agent loses `actions` and `checks` read.
+- **Deprecated:** an agent token from the `AGENT_APP_PRIVATE_KEY` GitHub secret (no `task-role-to-assume`) keeps
+  working and prints a warning.
+
+### Changed
+
+- **Docs:** [GitHub App](docs/delivery/github-app.md#one-app-per-role) describes one App per role (reviewer, publisher,
+  task, branch updater, secrets) with their minimal permissions and the three secrets per organization (models, apps,
+  task); [configuration](docs/configuration.md#task-app-for-the-agents-that-write-task-role-to-assume) the inputs and
+  the trust of each role.
+
+### Migrating
+
+1. Create a task GitHub App per organization with only `contents`, `issues`, `pull-requests`, and `issue-fields`
+   write (and organization `projects` write if you use projects), install it, and set its client ID in the
+   `TASK_APP_CLIENT_ID` variable (or `task-client-id`).
+2. Store its private key as `TASK_APP_PRIVATE_KEY` in a new secret that holds nothing else.
+3. Create a task role that reads only that secret and trusts only `repo:<owner>/<repo>:environment:ai-task` (or its
+   immutable-ID form); add `environment:ai-task` to the models role's trust.
+4. Create the `ai-task` environment (default branch only, no reviewers), and add to the `ai-task` and `ai-complement`
+   callers `task-role-to-assume: ${{ vars.<TASK_ROLE_VARIABLE> }}` and `task-secrets-id: ${{ vars.<TASK_SECRET_VARIABLE> }}`.
+5. Remove the `AGENT_APP_PRIVATE_KEY` GitHub secret once no caller uses it.
+
 ## v3.2.0
 
 ### Security
