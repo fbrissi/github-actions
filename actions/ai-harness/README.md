@@ -71,15 +71,19 @@ narrowest tokens that work.
 
 ## OIDC and the GitHub outbox
 
-The harness runs without `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, so neither the agent nor
-anything it runs can mint the job's GitHub OIDC token (and assume the job's AWS role).
+The harness runs without `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, so the agent does not
+inherit what it needs to mint the job's GitHub OIDC token. This is defense in depth only: a process can still read its
+parent's environment through `/proc`, and hosted runners allow `sudo`. What keeps a key from the agent is the trust of
+the AWS role that reads it.
 
 ### GitHub outbox
 
 With `github-outbox`, the agent works with a read-only token and queues each GitHub change with
 `ai-outbox <POST|PATCH|PUT|DELETE> <API path> [<JSON body file> | -]` (for example
 `ai-outbox POST repos/<owner>/<repo>/issues/12/comments body.json`), which writes one numbered JSON request to the
-directory. Commits stay local. [`ai-publish`](../ai-publish/README.md) `collect` uploads them, and `publish`, in a job
+directory. GraphQL is only `ai-outbox resolve-thread <thread node id>` and
+`ai-outbox reply-thread <thread node id> <body file | ->`, which write the fixed documents of
+[`mutations.json`](../ai-publish/mutations.json), the only GraphQL `ai-publish` sends. Commits stay local. [`ai-publish`](../ai-publish/README.md) `collect` uploads them, and `publish`, in a job
 that never runs the agent or the repository code, validates every request against the workflow's allowed list and
 sends it with a GitHub App token. The agent never sees a response, so it suits work whose writes come at the end (a
 review, replies, a decision), not agents that read back what they create.

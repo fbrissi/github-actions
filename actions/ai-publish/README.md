@@ -11,7 +11,7 @@ role trusts, publishes what the agent produced after validating it. The AI workf
 | `prepare` | trusted (never runs the agent or pull request code) | Fetches `refs` into a fresh bare repository (no checkout, hook, or filter runs) and bundles them; with `closing-issues: true`, writes the issues `pr-number` closes, and their parent issues, to `issues/<number>.md`; with `failed-logs-sha`, writes the last 200 KB of the log of each failed GitHub Actions check run on that commit (at most 10) to `ci-logs/`. Uploads all of it as `artifact`. |
 | `checkout` | agent | Downloads `artifact`; when it has a bundle, replaces the workspace with a clone of it and checks out `refs` (the first bundled branch when empty), every bundled branch under `origin/`. The `dir` output holds the files. |
 | `collect` | agent, after the agent | Uploads as `artifact` the requests the agent queued in `outbox` (the `github-outbox` of [`ai-harness`](../ai-harness/README.md#github-outbox); at most 100 files of 1 MB), its commits after `start-sha` as a git bundle, and `files` (at most 1 MB each, under `files/`). Not a security boundary: `publish` checks everything again. |
-| `publish` | trusted, needs `github-token` (a GitHub App token) | Downloads `artifact` and, before any write: refuses every request no `allow` line allows, more than `max-requests`, a body over 256 KB or 1 MB in all, and the whole result when the head of `pr-number` is no longer `head-sha`. Then pushes the commits to `push-branch` from a fresh bare repository, never forced, only when the branch is still at `start-sha`, the bundle head contains it and is the head the agent's job recorded, and no commit changes `.github/workflows/**` (unless `allow-workflow-changes`, or the file is identical in `base-sha`, so a base merge passes). Then sends the requests in order. |
+| `publish` | trusted, needs `github-token` (a GitHub App token) | Downloads `artifact` and, before any write: refuses a link or special file anywhere in it, every request no `allow` line allows, more than `max-requests`, a body over 256 KB or 1 MB in all, and the whole result when the head of `pr-number` is no longer `head-sha`. Then pushes the commits to `push-branch` from a fresh bare repository, never forced, only when the branch is still at `start-sha`, the bundle head contains it and is the head the agent's job recorded, and no commit changes `.github/workflows/**` (unless `allow-workflow-changes`, or the file is identical in `base-sha`, so a base merge passes). Then sends the requests in order. |
 
 ## `allow`
 
@@ -22,13 +22,15 @@ One allowed request per line, `METHOD path [field=value | !field ...]`:
 - `field=value` pins a body field: a different value refuses the request, a missing one is set (for example
   `POST repos/{repo}/pulls/{pr}/reviews commit_id={head}` publishes a review only on the reviewed head, and
   `PUT repos/{repo}/pulls/{pr}/merge sha={head}` merges only the decided head). `!field` refuses a body with that field.
-- `POST graphql mutation=a,b` allows a GraphQL request that is one mutation whose top-level fields are all listed
-  (no fragments, no second operation).
+- `POST graphql mutation=a,b` allows the listed GraphQL mutations of [`mutations.json`](mutations.json)
+  (`resolveReviewThread`, `addPullRequestReviewThreadReply`). A GraphQL request is sent only when its query is one of
+  those documents byte for byte (after trimming) and its variables are exactly the document's, each a non-empty
+  string, with the thread id only in the `$threadId: ID!` variable; any other query (a literal id, an alias, a comment,
+  a second operation, a fragment) is refused. `ai-outbox resolve-thread` and `reply-thread` write these documents.
 - Whatever the lines allow, a comment update (`PATCH repos/{repo}/issues/comments/{id}` or
   `PATCH repos/{repo}/pulls/comments/{id}`) is sent only when the comment is on `pr-number` and its author is
-  `<app-slug>[bot]`, and a GraphQL mutation only when every review thread it names (`threadId` or
-  `pullRequestReviewThreadId`, as a literal, a variable, or a field of an `input` variable) is on `pr-number` in this
-  repository. Both are read with `github-token` before anything is pushed or sent.
+  `<app-slug>[bot]`, and a GraphQL mutation only when its review thread is on `pr-number` in this repository. Both are
+  read with `github-token` before anything is pushed or sent.
 
 ## Inputs
 

@@ -5,7 +5,9 @@
 // With app-role-to-assume, the GitHub App private keys are out of reach of every job that runs the agent or pull request
 // code: in such a job any step can mint the job's OIDC token and read every key the job's role can read, so those jobs
 // never load an App key from AWS, the jobs that do (in publish-environment) never run the agent or pull request code,
-// and the agent's jobs keep the OIDC token request variables away from the install command and the agent.
+// every one of those jobs first refuses a publish-environment that is empty or the agent's. As defense in depth only
+// (a child can read its parent's environment), the install and setup commands and the agent run without the OIDC token
+// request variables.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';

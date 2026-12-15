@@ -15,8 +15,12 @@
   the code a job runs can read everything the job's role can. With `app-role-to-assume`, the jobs that run the agent,
   a checkout, or an install or setup command read only the models secret, and the GitHub App private keys are read
   only by jobs in `publish-environment` that never run either: they validate what the agent queued and produced
-  ([`ai-publish`](../actions/ai-publish/README.md)) and publish it. The install and setup commands and the agent run
-  without the OIDC token request variables. Accepted risk: code in the agent's job can read the model and API tokens of
+  ([`ai-publish`](../actions/ai-publish/README.md)) and publish it. The boundary is the trust of the apps role, which must name only
+  `publish-environment` (the jobs refuse to run when it is empty or equals `environment`). The install and setup
+  commands and the agent also run without the OIDC token request variables, as defense in depth only: a child process
+  can read its parent's environment through `/proc`, and hosted runners allow `sudo`. Publish jobs send only queued
+  requests their workflow allows, edit only the App's own comments on the pull request, and send GraphQL only as fixed
+  documents whose review threads must be on the pull request. Accepted risk: code in the agent's job can read the model and API tokens of
   its job's secret. `ai-task` and `ai-complement` agents write to GitHub as they work, so their App token comes from a
   GitHub secret that reaches only the token step (see
   [Keep the App keys away from the agent](configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume)).

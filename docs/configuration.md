@@ -282,7 +282,14 @@ Split the keys in two secrets, read by two roles:
 
 The roles are told apart by the environment in the OIDC `sub`: the agent's jobs keep their `environment` (for example
 `code-review`, `pr-fix`, `merge-decision`, `qa`), and the jobs that read App keys run in `publish-environment`. Code in
-the agent's job cannot change its job's environment, so it can never get a token the apps role trusts.
+the agent's job cannot change its job's environment, so it can never get a token the apps role trusts. **That trust is
+the boundary**, so the apps role must trust only `repo:<owner>/<repo>:environment:<publish-environment>` (or its
+immutable-ID form, when the repository's OIDC subject template uses `repository_owner_id` and `repository_id`): never
+`ref:refs/heads/<branch>`, `pull_request`, or an agent environment. With `app-role-to-assume`, every job of these
+workflows that runs the agent or reads App keys first fails the run when `publish-environment` is empty or equals
+`environment` (case-insensitive), and a publish job never falls back to `environment`. The install and setup commands
+and the agent also run without the OIDC token request variables, but that is defense in depth only, not a boundary: a
+child process can read its parent's environment through `/proc`, and hosted runners allow `sudo`.
 
 With `app-role-to-assume`, the agent's job gets no App key and no App token: the agent reads GitHub with `GITHUB_TOKEN`
 (read scopes only) and, through [`ai-harness`](../actions/ai-harness/README.md) `github-outbox`, queues the changes it
@@ -305,7 +312,8 @@ as an artifact.
 | `branch-update.yml`, `branch-update-command.yml` | The resolving agent's merge commit goes to `resolve-publish`, which runs `resolve-push` on it in a bare repository. |
 | `ai-task.yml`, `ai-complement.yml` | Their agents write to GitHub as they work (issues, milestones, branches, pull requests), which a later job cannot replay. Their agent jobs never read App keys from AWS: pass `AGENT_APP_PRIVATE_KEY` as a GitHub secret (environment secret of `environment`), which reaches only the token step, as in v2. Their other jobs use the apps role. |
 | `social-content-generate.yml`, `social-content-adjust.yml` | `app-role-to-assume` only switches the agent's job to the models secret: the review issue is opened with `GITHUB_TOKEN` (or a GitHub secret `AGENT_APP_PRIVATE_KEY`). |
-| `ai-resume.yml`, `branch-sync.yml`, `branch-update-suggest.yml`, `quality-failure.yml`, `social-content-publish.yml`, `terraform-permissions.yml` | Unchanged: they never run the agent or pull request code, so give them the apps role and secret as `aws-role-to-assume` and `secrets-id` (with an `environment` the role trusts, where they have one). |
+| `ai-resume.yml`, `branch-update-suggest.yml`, `quality-failure.yml`, `social-content-publish.yml` | Unchanged: they never run the agent or pull request code, and they take an `environment` input. To use the apps role and secret as their `aws-role-to-assume` and `secrets-id`, call them with `environment: <publish-environment>`, the only `sub` the apps role trusts. |
+| `branch-sync.yml`, `terraform-permissions.yml` | Unchanged, and they have no `environment` input, so their `sub` is `ref:` or `pull_request`, which the apps role must never trust. Do not give them the apps role: `branch-sync` needs an App key, so pass `AGENT_APP_PRIVATE_KEY` to it as a GitHub secret or from a role trusted only for that `sub` and a secret with only that key; `terraform-permissions` reads only `CLOUDFLARE_API_TOKEN` and checks out pull request code, so give it a role and secret of its own. |
 
 Every job that reads the apps secret also runs in `publish-environment`, including the existing trusted jobs (gates,
 finish, follow-up, handoff, push). Give it a deployment branch rule for the branch the callers run on (the default
@@ -337,8 +345,8 @@ IAM: two roles, each with the [policy above](#iam-role) on its own secret only.
 
 - Models role: `sub` `repo:<owner>/<repo>:environment:<name>` for each agent environment (`code-review`, `pr-fix`,
   `merge-decision`, `qa`, and the `environment` of the other AI callers). Never `publish-environment`.
-- Apps role: `sub` `repo:<owner>/<repo>:environment:ai-publish` only; run the unchanged workflows above with
-  `environment: ai-publish` where they take an `environment` input. Never an agent environment, never `pull_request`,
-  and avoid `ref:refs/heads/<branch>`: it also trusts every other job on that branch with `id-token: write`.
+- Apps role: `sub` `repo:<owner>/<repo>:environment:ai-publish` (your `publish-environment`) only, or its immutable-ID
+  form. Never an agent environment, never `pull_request`, never `ref:refs/heads/<branch>`: a `ref:` subject also matches
+  every other job on that branch with `id-token: write`, agent jobs included when they run without an environment.
 - The apps secret must not be readable by the models role (a resource policy that denies every other principal makes
   that hold even if a policy is widened later).
