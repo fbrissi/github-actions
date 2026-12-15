@@ -664,7 +664,8 @@ jobs:
         if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
-      # A review on the reviewed head only, and comments, replies, and resolved threads on this pull request only.
+      # A review on the reviewed head only, and comments, replies, and resolved threads on this pull request only; an
+      # edited comment must also be the App's own (ai-publish checks both with the token before it sends anything).
       - name: Publish the review
         id: publish
         uses: fbrissi/github-actions/actions/ai-publish@v3
@@ -672,6 +673,7 @@ jobs:
           command: publish
           artifact: code-review-result-${{ github.run_id }}-${{ github.run_attempt }}
           github-token: ${{ steps.app-token.outputs.token }}
+          app-slug: ${{ steps.app-token.outputs.app-slug }}
           pr-number: ${{ needs.start-review.outputs.pr_number }}
           head-sha: ${{ needs.start-review.outputs.head_sha }}
           allow: |

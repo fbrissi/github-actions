@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkRequest, mutationFields, parseRules, publish, validateRequests } from './main.mjs';
+import { checkRequest, mutationFields, parseRules, publish, threadIds, validateRequests } from './main.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const REPO = 'octo/app';
@@ -150,6 +150,93 @@ describe('publish', () => {
     });
     assert.deepEqual(order, ['GET', 'push', 'POST']);
     assert.equal(outputs['pushed-sha'], 'c'.repeat(40));
+  });
+});
+
+// A fake GitHub with comments and review threads on two pull requests.
+function scopedApi() {
+  const comments = {
+    '/repos/octo/app/issues/comments/1': { issue_url: 'https://api.github.com/repos/octo/app/issues/12', user: { login: 'agent[bot]' } },
+    '/repos/octo/app/issues/comments/2': { issue_url: 'https://api.github.com/repos/octo/app/issues/13', user: { login: 'agent[bot]' } },
+    '/repos/octo/app/issues/comments/3': { issue_url: 'https://api.github.com/repos/octo/app/issues/12', user: { login: 'someone' } },
+    '/repos/octo/app/pulls/comments/4': { pull_request_url: 'https://api.github.com/repos/octo/app/pulls/12', user: { login: 'agent[bot]' } },
+    '/repos/octo/app/pulls/comments/5': { pull_request_url: 'https://api.github.com/repos/octo/app/pulls/13', user: { login: 'agent[bot]' } }
+  };
+  const threads = { T12: { pullRequest: { number: 12, repository: { nameWithOwner: REPO } } }, T13: { pullRequest: { number: 13, repository: { nameWithOwner: REPO } } }, OTHER: { pullRequest: { number: 12, repository: { nameWithOwner: 'other/app' } } } };
+  const sent = [];
+  return {
+    sent,
+    async request(method, path, body) {
+      if (method === 'GET' && path === `/repos/${REPO}/pulls/12`) return { data: { head: { sha: HEAD } } };
+      if (method === 'GET') {
+        if (!comments[path]) throw Object.assign(new Error('Not Found'), { status: 404 });
+        return { data: comments[path] };
+      }
+      sent.push(`${method} ${path}`);
+      return { data: {} };
+    },
+    async graphql(query, variables) {
+      if (/^\s*query/.test(query)) return { node: threads[variables.id] ?? null };
+      sent.push(`GRAPHQL ${JSON.stringify(variables)}`);
+      return {};
+    }
+  };
+}
+
+describe('publish scope', () => {
+  let dir;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'ai-publish-scope-'));
+    mkdirSync(join(dir, 'requests'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const allow = `${ALLOW}\nPATCH repos/{repo}/issues/comments/{id}\nPATCH repos/{repo}/pulls/comments/{id}`;
+  const env = { GITHUB_REPOSITORY: REPO, AI_PUBLISH_ALLOW: allow, AI_PUBLISH_PR_NUMBER: '12', AI_PUBLISH_HEAD_SHA: HEAD, AI_PUBLISH_APP_SLUG: 'agent' };
+  const run = (...requests) => {
+    requests.forEach((request, index) => writeFileSync(join(dir, 'requests', `${String(index + 1).padStart(4, '0')}.json`), JSON.stringify(request)));
+    const api = scopedApi();
+    return { api, result: publish({ ...env, AI_PUBLISH_DIR: dir }, api) };
+  };
+  const edit = (kind, id) => ({ method: 'PATCH', path: `repos/${REPO}/${kind}/comments/${id}`, body: { body: 'edited' } });
+  const resolve = (query, variables) => ({ method: 'POST', path: 'graphql', body: { query, variables } });
+  const RESOLVE = 'mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }';
+
+  it("sends edits of the App's own comments and mutations on this pull request's threads", async () => {
+    const { api, result } = run(
+      edit('issues', 1),
+      edit('pulls', 4),
+      resolve(RESOLVE, { id: 'T12' }),
+      resolve('mutation { resolveReviewThread(input: {threadId: "T12"}) { thread { id } } }'),
+      resolve('mutation($input: AddPullRequestReviewThreadReplyInput!) { addPullRequestReviewThreadReply(input: $input) { comment { id } } }', { input: { pullRequestReviewThreadId: 'T12', body: 'done' } })
+    );
+    assert.equal((await result).outputs.requests, 5);
+    assert.equal(api.sent.length, 5);
+  });
+
+  for (const [title, request, reason] of [
+    ['a comment on another pull request', edit('issues', 2), /not on pull request #12/],
+    ['a review comment on another pull request', edit('pulls', 5), /not on pull request #12/],
+    ['a comment by another author', edit('issues', 3), /not by agent\[bot\]/],
+    ['a missing comment', edit('issues', 9), /could not read the comment/],
+    ['a thread on another pull request', resolve(RESOLVE, { id: 'T13' }), /thread T13 is not on pull request #12/],
+    ['a thread of another repository', resolve(RESOLVE, { id: 'OTHER' }), /thread OTHER is not on pull request #12/],
+    ['a mutation whose thread it cannot see', resolve('mutation($t: String) { resolveReviewThread(input: {clientMutationId: $t}) { thread { id } } }', { t: 'x' }), /names no review thread/]
+  ]) {
+    it(`refuses everything for ${title}`, async () => {
+      const { api, result } = run({ method: 'POST', path: `repos/${REPO}/issues/12/comments`, body: { body: 'ok' } }, request);
+      await assert.rejects(result, reason);
+      assert.deepEqual(api.sent, []);
+    });
+  }
+
+  it('refuses a comment update without the App slug', async () => {
+    writeFileSync(join(dir, 'requests', '0001.json'), JSON.stringify(edit('issues', 1)));
+    await assert.rejects(publish({ ...env, AI_PUBLISH_APP_SLUG: '', AI_PUBLISH_DIR: dir }, scopedApi()), /needs pr-number and app-slug/);
+  });
+
+  it('reads thread ids from literals, variables, and input variables', () => {
+    assert.deepEqual(threadIds({ query: 'mutation { a: resolveReviewThread(input: {threadId: "A"}) { thread { id } } b: resolveReviewThread(input: {threadId: $b}) { thread { id } } }', variables: { b: 'B' } }, ['resolveReviewThread', 'resolveReviewThread']), ['A', 'B']);
+    assert.equal(threadIds({ query: 'mutation { resolveReviewThread(input: {threadId: $b}) { thread { id } } }', variables: {} }, ['resolveReviewThread']), null);
   });
 });
 

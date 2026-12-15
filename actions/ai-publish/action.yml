@@ -69,6 +69,13 @@ inputs:
       `{head}` are this run's values and `{id}` is any number; `field=value` pins a body field (a different value is
       refused, a missing one is set) and `!field` refuses a body with that field. `POST graphql mutation=a,b` allows
       GraphQL mutations whose fields are all in the list. A queued request no line allows fails the publish before any write.
+      Whatever the lines allow, a comment update (`PATCH repos/{repo}/issues/comments/{id}` or `.../pulls/comments/{id}`)
+      must target a comment of `pr-number` by `<app-slug>[bot]`, and a GraphQL mutation must name review threads of
+      `pr-number` only (`threadId` or `pullRequestReviewThreadId`); both are checked with `github-token` first.
+    required: false
+    default: ""
+  app-slug:
+    description: "`publish`: slug of the App whose token publishes (the `app-slug` output of create-github-app-token). A queued comment update is sent only for a comment of this pull request by `<app-slug>[bot]`."
     required: false
     default: ""
   max-requests:
@@ -203,6 +210,7 @@ runs:
         AI_PUBLISH_BASE_SHA: ${{ inputs.base-sha }}
         AI_PUBLISH_ALLOW_WORKFLOW_CHANGES: ${{ inputs.allow-workflow-changes }}
         AI_PUBLISH_MAX_REQUESTS: ${{ inputs.max-requests }}
+        AI_PUBLISH_APP_SLUG: ${{ inputs.app-slug }}
       run: node "$GITHUB_ACTION_PATH/main.mjs" publish
 
 branding:

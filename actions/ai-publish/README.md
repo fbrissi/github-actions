@@ -24,6 +24,11 @@ One allowed request per line, `METHOD path [field=value | !field ...]`:
   `PUT repos/{repo}/pulls/{pr}/merge sha={head}` merges only the decided head). `!field` refuses a body with that field.
 - `POST graphql mutation=a,b` allows a GraphQL request that is one mutation whose top-level fields are all listed
   (no fragments, no second operation).
+- Whatever the lines allow, a comment update (`PATCH repos/{repo}/issues/comments/{id}` or
+  `PATCH repos/{repo}/pulls/comments/{id}`) is sent only when the comment is on `pr-number` and its author is
+  `<app-slug>[bot]`, and a GraphQL mutation only when every review thread it names (`threadId` or
+  `pullRequestReviewThreadId`, as a literal, a variable, or a field of an `input` variable) is on `pr-number` in this
+  repository. Both are read with `github-token` before anything is pushed or sent.
 
 ## Inputs
 
@@ -44,6 +49,7 @@ One allowed request per line, `METHOD path [field=value | !field ...]`:
 | `base-sha` | `""` | `publish`: base commit for the workflow-file check and the `base-merged` output. |
 | `allow-workflow-changes` | `false` | `publish`: let the commits change `.github/workflows/**`. |
 | `allow` | `""` | `publish`: allowed requests, see above. |
+| `app-slug` | `""` | `publish`: slug of the App behind `github-token`; queued comment updates must target its own comments. |
 | `max-requests` | `30` | `publish`: most requests sent. |
 
 Outputs: `dir` (`checkout`, `publish`: the downloaded files), `commits` (`collect`), `pushed-sha`, `base-merged`

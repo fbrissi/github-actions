@@ -127,6 +127,79 @@ export function checkRequest(request, rules) {
   return { error: `${method} ${path} is not allowed${reasons.length ? ` (${reasons.join('; ')})` : ''}` };
 }
 
+const THREAD_FIELDS = ['threadId', 'pullRequestReviewThreadId'];
+const THREAD_QUERY = `query($id: ID!) {
+  node(id: $id) {
+    ... on PullRequestReviewThread { pullRequest { number repository { nameWithOwner } } }
+  }
+}`;
+
+// The review thread ids a GraphQL mutation names, as literals, variables, or fields of an `input: $variable` object.
+// Returns null when one of its fields names no thread this check can see.
+export function threadIds(body, fields) {
+  const query = String(body?.query ?? '');
+  const variables = body?.variables ?? {};
+  const ids = [];
+  const key = THREAD_FIELDS.join('|');
+  for (const match of query.matchAll(new RegExp(`\\b(?:${key})\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$([A-Za-z_][A-Za-z0-9_]*))`, 'g'))) {
+    ids.push(match[1] !== undefined ? match[1] : variables[match[2]]);
+  }
+  for (const match of query.matchAll(/\binput\s*:\s*\$([A-Za-z_][A-Za-z0-9_]*)/g)) {
+    const input = variables[match[1]];
+    for (const field of THREAD_FIELDS) if (input && typeof input === 'object' && field in input) ids.push(input[field]);
+  }
+  if (ids.length < fields.length || !ids.every((id) => typeof id === 'string' && id)) return null;
+  return ids;
+}
+
+// Every comment an update targets, and every review thread a mutation targets, must belong to this pull request; a
+// comment must also be the App's own. Checked with the App token before anything is sent.
+export async function scopeViolations(requests, api, { repo, pr, bot }) {
+  const errors = [];
+  for (const request of requests) {
+    const issueComment = new RegExp(`^repos/${repo.replaceAll('.', '\\.')}/issues/comments/([0-9]+)$`).exec(request.path);
+    const reviewComment = new RegExp(`^repos/${repo.replaceAll('.', '\\.')}/pulls/comments/([0-9]+)$`).exec(request.path);
+    if (issueComment || reviewComment) {
+      if (!pr || !bot) {
+        errors.push(`${request.name}: a comment update needs pr-number and app-slug`);
+        continue;
+      }
+      const kind = issueComment ? 'issues' : 'pulls';
+      let data;
+      try {
+        ({ data } = await api.request('GET', `/repos/${repo}/${kind}/comments/${(issueComment ?? reviewComment)[1]}`));
+      } catch (error) {
+        errors.push(`${request.name}: could not read the comment (${error.status ?? error.message})`);
+        continue;
+      }
+      const owner = issueComment ? data?.issue_url : data?.pull_request_url;
+      if (!String(owner ?? '').endsWith(`/repos/${repo}/${kind}/${pr}`)) errors.push(`${request.name}: the comment is not on pull request #${pr}`);
+      else if (data?.user?.login !== bot) errors.push(`${request.name}: the comment is not by ${bot}`);
+      continue;
+    }
+    if (request.path !== 'graphql') continue;
+    const fields = mutationFields(request.body.query) ?? [];
+    const ids = threadIds(request.body, fields);
+    if (!pr || !ids) {
+      errors.push(`${request.name}: the GraphQL mutation names no review thread of pull request #${pr || '?'}`);
+      continue;
+    }
+    for (const id of ids) {
+      let node;
+      try {
+        ({ node } = await api.graphql(THREAD_QUERY, { id }));
+      } catch (error) {
+        errors.push(`${request.name}: could not read thread ${id} (${error.message})`);
+        continue;
+      }
+      if (node?.pullRequest?.repository?.nameWithOwner !== repo || String(node?.pullRequest?.number) !== pr) {
+        errors.push(`${request.name}: thread ${id} is not on pull request #${pr}`);
+      }
+    }
+  }
+  return errors;
+}
+
 export function readRequests(dir) {
   const folder = join(dir, 'requests');
   if (!existsSync(folder)) return [];
@@ -192,6 +265,10 @@ export async function publish(env, api, push = runPush) {
     const { data } = await api.request('GET', `/repos/${repo}/pulls/${pr}`);
     if (data?.head?.sha !== head) fail(`Pull request #${pr} moved from ${head} to ${data?.head?.sha}; nothing was published.`);
   }
+
+  const slug = (env.AI_PUBLISH_APP_SLUG ?? '').trim();
+  const scope = await scopeViolations(requests, api, { repo, pr, bot: slug ? `${slug}[bot]` : '' });
+  if (scope.length) fail(`Refused the agent result, nothing was published:\n- ${scope.join('\n- ')}`);
 
   const outputs = { 'pushed-sha': '', 'base-merged': '', requests: 0 };
   const summary = [];
