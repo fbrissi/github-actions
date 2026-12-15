@@ -370,7 +370,7 @@ the token step and clears it right after, loads the model tokens from `secrets-i
 `app-secrets-id` (nor an App key from `secrets-id`). The job fails before any key or agent when `task-environment` is
 empty or equals `publish-environment` (case-insensitive). The other jobs of these workflows keep using the apps role in
 `publish-environment`. Without `task-role-to-assume`, the agent's token comes from the `AGENT_APP_PRIVATE_KEY` GitHub
-secret, as in v3.2.0, with a deprecation warning. Code in the agent's job can read the task key while the job runs, so
+secret, as in v3.3.0, with a deprecation warning. Code in the agent's job can read the task key while the job runs, so
 give the task App only what [the task App](delivery/github-app.md#one-app-per-role) lists: no `workflows`, no
 `actions`, no merge.
 
