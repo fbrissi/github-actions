@@ -3,7 +3,7 @@
 // repository bundle. `publish` validates the agent's queued GitHub requests against the workflow's `allow` lines, pushes
 // its commits (push.sh), and sends the requests with the GitHub App token. Nothing is written when any request is
 // refused.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -57,55 +57,39 @@ export function parseRules(text = '', values = {}) {
   return rules;
 }
 
-// The field names selected at the top level of a single GraphQL operation, or null when it is not one mutation.
-export function mutationFields(query) {
-  if (typeof query !== 'string') return null;
-  const text = query.replace(/"""[\s\S]*?"""/g, '""').replace(/"(?:[^"\\\n]|\\.)*"/g, '""').replace(/#[^\n]*/g, '');
-  const start = /^\s*mutation\b[^{]*\{/.exec(text);
-  if (!start || /[{}]/.test(text.slice(0, start[0].length - 1).replace(/^\s*mutation\b/, ''))) return null;
-  const fields = [];
-  let depth = 1;
-  let parens = 0;
-  let end = -1;
-  // At the top level, a name is a field; `alias: field` drops the alias. A fragment spread is never allowed.
-  for (const match of text.slice(start[0].length).matchAll(/[A-Za-z_][A-Za-z0-9_]*|\.\.\.|[{}():]/g)) {
-    const token = match[0];
-    if (token === '(') parens += 1;
-    else if (token === ')') parens -= 1;
-    else if (token === '{') depth += 1;
-    else if (token === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        end = start[0].length + match.index + 1;
-        break;
-      }
-    } else if (depth === 1 && parens === 0) {
-      if (token === '...') return null;
-      if (token === ':') fields.pop();
-      else fields.push(token);
-    }
-  }
-  if (end < 0 || text.slice(end).trim() !== '') return null;
-  return fields;
+// The only GraphQL documents publish sends, byte for byte, with each thread id a named `ID!` variable. ai-outbox writes
+// exactly these, so no query is ever parsed: anything else (another document, a literal id, an extra variable) is refused.
+export const MUTATIONS = JSON.parse(readFileSync(join(here, 'mutations.json'), 'utf8'));
+
+// The canonical mutation a GraphQL body is, with its checked variables, or an error.
+export function canonicalMutation(body) {
+  const query = typeof body?.query === 'string' ? body.query.trim() : null;
+  const name = Object.keys(MUTATIONS).find((key) => MUTATIONS[key].query === query);
+  if (!name) return { error: 'GraphQL body is not one of the supported mutations (queue it with ai-outbox resolve-thread or reply-thread)' };
+  const variables = body.variables;
+  if (!variables || typeof variables !== 'object' || Array.isArray(variables)) return { error: `GraphQL ${name} needs its variables` };
+  const expected = Object.keys(MUTATIONS[name].variables);
+  const keys = Object.keys(variables);
+  if (keys.length !== expected.length || !expected.every((key) => keys.includes(key))) return { error: `GraphQL ${name} takes exactly the variables ${expected.join(', ')}` };
+  if (!expected.every((key) => typeof variables[key] === 'string' && variables[key] !== '')) return { error: `GraphQL ${name} variables must be non-empty strings` };
+  const threads = expected.filter((key) => MUTATIONS[name].variables[key] === 'ID').map((key) => variables[key]);
+  return { name, query: MUTATIONS[name].query, variables: Object.fromEntries(expected.map((key) => [key, variables[key]])), threads };
 }
 
 export function checkRequest(request, rules) {
   if (!request || typeof request !== 'object' || Array.isArray(request)) return { error: 'not a JSON object' };
   const { method, path } = request;
   const body = request.body ?? null;
-  if (!METHODS.includes(method)) return { error: `unsupported method ${method}` };
-  if (typeof path !== 'string' || !/^[A-Za-z0-9._~%/-]+$/.test(path) || path.includes('..') || path.startsWith('/')) return { error: `invalid path ${path}` };
+  if (!METHODS.includes(method)) return { error: 'unsupported method' };
+  if (typeof path !== 'string' || !/^[A-Za-z0-9._~%/-]+$/.test(path) || path.includes('..') || path.startsWith('/')) return { error: `invalid path (${String(path ?? '').length} characters)` };
   if (body !== null && (typeof body !== 'object' || Array.isArray(body))) return { error: 'the body is not a JSON object' };
   const size = Buffer.byteLength(JSON.stringify(body ?? {}));
   if (size > MAX_BODY) return { error: `the body has ${size} bytes, more than ${MAX_BODY}` };
   if (path === 'graphql') {
-    const fields = mutationFields(body?.query);
-    if (!fields || fields.length === 0) return { error: 'GraphQL body is not one mutation' };
-    const variables = body.variables ?? {};
-    if (typeof variables !== 'object' || Array.isArray(variables)) return { error: 'GraphQL variables are not an object' };
-    const rule = rules.find((item) => item.graphql && item.method === method && fields.every((field) => item.mutations.includes(field)));
-    if (!rule) return { error: `GraphQL mutation ${fields.join(', ')} is not allowed` };
-    return { request: { method, path, body: { query: body.query, variables } }, size };
+    const mutation = canonicalMutation(body);
+    if (mutation.error) return { error: mutation.error };
+    if (!rules.some((item) => item.graphql && item.method === method && item.mutations.includes(mutation.name))) return { error: `GraphQL ${mutation.name} is not allowed` };
+    return { request: { method, path, body: { query: mutation.query, variables: mutation.variables }, threads: mutation.threads }, size };
   }
   const reasons = [];
   for (const rule of rules) {
@@ -127,30 +111,11 @@ export function checkRequest(request, rules) {
   return { error: `${method} ${path} is not allowed${reasons.length ? ` (${reasons.join('; ')})` : ''}` };
 }
 
-const THREAD_FIELDS = ['threadId', 'pullRequestReviewThreadId'];
 const THREAD_QUERY = `query($id: ID!) {
   node(id: $id) {
     ... on PullRequestReviewThread { pullRequest { number repository { nameWithOwner } } }
   }
 }`;
-
-// The review thread ids a GraphQL mutation names, as literals, variables, or fields of an `input: $variable` object.
-// Returns null when one of its fields names no thread this check can see.
-export function threadIds(body, fields) {
-  const query = String(body?.query ?? '');
-  const variables = body?.variables ?? {};
-  const ids = [];
-  const key = THREAD_FIELDS.join('|');
-  for (const match of query.matchAll(new RegExp(`\\b(?:${key})\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$([A-Za-z_][A-Za-z0-9_]*))`, 'g'))) {
-    ids.push(match[1] !== undefined ? match[1] : variables[match[2]]);
-  }
-  for (const match of query.matchAll(/\binput\s*:\s*\$([A-Za-z_][A-Za-z0-9_]*)/g)) {
-    const input = variables[match[1]];
-    for (const field of THREAD_FIELDS) if (input && typeof input === 'object' && field in input) ids.push(input[field]);
-  }
-  if (ids.length < fields.length || !ids.every((id) => typeof id === 'string' && id)) return null;
-  return ids;
-}
 
 // Every comment an update targets, and every review thread a mutation targets, must belong to this pull request; a
 // comment must also be the App's own. Checked with the App token before anything is sent.
@@ -169,7 +134,7 @@ export async function scopeViolations(requests, api, { repo, pr, bot }) {
       try {
         ({ data } = await api.request('GET', `/repos/${repo}/${kind}/comments/${(issueComment ?? reviewComment)[1]}`));
       } catch (error) {
-        errors.push(`${request.name}: could not read the comment (${error.status ?? error.message})`);
+        errors.push(`${request.name}: could not read the comment (${error.status ?? 'error'})`);
         continue;
       }
       const owner = issueComment ? data?.issue_url : data?.pull_request_url;
@@ -178,43 +143,54 @@ export async function scopeViolations(requests, api, { repo, pr, bot }) {
       continue;
     }
     if (request.path !== 'graphql') continue;
-    const fields = mutationFields(request.body.query) ?? [];
-    const ids = threadIds(request.body, fields);
-    if (!pr || !ids) {
+    if (!pr || !request.threads?.length) {
       errors.push(`${request.name}: the GraphQL mutation names no review thread of pull request #${pr || '?'}`);
       continue;
     }
-    for (const id of ids) {
+    for (const id of request.threads) {
       let node;
       try {
         ({ node } = await api.graphql(THREAD_QUERY, { id }));
       } catch (error) {
-        errors.push(`${request.name}: could not read thread ${id} (${error.message})`);
+        errors.push(`${request.name}: could not read its review thread (${error.status ?? 'error'})`);
         continue;
       }
       if (node?.pullRequest?.repository?.nameWithOwner !== repo || String(node?.pullRequest?.number) !== pr) {
-        errors.push(`${request.name}: thread ${id} is not on pull request #${pr}`);
+        errors.push(`${request.name}: its review thread is not on pull request #${pr}`);
       }
     }
   }
   return errors;
 }
 
+// Regular files only: a link or anything else in the artifact is refused, and a file's content is never printed.
 export function readRequests(dir) {
   const folder = join(dir, 'requests');
   if (!existsSync(folder)) return [];
   return readdirSync(folder)
-    .filter((name) => /^[A-Za-z0-9._-]+\.json$/.test(name))
     .sort()
     .map((name) => {
       const file = join(folder, name);
-      if (!statSync(file).isFile()) return { name, error: 'not a file' };
+      const stat = lstatSync(file);
+      if (!/^[A-Za-z0-9._-]+\.json$/.test(name) || !stat.isFile()) return { name: name.replace(/[^A-Za-z0-9._-]/g, '?'), error: 'not a regular .json file' };
       try {
         return { name, value: JSON.parse(readFileSync(file, 'utf8')) };
-      } catch (error) {
-        return { name, error: `not valid JSON (${error.message})` };
+      } catch {
+        return { name, error: `not valid JSON (${stat.size} bytes)` };
       }
     });
+}
+
+// Refuses an artifact holding a link or a special file anywhere.
+export function unsafeEntries(dir, base = dir) {
+  const found = [];
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    const stat = lstatSync(path);
+    if (stat.isDirectory()) found.push(...unsafeEntries(path, base));
+    else if (!stat.isFile()) found.push(path.slice(base.length + 1).replace(/[^A-Za-z0-9._/-]/g, '?'));
+  }
+  return found;
 }
 
 // Every request must be allowed, within the limits, before any is sent.
@@ -256,6 +232,8 @@ export async function publish(env, api, push = runPush) {
   const head = (env.AI_PUBLISH_HEAD_SHA ?? '').trim();
   if (pr && !/^[1-9][0-9]*$/.test(pr)) fail(`Invalid pull request number '${pr}'.`);
   if (head && !/^[0-9a-f]{40}$/.test(head)) fail(`Invalid head commit '${head}'.`);
+  const unsafe = unsafeEntries(dir);
+  if (unsafe.length) fail(`Refused the agent result, nothing was published: links or special files in it (${unsafe.join(', ')}).`);
   const max = Number(env.AI_PUBLISH_MAX_REQUESTS || 30);
   const rules = parseRules(env.AI_PUBLISH_ALLOW ?? '', { repo, pr, head });
   const { requests, errors } = validateRequests(readRequests(dir), rules, Number.isInteger(max) && max >= 0 ? max : 30);

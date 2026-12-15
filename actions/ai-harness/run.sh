@@ -15,7 +15,8 @@ if ! [[ "$timeout_minutes" =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 
-# The agent and everything it runs must not mint a GitHub OIDC token: with one, it could assume the job's AWS role.
+# Defense in depth only: the agent does not inherit the OIDC token request variables. It is no boundary (a process can
+# read its parent's environment through /proc, and hosted runners allow sudo); the boundary is the trust of the AWS role.
 unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
 
 # Empty credentials must not shadow another authentication method.
@@ -29,8 +30,9 @@ if [ -n "${AI_OUTBOX_DIR:-}" ]; then
   mkdir -p "$AI_OUTBOX_DIR"
   outbox_bin="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ai-outbox-bin.XXXXXX")"
   install -m 0755 "$(dirname "${BASH_SOURCE[0]}")/ai-outbox.sh" "$outbox_bin/ai-outbox"
-  export AI_OUTBOX_DIR PATH="$outbox_bin:$PATH"
-  AI_PROMPT="${AI_PROMPT}"$'\n\n'"GitHub is read-only in this run: GitHub rejects every change you make with gh, git push, or the API. Queue each change instead, with \`ai-outbox <POST|PATCH|PUT|DELETE> <API path> [<JSON body file> | -]\`: for example \`ai-outbox POST repos/${GH_REPO:-OWNER/REPO}/pulls/12/reviews review.json\` instead of \`gh api -X POST repos/${GH_REPO:-OWNER/REPO}/pulls/12/reviews --input review.json\`, or \`printf '%s' '{\"body\":\"...\"}' | ai-outbox POST repos/${GH_REPO:-OWNER/REPO}/issues/12/comments -\`. A GraphQL mutation is \`ai-outbox POST graphql <file>\` with a {\"query\": ..., \"variables\": ...} body. After you finish, another job sends the queued requests in order, only those this workflow allows: nothing you queue happens before you stop and you get no response, so never wait for it or read it back, and count a queued request as done. Commit code changes locally and never push: the workflow publishes your commits after you finish."
+  AI_OUTBOX_MUTATIONS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../ai-publish" && pwd)/mutations.json"
+  export AI_OUTBOX_DIR AI_OUTBOX_MUTATIONS PATH="$outbox_bin:$PATH"
+  AI_PROMPT="${AI_PROMPT}"$'\n\n'"GitHub is read-only in this run: GitHub rejects every change you make with gh, git push, or the API. Queue each change instead, with \`ai-outbox <POST|PATCH|PUT|DELETE> <API path> [<JSON body file> | -]\`: for example \`ai-outbox POST repos/${GH_REPO:-OWNER/REPO}/pulls/12/reviews review.json\` instead of \`gh api -X POST repos/${GH_REPO:-OWNER/REPO}/pulls/12/reviews --input review.json\`, or \`printf '%s' '{\"body\":\"...\"}' | ai-outbox POST repos/${GH_REPO:-OWNER/REPO}/issues/12/comments -\`. To resolve a review thread, run \`ai-outbox resolve-thread <thread node id>\`; to reply in one, \`ai-outbox reply-thread <thread node id> <reply file | ->\`: no other GraphQL request is sent. After you finish, another job sends the queued requests in order, only those this workflow allows: nothing you queue happens before you stop and you get no response, so never wait for it or read it back, and count a queued request as done. Commit code changes locally and never push: the workflow publishes your commits after you finish."
 fi
 
 if [ -n "${AI_INSTRUCTIONS:-}" ]; then

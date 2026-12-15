@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkRequest, mutationFields, parseRules, publish, threadIds, validateRequests } from './main.mjs';
+import { MUTATIONS, canonicalMutation, checkRequest, parseRules, publish, unsafeEntries, validateRequests } from './main.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const REPO = 'octo/app';
@@ -56,21 +56,38 @@ describe('allow rules', () => {
   });
 });
 
+const RESOLVE = MUTATIONS.resolveReviewThread.query;
+const REPLY = MUTATIONS.addPullRequestReviewThreadReply.query;
+const gql = (query, variables) => ({ method: 'POST', path: 'graphql', body: { query, variables } });
+
 describe('GraphQL mutations', () => {
-  it('reads the top-level fields of one mutation', () => {
-    assert.deepEqual(mutationFields('mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }'), ['resolveReviewThread']);
-    assert.deepEqual(mutationFields('mutation { a: resolveReviewThread(input: {threadId: "x { }"}) { thread { id } } }'), ['resolveReviewThread']);
-    assert.equal(mutationFields('query { viewer { login } }'), null);
-    assert.equal(mutationFields('mutation { ...f }'), null);
-    assert.equal(mutationFields('mutation { resolveReviewThread(input: {}) { clientMutationId } } mutation { deleteRef(input: {}) { clientMutationId } }'), null);
+  it('accepts only the canonical documents, with exactly their variables as non-empty strings', () => {
+    assert.deepEqual(canonicalMutation({ query: `  ${RESOLVE}\n`, variables: { threadId: 'T' } }).threads, ['T']);
+    assert.deepEqual(canonicalMutation({ query: REPLY, variables: { threadId: 'T', body: 'done' } }).threads, ['T']);
+    assert.match(canonicalMutation({ query: RESOLVE, variables: { threadId: 'T', extra: 'x' } }).error, /exactly the variables threadId/);
+    assert.match(canonicalMutation({ query: RESOLVE, variables: { threadId: '' } }).error, /non-empty strings/);
+    assert.match(canonicalMutation({ query: RESOLVE, variables: { threadId: ['T'] } }).error, /non-empty strings/);
+    assert.match(canonicalMutation({ query: RESOLVE }).error, /needs its variables/);
   });
 
-  it('allows only the listed mutations', () => {
-    const ok = checkRequest({ method: 'POST', path: 'graphql', body: { query: 'mutation { resolveReviewThread(input: {threadId: "T"}) { thread { id } } }' } }, rules);
-    assert.ok(ok.request);
-    const mixed = checkRequest({ method: 'POST', path: 'graphql', body: { query: 'mutation { resolveReviewThread(input: {threadId: "T"}) { thread { id } } mergePullRequest(input: {pullRequestId: "P"}) { clientMutationId } }' } }, rules);
-    assert.match(mixed.error, /mergePullRequest is not allowed/);
-    assert.match(checkRequest({ method: 'POST', path: 'graphql', body: { query: 'query { viewer { login } }' } }, rules).error, /not one mutation/);
+  // Each of these once named a thread a scan of the query could not see, or a decoy it would have checked instead.
+  for (const [title, query] of [
+    ['a comma between the field and its colon', 'mutation { resolveReviewThread(input: {threadId , : "X"}) { thread { id } } }'],
+    ['a comment between the field and its colon', 'mutation { resolveReviewThread(input: {threadId #c\n: "X"}) { thread { id } } }'],
+    ['a decoy thread id in a comment', '# threadId: "MINE"\nmutation { resolveReviewThread(input: {threadId: "X"}) { thread { id } } }'],
+    ['an inline literal id', 'mutation { resolveReviewThread(input: {threadId: "X"}) { thread { id } } }'],
+    ['an alias', RESOLVE.replace('{ resolveReviewThread', '{ a: resolveReviewThread')],
+    ['a second operation', `${RESOLVE} mutation { deleteRef(input: {refId: "R"}) { clientMutationId } }`],
+    ['another mutation', 'mutation($id: ID!) { mergePullRequest(input: {pullRequestId: $id}) { clientMutationId } }']
+  ]) {
+    it(`refuses ${title}`, () => {
+      assert.match(checkRequest(gql(query, { threadId: 'MINE' }), rules).error, /not one of the supported mutations/);
+    });
+  }
+
+  it('allows only the mutations of the allow line', () => {
+    assert.ok(checkRequest(gql(RESOLVE, { threadId: 'T' }), rules).request);
+    assert.match(checkRequest(gql(RESOLVE, { threadId: 'T' }), parseRules('POST graphql mutation=addPullRequestReviewThreadReply', values)).error, /resolveReviewThread is not allowed/);
   });
 });
 
@@ -198,19 +215,15 @@ describe('publish scope', () => {
     return { api, result: publish({ ...env, AI_PUBLISH_DIR: dir }, api) };
   };
   const edit = (kind, id) => ({ method: 'PATCH', path: `repos/${REPO}/${kind}/comments/${id}`, body: { body: 'edited' } });
-  const resolve = (query, variables) => ({ method: 'POST', path: 'graphql', body: { query, variables } });
-  const RESOLVE = 'mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }';
-
   it("sends edits of the App's own comments and mutations on this pull request's threads", async () => {
     const { api, result } = run(
       edit('issues', 1),
       edit('pulls', 4),
-      resolve(RESOLVE, { id: 'T12' }),
-      resolve('mutation { resolveReviewThread(input: {threadId: "T12"}) { thread { id } } }'),
-      resolve('mutation($input: AddPullRequestReviewThreadReplyInput!) { addPullRequestReviewThreadReply(input: $input) { comment { id } } }', { input: { pullRequestReviewThreadId: 'T12', body: 'done' } })
+      gql(RESOLVE, { threadId: 'T12' }),
+      gql(REPLY, { threadId: 'T12', body: 'done' })
     );
-    assert.equal((await result).outputs.requests, 5);
-    assert.equal(api.sent.length, 5);
+    assert.equal((await result).outputs.requests, 4);
+    assert.equal(api.sent.length, 4);
   });
 
   for (const [title, request, reason] of [
@@ -218,9 +231,10 @@ describe('publish scope', () => {
     ['a review comment on another pull request', edit('pulls', 5), /not on pull request #12/],
     ['a comment by another author', edit('issues', 3), /not by agent\[bot\]/],
     ['a missing comment', edit('issues', 9), /could not read the comment/],
-    ['a thread on another pull request', resolve(RESOLVE, { id: 'T13' }), /thread T13 is not on pull request #12/],
-    ['a thread of another repository', resolve(RESOLVE, { id: 'OTHER' }), /thread OTHER is not on pull request #12/],
-    ['a mutation whose thread it cannot see', resolve('mutation($t: String) { resolveReviewThread(input: {clientMutationId: $t}) { thread { id } } }', { t: 'x' }), /names no review thread/]
+    ['a thread on another pull request', gql(RESOLVE, { threadId: 'T13' }), /its review thread is not on pull request #12/],
+    ['a reply in a thread on another pull request', gql(REPLY, { threadId: 'T13', body: 'x' }), /its review thread is not on pull request #12/],
+    ['a thread of another repository', gql(RESOLVE, { threadId: 'OTHER' }), /its review thread is not on pull request #12/],
+    ['a hand-written mutation', gql('mutation { resolveReviewThread(input: {threadId #c\n: "T13"}) { thread { id } } }', {}), /not one of the supported mutations/]
   ]) {
     it(`refuses everything for ${title}`, async () => {
       const { api, result } = run({ method: 'POST', path: `repos/${REPO}/issues/12/comments`, body: { body: 'ok' } }, request);
@@ -234,9 +248,15 @@ describe('publish scope', () => {
     await assert.rejects(publish({ ...env, AI_PUBLISH_APP_SLUG: '', AI_PUBLISH_DIR: dir }, scopedApi()), /needs pr-number and app-slug/);
   });
 
-  it('reads thread ids from literals, variables, and input variables', () => {
-    assert.deepEqual(threadIds({ query: 'mutation { a: resolveReviewThread(input: {threadId: "A"}) { thread { id } } b: resolveReviewThread(input: {threadId: $b}) { thread { id } } }', variables: { b: 'B' } }, ['resolveReviewThread', 'resolveReviewThread']), ['A', 'B']);
-    assert.equal(threadIds({ query: 'mutation { resolveReviewThread(input: {threadId: $b}) { thread { id } } }', variables: {} }, ['resolveReviewThread']), null);
+  it('refuses links and special files anywhere in the agent result', async () => {
+    symlinkSync('/etc/hosts', join(dir, 'requests', '0001.json'));
+    assert.deepEqual(unsafeEntries(dir), ['requests/0001.json']);
+    await assert.rejects(publish({ ...env, AI_PUBLISH_DIR: dir }, scopedApi()), /links or special files in it \(requests\/0001\.json\)/);
+  });
+
+  it('never prints the content of a request it cannot parse', async () => {
+    writeFileSync(join(dir, 'requests', '0001.json'), 'SECRET-VALUE');
+    await assert.rejects(publish({ ...env, AI_PUBLISH_DIR: dir }, scopedApi()), (error) => /not valid JSON \(12 bytes\)/.test(error.message) && !/SECRET/.test(error.message));
   });
 });
 
@@ -319,7 +339,8 @@ describe('collect, push, prepare, and checkout scripts', () => {
     git(origin, 'update-ref', 'refs/heads/feature/x', start);
     writeFileSync(join(stage, 'head-sha'), 'd'.repeat(40));
     result = push(stage, { AI_PUBLISH_START_SHA: start });
-    assert.match(result.stdout, /not the recorded head/);
+    assert.match(result.stdout, /not the head the agent's job recorded \(40 characters\)/);
+    assert.doesNotMatch(result.stdout, /d{40}/);
   });
 
   it('accepts a workflow file that a base merge brought in and reports the base merge', () => {

@@ -35,7 +35,7 @@ describe('branch-update resolve job', () => {
     assert.match(job, /name: Collect the resolution\n\s+if: \$\{\{ inputs\.app-role-to-assume != '' && steps\.decide\.outputs\.resolution == 'resolved' \}\}/);
     assert.match(job, /name: Push the resolution\n\s+id: push\n\s+if: \$\{\{ inputs\.app-role-to-assume == '' && steps\.decide\.outputs\.resolution == 'resolved' \}\}/);
     assert.match(publish, /if: \$\{\{ always\(\) && !cancelled\(\) && inputs\.app-role-to-assume != '' && needs\.resolve\.outputs\.resolution == 'resolved' \}\}/);
-    assert.match(publish, /name: \$\{\{ inputs\.app-role-to-assume != '' && inputs\.publish-environment \|\| inputs\.environment \}\}/);
+    assert.match(publish, /name: \$\{\{ inputs\.app-role-to-assume != '' && inputs\.publish-environment \|\| inputs\.app-role-to-assume == '' && inputs\.environment \|\| '' \}\}/);
     assert.doesNotMatch(publish, /actions\/checkout|ai-harness/);
     assert.match(publish, /git init -q --bare --template=/);
     assert.match(publish, /agent-repository: \$\{\{ steps\.agent\.outputs\.repository \}\}/);

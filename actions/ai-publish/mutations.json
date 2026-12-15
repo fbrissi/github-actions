@@ -1,0 +1,10 @@
+{
+  "resolveReviewThread": {
+    "query": "mutation($threadId: ID!) { resolveReviewThread(input: {threadId: $threadId}) { thread { id } } }",
+    "variables": { "threadId": "ID" }
+  },
+  "addPullRequestReviewThreadReply": {
+    "query": "mutation($threadId: ID!, $body: String!) { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $threadId, body: $body}) { comment { id } } }",
+    "variables": { "threadId": "ID", "body": "String" }
+  }
+}

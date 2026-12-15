@@ -6,6 +6,8 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { MUTATIONS, canonicalMutation } from '../ai-publish/main.mjs';
+
 const here = dirname(fileURLToPath(import.meta.url));
 
 let root;
@@ -245,6 +247,9 @@ describe('run.sh', () => {
       'printf \'{"body":"done"}\' | ai-outbox post /repos/octo/app/issues/12/comments -',
       'ai-outbox GET repos/octo/app/issues/12 || echo refused-get',
       'printf \'[1]\' | ai-outbox POST repos/octo/app/issues/12/comments - || echo refused-array',
+      'ai-outbox POST graphql /dev/null || echo refused-graphql',
+      'ai-outbox resolve-thread PRRT_1',
+      'printf \'say "hi"\\n\' | ai-outbox reply-thread PRRT_2 -',
       ''
     ].join('\n'), 0o755);
     const result = run('run.sh', base('opencode', { AI_OUTBOX_DIR: outbox, GH_REPO: 'octo/app' }));
@@ -255,7 +260,16 @@ describe('run.sh', () => {
     assert.match(text, /refused-get/);
     assert.match(text, /refused-array/);
     assert.deepEqual(JSON.parse(readFileSync(join(outbox, '0001.json'), 'utf8')), { method: 'POST', path: 'repos/octo/app/issues/12/comments', body: { body: 'done' } });
-    assert.ok(!existsSync(join(outbox, '0002.json')));
+    assert.match(text, /refused-graphql/);
+    assert.match(text, /ai-outbox resolve-thread <thread node id>/);
+    // The GraphQL requests are the canonical documents ai-publish accepts, byte for byte.
+    const resolve = JSON.parse(readFileSync(join(outbox, '0002.json'), 'utf8'));
+    const reply = JSON.parse(readFileSync(join(outbox, '0003.json'), 'utf8'));
+    assert.deepEqual(canonicalMutation(resolve.body).threads, ['PRRT_1']);
+    assert.equal(resolve.body.query, MUTATIONS.resolveReviewThread.query);
+    assert.deepEqual(reply.body.variables, { threadId: 'PRRT_2', body: 'say "hi"' });
+    assert.equal(canonicalMutation(reply.body).name, 'addPullRequestReviewThreadReply');
+    assert.ok(!existsSync(join(outbox, '0004.json')));
   });
 });
 

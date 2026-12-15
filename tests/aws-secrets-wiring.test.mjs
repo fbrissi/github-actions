@@ -17,7 +17,9 @@ const dir = join(root, '.github', 'workflows');
 const COND = "inputs.aws-role-to-assume != '' && inputs.secrets-id != ''";
 const LEGACY = `inputs.app-role-to-assume == '' && ${COND}`;
 const APP_COND = `inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || ${LEGACY}`;
-const PUBLISH_ENV = "name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || inputs.environment }}";
+// With app-role-to-assume, a publish job never falls back to the agent's environment.
+const PUBLISH_ENV = "name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || inputs.app-role-to-assume == '' && inputs.environment || '' }}";
+const ENV_CHECK = "      - name: Check the publish environment\n        if: ${{ inputs.app-role-to-assume != '' }}\n";
 const NO_ENV_PUBLISH = "name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || '' }}";
 const APP_INPUTS = ['app-role-to-assume', 'app-secrets-id', 'app-secrets-map', 'publish-environment'];
 // Workflows with an agent or pull request code next to an App key, split by app-role-to-assume. The social-content
@@ -61,7 +63,7 @@ const stepsOf = (job) => job.slice(job.indexOf('\n    steps:\n')).split(/\n {6}-
 const appKeyLoads = (job) => stepsOf(job).filter((step) => step.includes('actions/aws-secrets@') && /keys: (?:>-\n\s+)?.*_APP_PRIVATE_KEY/.test(step));
 
 // Why a job breaks the separation of the App keys from the agent, or [] when it does not.
-export function splitViolations(job) {
+export function splitViolations(job, { publishJobs = true } = {}) {
   const violations = [];
   if (runsUntrusted(job)) {
     if (isPublishJob(job)) violations.push('runs the agent, a checkout, or an install or setup command in publish-environment');
@@ -78,6 +80,10 @@ export function splitViolations(job) {
     violations.push('loads an App key outside publish-environment');
   }
   if (isPublishJob(job) && !job.includes(PUBLISH_ENV) && !job.includes(NO_ENV_PUBLISH)) violations.push('has an unexpected publish environment');
+  // Before any key, checkout, install, or agent: a publish environment equal to the agent's would let both roles in.
+  if (publishJobs && (isPublishJob(job) || runsUntrusted(job)) && job.includes('\n    steps:\n') && !stepsOf(job)[0]?.startsWith(ENV_CHECK.slice(8).trimEnd())) {
+    violations.push('does not check the publish environment first');
+  }
   return violations;
 }
 
@@ -114,7 +120,7 @@ describe('aws-secrets wiring', () => {
         });
 
         it('keeps the App keys out of every job that runs the agent or pull request code', () => {
-          for (const job of jobs(text)) assert.deepEqual(splitViolations(job.text), [], job.name);
+          for (const job of jobs(text)) assert.deepEqual(splitViolations(job.text, { publishJobs: SPLIT.includes(name) }), [], job.name);
         });
 
         it('warns that a single role is deprecated wherever a job with the agent can still load an App key', () => {
@@ -186,7 +192,7 @@ describe('agent runs without the OIDC token request variables', () => {
 });
 
 describe('split violations', () => {
-  const agentJob = (steps) => `\n  review:\n    environment:\n      name: \${{ inputs.environment }}\n    steps:\n${steps}`;
+  const agentJob = (steps) => `\n  review:\n    environment:\n      name: \${{ inputs.environment }}\n    steps:\n${ENV_CHECK}${steps}`;
   const appLoad = (cond) => `      - name: Load secrets from AWS\n        if: \${{ ${cond} }}\n        uses: fbrissi/github-actions/actions/aws-secrets@v3\n        with:\n          keys: AGENT_APP_PRIVATE_KEY\n`;
   const harness = '      - name: Run\n        uses: fbrissi/github-actions/actions/ai-harness@v3\n';
 
@@ -197,8 +203,9 @@ describe('split violations', () => {
   it('refuses an App key in reach of the agent, the App role there, and an agent or checkout in a publish job', () => {
     assert.match(splitViolations(agentJob(appLoad(COND) + harness))[0], /loads an App key from AWS with app-role-to-assume/);
     assert.match(splitViolations(agentJob(`${harness}        with:\n          role: \${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}\n`))[0], /reads the App keys secret or role/);
-    const publish = `\n  publish:\n    environment:\n      ${PUBLISH_ENV}\n    steps:\n      - uses: actions/checkout@v7\n`;
+    const publish = `\n  publish:\n    environment:\n      ${PUBLISH_ENV}\n    steps:\n${ENV_CHECK}      - uses: actions/checkout@v7\n`;
     assert.match(splitViolations(publish)[0], /in publish-environment/);
+    assert.deepEqual(splitViolations(agentJob(harness).replace(ENV_CHECK, '')), ['does not check the publish environment first']);
   });
 
   it('refuses an install or setup command that keeps the OIDC token request variables', () => {

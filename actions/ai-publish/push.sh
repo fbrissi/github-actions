@@ -42,11 +42,17 @@ if [ -n "$base" ]; then
   g fetch -q --no-tags "$url" "$base" || fail "Could not fetch the base commit ${base}."
 fi
 
+# Regular files only: a link in the artifact could point anywhere on this runner.
+for file in "$bundle" "$AI_PUBLISH_DIR/head-sha"; do
+  if [ -L "$file" ] || [ ! -f "$file" ]; then
+    fail "$(basename "$file") in the agent result is not a regular file."
+  fi
+done
 g bundle verify -q "$bundle" >/dev/null || fail 'The commit bundle is not valid for this branch.'
 g fetch -q --no-tags "$bundle" "+refs/heads/ai-publish:refs/heads/ai-publish" || fail 'The commit bundle has no ai-publish branch.'
 sha="$(g rev-parse --verify 'refs/heads/ai-publish^{commit}')"
-recorded="$(tr -d '[:space:]' < "$AI_PUBLISH_DIR/head-sha" 2>/dev/null || true)"
-[ "$sha" = "$recorded" ] || fail "The bundle holds ${sha}, not the recorded head ${recorded:-none}."
+recorded="$(head -c 100 "$AI_PUBLISH_DIR/head-sha" | tr -d '[:space:]')"
+[ "$sha" = "$recorded" ] || fail "The bundle holds ${sha}, not the head the agent's job recorded (${#recorded} characters)."
 g merge-base --is-ancestor "$start" "$sha" || fail "${sha} does not contain ${start}; refusing to push."
 
 if [ "${AI_PUBLISH_ALLOW_WORKFLOW_CHANGES:-false}" != 'true' ]; then
