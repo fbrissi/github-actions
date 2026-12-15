@@ -11,6 +11,18 @@
   `GITHUB_TOKEN` and publishes through a short-lived GitHub App token scoped to `contents: read`, `issues: read`, and
   `pull-requests: write`, whatever else the App can do. Claude Code runs with `--strict-mcp-config`,
   so project MCP servers never start in CI.
+- **App keys and the agent.** A job with `id-token: write` lets every step mint its OIDC token, so with AWS secrets
+  the code a job runs can read everything the job's role can. With `app-role-to-assume`, the jobs that run the agent,
+  a checkout, or an install or setup command read only the models secret, and the GitHub App private keys are read
+  only by jobs in `publish-environment` that never run either: they validate what the agent queued and produced
+  ([`ai-publish`](../actions/ai-publish/README.md)) and publish it. The install and setup commands and the agent run
+  without the OIDC token request variables. Accepted risk: code in the agent's job can read the model and API tokens of
+  its job's secret. `ai-task` and `ai-complement` agents write to GitHub as they work, so their App token comes from a
+  GitHub secret that reaches only the token step (see
+  [Keep the App keys away from the agent](configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume)).
+  Without `app-role-to-assume`, one role serves every job, which is deprecated and warned about in the run.
+- **OpenCode transcript.** `ai-harness` no longer prints the OpenCode session to the job log (public on a public
+  repository); `export-session: true` turns it back on.
 - **Explicit secrets.** Reusable workflows declare every secret they read. Pass them explicitly (required
   for callers outside the `fbrissi` account), with `secrets: inherit`, or through the review environment; never interpolate secrets into scripts.
 - **Read-only dependency cache.** The review installs the pull request's dependencies, whose install scripts can

@@ -120,6 +120,7 @@ jobs:
 | `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
 | `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
 | `secrets-map` | `""` | `TARGET=SOURCE` lines: which key of the JSON secret feeds each workflow secret; unmapped secrets use their own name. See [Secrets from AWS Secrets Manager](../configuration.md#one-secret-per-organization-and-secrets-map). |
+| `app-role-to-assume` | `""` | Set it when the App keys live in their own secret: the agent's job then never loads an App key from AWS and opens the review issue with `GITHUB_TOKEN` (or a GitHub secret `AGENT_APP_PRIVATE_KEY`). Empty keeps loading the App key from `secrets-id` (deprecated, warned). See [Keep the App keys away from the agent](../configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume). |
 
 Secrets: `GOOGLE_DRIVE_CLIENT_SECRET` and `GOOGLE_DRIVE_REFRESH_TOKEN` (scope `drive.file`, required, as GitHub secrets
 or `secrets-id` keys); `ANTHROPIC_API_KEY`
