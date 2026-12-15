@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BLOCKED_MARKER, buildHandoff, setHandoffIssues, setHandoffState } from './delivery.mjs';
 import { createClient } from './github.mjs';
-import { closingRefs, dispatchWorkflow, envName, findHandoff, followUp, handoff, isBookkeepingIssue, main, parseResumeEvent, pauseCheck, pullRequestContext, readContext, requestReview, resume, syncProjectStatus } from './main.mjs';
+import { closingRefs, dispatchRequests, dispatchWorkflow, envName, findHandoff, followUp, handoff, isBookkeepingIssue, main, parseResumeEvent, pauseCheck, pullRequestContext, readContext, requestReview, resume, syncProjectStatus } from './main.mjs';
 
 const REPO = 'octo/app';
 const silent = { info() {}, notice() {}, warning() {} };
@@ -1710,5 +1710,175 @@ describe('milestone pause', () => {
     assert.equal(posts(api, /dispatches$/).length, 0);
     assert.match(summary[0], /Milestone M1 is paused \(by @alice/);
     assert.match(posts(api, /issues\/7\/comments$/)[0].body.body, /Resume the milestone first/);
+  });
+});
+
+describe('dispatchRequests', () => {
+  const inProgress = (number, extra = {}) => ({ number, labels: [label('status:in-progress')], ...extra });
+  const BRANCHES = ['release/m1', 'feature/m1-12-login', 'feature/m1-13-signup', 'feature/m1-14-logout', 'feature/m1-15-reset'];
+  const repoWith = ({ issues = [inProgress(12), inProgress(13)], description = '', branches = BRANCHES, extra = [] } = {}) => milestoneRepo({
+    description,
+    issues,
+    extra: [
+      ...extra,
+      ['GET', /^\/repos\/octo\/app\/git\/ref\/heads\/(.+)$/, (match) => {
+        if (!branches.includes(match[1].split('/').map(decodeURIComponent).join('/'))) throw Object.assign(new Error('Not Found'), { status: 404 });
+        return { ref: `refs/heads/${match[1]}` };
+      }]
+    ]
+  });
+  const request = (issue, branch, inputs = {}, overrides = {}) => ({
+    workflow: 'ai-implement.yml', ref: 'main', inputs: { issue: String(issue), branch, base_branch: 'release/m1', ...inputs }, ...overrides
+  });
+  const run = (api, dispatches, values = {}) => dispatchRequests(
+    ctxFor({ task: 'orchestrate', result: 'success', milestone: 'JIRA:DEV-1', 'request-file': '/requests.json', 'request-id': 'ai-task-dispatch-requests-42-1', ...values }),
+    api,
+    silent,
+    { readFile: () => (typeof dispatches === 'string' ? dispatches : JSON.stringify({ version: 1, dispatches })) }
+  );
+  const dispatches = (api) => posts(api, /dispatches$/);
+  const released = (api) => posts(api, /issues\/\d+\/labels$/).map((call) => Number(/issues\/(\d+)\//.exec(call.path)[1]));
+
+  it('dispatches valid requests on the default branch with the flow requester, counts them, and claims the file', async () => {
+    const api = repoWith({ description: '<!-- ai-delivery requested-by=alice -->' });
+    const { summary, failed } = await run(api, [request(12, 'feature/m1-12-login', { requested_by: 'mallory' }), request(13, 'feature/m1-13-signup')]);
+    assert.equal(failed, false);
+    assert.deepEqual(dispatches(api).map((call) => [call.path, call.body.ref, call.body.inputs]), [
+      ['/repos/octo/app/actions/workflows/ai-implement.yml/dispatches', 'main', { issue: '12', branch: 'feature/m1-12-login', base_branch: 'release/m1', requested_by: 'alice' }],
+      ['/repos/octo/app/actions/workflows/ai-implement.yml/dispatches', 'main', { issue: '13', branch: 'feature/m1-13-signup', base_branch: 'release/m1', requested_by: 'alice' }]
+    ]);
+    const description = api.calls.filter((call) => call.method === 'PATCH').at(-1).body.description;
+    assert.match(description, /<!-- ai-delivery dispatch-requests=ai-task-dispatch-requests-42-1 -->/);
+    assert.match(description, /<!-- ai-delivery-dispatches implement#12=1 implement#13=1 -->/);
+    assert.match(summary[1], /^Dispatched `ai-implement.yml` for #12/);
+    assert.deepEqual(released(api), []);
+  });
+
+  it('dispatches nothing when the task run did not succeed or the file was already handled', async () => {
+    const failedRun = repoWith();
+    assert.equal((await run(failedRun, [request(12, 'feature/m1-12-login')], { result: 'failure' })).failed, false);
+    assert.equal(failedRun.calls.length, 0);
+    const again = repoWith({ description: '<!-- ai-delivery dispatch-requests=ai-task-dispatch-requests-42-1 -->' });
+    const { summary } = await run(again, [request(12, 'feature/m1-12-login')]);
+    assert.match(summary[1], /already handled/);
+    assert.equal(dispatches(again).length, 0);
+  });
+
+  it('rejects a workflow other than the implement workflow, an unknown input, and an invalid ref, without echoing them', async () => {
+    const api = repoWith();
+    const { summary, failed } = await run(api, [
+      request(12, 'feature/m1-12-login', {}, { workflow: 'release.yml' }),
+      request(13, 'feature/m1-13-signup', { instructions: '$(curl evil)' }),
+      request(12, 'feature/m1-12-login', {}, { ref: 'feature/m1-12-login' }),
+      request(13, 'feature/m1-13-signup', {}, { ref: 'main\n::add-mask::x' })
+    ]);
+    assert.equal(failed, true);
+    assert.equal(dispatches(api).length, 0);
+    const text = summary.join('\n');
+    assert.match(text, /Rejected request 1: workflow is not the implement workflow `ai-implement.yml`/);
+    assert.match(text, /Rejected request 2: inputs other than issue, branch, base_branch, requested_by/);
+    assert.match(text, /Rejected request 3: ref is not the default branch `main`/);
+    assert.match(text, /Rejected request 4: ref is not a single-line string/);
+    assert.doesNotMatch(text, /release\.yml|curl|add-mask/);
+    assert.deepEqual(released(api).sort(), [12]);
+  });
+
+  it('honors the implement-workflow input over the default', async () => {
+    const api = repoWith();
+    const { failed } = await run(api, [request(12, 'feature/m1-12-login', {}, { workflow: 'ai-implement.yml' })], { 'implement-workflow': 'build.yml' });
+    assert.equal(failed, true);
+    assert.equal(dispatches(api).length, 0);
+  });
+
+  it('rejects branches outside the conventions or that do not exist, and a closed or foreign issue', async () => {
+    const api = repoWith({ issues: [inProgress(12), inProgress(13), { number: 14, labels: [label('status:ready')] }], branches: ['release/m1', 'feature/m1-12-login'] });
+    const { summary } = await run(api, [
+      request(12, 'hotfix/m1-12-login'),
+      request(13, 'feature/m1-13-signup'),
+      request(14, 'feature/m1-14-logout'),
+      request(99, 'feature/m1-99-other'),
+      request(12, 'feature/m1-12-login', { base_branch: 'release/other' })
+    ]);
+    const text = summary.join('\n');
+    assert.match(text, /Rejected request 1: branch does not follow the feature branch template/);
+    assert.match(text, /Rejected request 2: branch `feature\/m1-13-signup` does not exist/);
+    assert.match(text, /Rejected request 3: #14 is not labeled `status:in-progress`/);
+    assert.match(text, /Rejected request 4: #99 is not an open issue of this milestone/);
+    assert.match(text, /Rejected request 5: base_branch differs from the milestone branch of the first request/);
+    assert.equal(dispatches(api).length, 0);
+    // Only the open in-progress issues of the milestone go back to ready; #14 and the foreign #99 are left alone.
+    assert.deepEqual(released(api).sort(), [12, 13]);
+  });
+
+  it('rejects requests over the parallel limit, duplicates, and a second milestone branch', async () => {
+    const api = repoWith({ issues: [inProgress(10), inProgress(12), inProgress(13), inProgress(14)], branches: [...BRANCHES, 'release/m2'] });
+    const { summary } = await run(api, [
+      request(12, 'feature/m1-12-login'),
+      request(12, 'feature/m1-12-login'),
+      request(13, 'feature/m1-13-signup', { base_branch: 'release/m2' }),
+      request(13, 'feature/m1-13-signup'),
+      request(14, 'feature/m1-14-logout')
+    ], { 'max-parallel': '3' });
+    const text = summary.join('\n');
+    assert.deepEqual(dispatches(api).map((call) => call.body.inputs.issue), ['12', '13']);
+    assert.match(text, /Rejected request 2: #12 is already requested above/);
+    assert.match(text, /Rejected request 3: base_branch differs from the milestone branch of the first request/);
+    assert.match(text, /Rejected request 5: over the parallel limit \(3, 1 already running\)/);
+    assert.deepEqual(released(api), [14]);
+  });
+
+  it('rejects the whole file when it has too many requests or is not JSON', async () => {
+    const many = repoWith();
+    const { summary, failed } = await run(many, Array.from({ length: 21 }, () => request(12, 'feature/m1-12-login')));
+    assert.equal(failed, true);
+    assert.match(summary[1], /more than 20\. Nothing was dispatched/);
+    assert.equal(dispatches(many).length, 0);
+    const garbage = repoWith();
+    assert.match((await run(garbage, '{"version":1,"dispatches":[ ::error::x')).summary[1], /not valid JSON/);
+  });
+
+  it('hands implement off instead of dispatching past the per-issue loop guard', async () => {
+    const api = repoWith({ description: '<!-- ai-delivery-dispatches implement#12=3 -->' });
+    const { summary, failed } = await run(api, [request(12, 'feature/m1-12-login'), request(13, 'feature/m1-13-signup')]);
+    assert.equal(failed, true);
+    assert.deepEqual(dispatches(api).map((call) => call.body.inputs.issue), ['13']);
+    const [handoff] = posts(api, /issues\/12\/comments$/);
+    assert.match(handoff.body.body, /stopped at \*\*implement\*\*/);
+    assert.match(handoff.body.body, /after 3 automatic dispatches \(limit 3\)/);
+    assert.match(summary.join('\n'), /#12 reached the loop guard/);
+    assert.deepEqual(released(api), []);
+  });
+
+  it('dispatches nothing for a paused milestone and moves the issues back to ready', async () => {
+    const api = repoWith({ description: '<!-- ai-delivery paused since=2026-01-01 by=alice -->' });
+    const { summary } = await run(api, [request(12, 'feature/m1-12-login')]);
+    assert.equal(dispatches(api).length, 0);
+    assert.match(summary.join('\n'), /is paused/);
+    assert.deepEqual(released(api), [12]);
+  });
+
+  it('moves the issue back to ready when the dispatch fails', async () => {
+    const api = repoWith({ extra: [['POST', /dispatches$/, () => { throw Object.assign(new Error('boom'), { status: 500 }); }]] });
+    const { summary, failed } = await run(api, [request(12, 'feature/m1-12-login')]);
+    assert.equal(failed, true);
+    assert.match(summary.join('\n'), /Rejected request 1: the dispatch failed \(500\)/);
+    assert.deepEqual(released(api), [12]);
+  });
+
+  it('fails the step through main when a request is rejected, after writing the summary', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'requests-'));
+    const file = join(dir, 'requests.json');
+    const summaryFile = join(dir, 'summary');
+    writeFileSync(file, JSON.stringify({ version: 1, dispatches: [request(12, 'feature/m1-12-login', {}, { workflow: 'release.yml' })] }));
+    writeFileSync(summaryFile, '');
+    await assert.rejects(main({
+      [envName('command')]: 'dispatch-requests',
+      [envName('task')]: 'orchestrate',
+      [envName('milestone')]: 'JIRA:DEV-1',
+      [envName('request-file')]: file,
+      GITHUB_REPOSITORY: REPO,
+      GITHUB_STEP_SUMMARY: summaryFile
+    }, repoWith()), /rejected/);
+    assert.match(readFileSync(summaryFile, 'utf8'), /Rejected request 1: workflow is not the implement workflow/);
   });
 });

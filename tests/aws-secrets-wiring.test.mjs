@@ -8,7 +8,13 @@
 // every one of those jobs first refuses a publish-environment that is empty or the agent's. As defense in depth only
 // (a child can read its parent's environment), the install and setup commands and the agent run without the OIDC token
 // request variables.
+//
+// With task-role-to-assume, the agents that write to GitHub as they work (ai-task, ai-complement) run in
+// task-environment and mint their App token from the key of a secret that holds only the task App key, loaded for the
+// check and token steps and cleared right after; that job never reads the apps secret, and refuses a task-environment
+// that is empty or the publish environment.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -29,6 +35,11 @@ const APP_INPUTS = ['app-role-to-assume', 'app-secrets-id', 'app-secrets-map', '
 // GITHUB_TOKEN. The others never run the agent or pull request code, so a single role is safe there.
 const SPLIT = ['ai-complement.yml', 'ai-task.yml', 'branch-update-command.yml', 'branch-update.yml', 'code-review.yml', 'merge-decision.yml', 'pr-fix.yml', 'qa.yml'];
 const SWITCH_ONLY = ['social-content-adjust.yml', 'social-content-generate.yml'];
+const TASK = ['ai-complement.yml', 'ai-task.yml'];
+const TASK_INPUTS = ['task-role-to-assume', 'task-secrets-id', 'task-secrets-map', 'task-environment', 'task-client-id'];
+const TASK_COND = "inputs.task-role-to-assume != '' && inputs.task-secrets-id != ''";
+const TASK_ENV = "name: ${{ inputs.task-role-to-assume != '' && inputs.task-environment || inputs.task-role-to-assume == '' && inputs.environment || '' }}";
+const TASK_CHECK = "name: Check the task environment\n        if: ${{ inputs.task-role-to-assume != '' }}";
 const OIDC_UNSET = 'env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN bash';
 // Secrets passed on as they are: TFC_API_TOKEN reaches HCP Terraform only (out of scope), GITHUB_TOKEN is not a secret.
 const UNTOUCHED = new Set(['TFC_API_TOKEN', 'GITHUB_TOKEN']);
@@ -51,7 +62,8 @@ export function liveViolations(steps) {
       for (const key of cleared) live.delete(key);
       continue;
     }
-    const used = new Set([...step.matchAll(/secrets\.([A-Z0-9_]+) \|\| env\.\1\b/g)].map((match) => match[1]));
+    // `secrets.KEY || env.KEY`, or `env.KEY` alone for a private key that is never a GitHub secret (the task App key).
+    const used = new Set([...step.matchAll(/secrets\.([A-Z0-9_]+) \|\| env\.\1\b|(?<![\w.])env\.([A-Z0-9_]+_PRIVATE_KEY)\b/g)].map((match) => match[1] ?? match[2]));
     for (const key of used) if (!live.has(key)) violations.push(`${key} not loaded before: ${label(step)}`);
     for (const key of live) if (!used.has(key)) violations.push(`${key} still in the environment of: ${label(step)}`);
   }
@@ -64,6 +76,32 @@ export const isPublishJob = (job) => /\n {4}environment:\n {6}name: [^\n]*inputs
 const stepsOf = (job) => job.slice(job.indexOf('\n    steps:\n')).split(/\n {6}- /).slice(1);
 const appKeyLoads = (job) => stepsOf(job).filter((step) => step.includes('actions/aws-secrets@') && /keys: (?:>-\n\s+)?.*_APP_PRIVATE_KEY/.test(step));
 
+// The task App key, alone, from the task secret.
+const isTaskLoad = (step) => /keys: TASK_APP_PRIVATE_KEY\n/.test(`${step}\n`) && step.includes(`if: \${{ ${TASK_COND} }}`)
+  && step.includes('role-to-assume: ${{ inputs.task-role-to-assume }}') && step.includes('secret-id: ${{ inputs.task-secrets-id }}');
+
+// Why a job that holds the task App key breaks its isolation, or [] when it does not.
+export function taskViolations(job) {
+  const steps = stepsOf(job);
+  const loads = steps.filter((step) => step.includes('actions/aws-secrets@') && step.includes('TASK_APP_PRIVATE_KEY'));
+  const violations = [];
+  if (!loads.length) return violations;
+  if (!job.includes(`\n    environment:\n      ${TASK_ENV}\n`)) violations.push('does not run in task-environment with the task role');
+  if (/inputs\.app-role-to-assume \|\||inputs\.app-secrets-(?:id|map)/.test(job)) violations.push('reads the App keys secret or role');
+  for (const step of loads) if (!isTaskLoad(step)) violations.push(`loads the task App key from another secret or with other keys: ${label(step)}`);
+  const check = steps.findIndex((step) => step.startsWith(TASK_CHECK));
+  const first = steps.findIndex((step) => step.includes('actions/aws-secrets@') || runsUntrusted(step));
+  if (check < 0 || (first >= 0 && check > first)) violations.push('does not check the task environment before any key or agent');
+  // Used only by the token step (and its settings check), and cleared by the step right after the token.
+  const users = steps.map((step, index) => ({ step, index })).filter(({ step }) => /env\.TASK_APP_PRIVATE_KEY\b/.test(step));
+  for (const { step } of users) {
+    if (!step.includes('actions/create-github-app-token@') && !/^name: Check /.test(step)) violations.push(`the task App key reaches: ${label(step)}`);
+  }
+  const token = users.find(({ step }) => step.includes('actions/create-github-app-token@'));
+  if (!token || !/^name: Clear [\s\S]*echo 'TASK_APP_PRIVATE_KEY='/.test(steps[token.index + 1] ?? '')) violations.push('does not clear the task App key right after the token step');
+  return violations;
+}
+
 // Why a job breaks the separation of the App keys from the agent, or [] when it does not.
 export function splitViolations(job, { publishJobs = true } = {}) {
   const violations = [];
@@ -71,6 +109,7 @@ export function splitViolations(job, { publishJobs = true } = {}) {
     if (isPublishJob(job)) violations.push('runs the agent, a checkout, or an install or setup command in publish-environment');
     if (/inputs\.app-role-to-assume \|\||inputs\.app-secrets-(?:id|map)/.test(job)) violations.push('reads the App keys secret or role');
     for (const step of appKeyLoads(job)) {
+      if (isTaskLoad(step)) continue;
       if (!step.includes(`${LEGACY} }}`)) violations.push(`loads an App key from AWS with app-role-to-assume: ${label(step)}`);
     }
     for (const step of stepsOf(job).filter((item) => /\$(INSTALL|SETUP)_COMMAND"/.test(item))) {
@@ -125,6 +164,23 @@ describe('aws-secrets wiring', () => {
           for (const job of jobs(text)) assert.deepEqual(splitViolations(job.text, { publishJobs: SPLIT.includes(name) }), [], job.name);
         });
 
+        if (TASK.includes(name)) {
+          it('declares the task inputs, with the task environment ai-task by default', () => {
+            for (const input of TASK_INPUTS) {
+              const value = input === 'task-environment' ? 'ai-task' : '""';
+              assert.match(text, new RegExp(`\\n {6}${input}:\\n(?: {8}.*\\n)*? {8}type: string\\n {8}default: ${value}\\n`));
+            }
+          });
+
+          it('gives the agent its App token from the task secret only, in task-environment, and clears the key right after', () => {
+            const holders = jobs(text).filter((job) => job.text.includes('TASK_APP_PRIVATE_KEY'));
+            assert.equal(holders.length, 1);
+            assert.ok(runsUntrusted(holders[0].text), 'the job that holds the task App key is the agent job');
+            assert.deepEqual(taskViolations(holders[0].text), []);
+            assert.match(holders[0].text, /name: Warn about the App key from a GitHub secret\n {8}if: \$\{\{ inputs\.task-role-to-assume == '' \}\}/);
+          });
+        }
+
         it('warns that a single role is deprecated wherever a job with the agent can still load an App key', () => {
           for (const job of jobs(text).filter((item) => runsUntrusted(item.text) && appKeyLoads(item.text).length)) {
             assert.match(job.text, /name: Warn about the single AWS role\n {8}if: \$\{\{ inputs\.aws-role-to-assume != '' && inputs\.app-role-to-assume == '' \}\}\n {8}run: echo "::warning::/, job.name);
@@ -153,6 +209,7 @@ describe('aws-secrets wiring', () => {
           assert.ok(loads.length > 0, 'at least one aws-secrets step');
           for (const step of loads) {
             assert.match(step, /uses: fbrissi\/github-actions\/actions\/aws-secrets@v3/);
+            if (isTaskLoad(step)) continue;
             if (isPublishJob(job.text)) {
               // The App keys secret with app-role-to-assume, the single secret without it.
               assert.ok(step.includes(`${APP_COND} }}`) || step.includes(`(${APP_COND}) }}`), `runs only with both inputs of a role: ${step.split('\n')[1]}`);
@@ -214,6 +271,131 @@ describe('split violations', () => {
     const install = '      - name: Install dependencies\n        env:\n          INSTALL_COMMAND: x\n        run: bash -euo pipefail -c "$INSTALL_COMMAND"\n';
     assert.match(splitViolations(agentJob(install))[0], /OIDC token request variables/);
     assert.deepEqual(splitViolations(agentJob(install.replace('run: bash', `run: ${OIDC_UNSET.replace(/ bash$/, '')} bash`))), []);
+  });
+});
+
+describe('task violations', () => {
+  const load = `      - name: Load the task App key\n        if: \${{ ${TASK_COND} }}\n        uses: fbrissi/github-actions/actions/aws-secrets@v3\n        with:\n          role-to-assume: \${{ inputs.task-role-to-assume }}\n          secret-id: \${{ inputs.task-secrets-id }}\n          keys: TASK_APP_PRIVATE_KEY\n`;
+  const token = '      - name: Generate GitHub App token\n        uses: actions/create-github-app-token@v3\n        with:\n          private-key: ${{ env.TASK_APP_PRIVATE_KEY }}\n';
+  const clear = "      - name: Clear secrets from AWS\n        run: echo 'TASK_APP_PRIVATE_KEY=' >> \"$GITHUB_ENV\"\n";
+  const harness = '      - name: Run\n        uses: fbrissi/github-actions/actions/ai-harness@v3\n';
+  const job = (steps, env = TASK_ENV) => `\n  task:\n    environment:\n      ${env}\n    steps:\n      - ${TASK_CHECK}\n${steps}`;
+
+  it('accepts the key loaded for the token step and cleared right after, in task-environment', () => {
+    assert.deepEqual(taskViolations(job(load + token + clear + harness)), []);
+  });
+
+  it('refuses another environment, a missing clear, a key that reaches the agent, and the apps secret', () => {
+    assert.deepEqual(taskViolations(job(load + token + clear + harness, 'name: ${{ inputs.environment }}')), ['does not run in task-environment with the task role']);
+    assert.deepEqual(taskViolations(job(load + token + harness + clear)), ['does not clear the task App key right after the token step']);
+    assert.match(taskViolations(job(load + token + clear + harness.replace('@v3\n', '@v3\n        env:\n          K: ${{ env.TASK_APP_PRIVATE_KEY }}\n')))[0], /reaches: Run/);
+    assert.match(taskViolations(job(load.replace('inputs.task-secrets-id }}', 'inputs.app-secrets-id }}') + token + clear))[0], /reads the App keys secret/);
+    assert.deepEqual(taskViolations(job(load + token + clear).replace(`      - ${TASK_CHECK}\n`, '')), ['does not check the task environment before any key or agent']);
+  });
+});
+
+// With the task App, orchestrate never gets `actions` write: its agent writes dispatch requests, the task job uploads
+// them, and the follow-up job (a publish job that never runs the agent) checks and dispatches them. Without
+// task-role-to-assume, orchestrate keeps dispatching itself.
+describe('task mode dispatch requests', () => {
+  const text = readFileSync(join(dir, 'ai-task.yml'), 'utf8');
+  const byName = Object.fromEntries(jobs(text).map((job) => [job.name, job.text]));
+  const step = (job, name) => stepsOf(job).find((item) => item.startsWith(`name: ${name}\n`)) ?? '';
+  const permission = (job, name) => new RegExp(`\\n {10}permission-${name}: (.*)\\n`).exec(step(job, 'Generate GitHub App token'))?.[1];
+
+  it('never asks the task token for actions write in task mode, and reads runs and checks there', () => {
+    assert.equal(permission(byName.task, 'actions'), "${{ inputs.task == 'orchestrate' && (inputs.task-role-to-assume == '' && 'write' || 'read') || '' }}");
+    assert.equal(permission(byName.task, 'checks'), "${{ inputs.task-role-to-assume != '' && inputs.task == 'orchestrate' && 'read' || '' }}");
+    // Every `write` in the task job's actions and workflows permissions is guarded by the legacy mode.
+    for (const name of ['actions', 'workflows']) {
+      for (const match of permission(byName.task, name).matchAll(/'write'/g)) {
+        assert.match(permission(byName.task, name).slice(0, match.index), /inputs\.task-role-to-assume == ''/, name);
+      }
+    }
+    assert.equal(permission(byName.task, 'checks').includes('write'), false);
+  });
+
+  it('keeps legacy orchestrate dispatching from the task job', () => {
+    assert.match(step(byName.task, 'Run AI task'), /\n {10}dispatch-mode: \$\{\{ inputs\.task-role-to-assume != '' && 'request' \|\| 'dispatch' \}\}\n/);
+    assert.match(permission(byName.task, 'actions'), /inputs\.task-role-to-assume == '' && 'write'/);
+  });
+
+  it('uploads the request file from the task job only after a successful agent run, in task mode', () => {
+    const steps = stepsOf(byName.task);
+    const upload = steps.findIndex((item) => item.startsWith('name: Upload the dispatch requests\n'));
+    assert.ok(upload > steps.findIndex((item) => item.startsWith('name: Run AI task\n')), 'after the agent');
+    assert.match(steps[upload], /if: \$\{\{ inputs\.task-role-to-assume != '' && inputs\.task == 'orchestrate' && steps\.task\.outputs\.dispatch-request-file != '' \}\}/);
+    assert.doesNotMatch(steps[upload], /always\(\)|failure\(\)/);
+    assert.match(steps[upload], /uses: actions\/upload-artifact@v7\n/);
+    assert.match(steps[upload], /path: \$\{\{ steps\.task\.outputs\.dispatch-request-file \}\}/);
+    assert.match(byName.task, /\n {6}dispatch-requests: \$\{\{ steps\.dispatch-requests\.outputs\.artifact-id != '' && format\('ai-task-dispatch-requests-\{0\}-\{1\}', github\.run_id, github\.run_attempt\) \|\| '' \}\}\n/);
+  });
+
+  it('checks and dispatches the requests in the follow-up job, a publish job without the agent, only after a successful task run', () => {
+    const job = byName['follow-up'];
+    assert.ok(isPublishJob(job), 'runs in publish-environment');
+    assert.equal(runsUntrusted(job), false, 'never runs the agent, a checkout, or an install command');
+    assert.equal(permission(job, 'actions'), 'write');
+    const download = step(job, 'Download the dispatch requests');
+    assert.match(download, /if: \$\{\{ inputs\.task-role-to-assume != '' && inputs\.task == 'orchestrate' && needs\.task\.result == 'success' && needs\.task\.outputs\.dispatch-requests != '' \}\}/);
+    assert.match(download, /uses: actions\/download-artifact@v8\n/);
+    const dispatch = step(job, 'Dispatch the requested runs');
+    assert.match(dispatch, /if: \$\{\{ steps\.download-requests\.outcome == 'success' \}\}/);
+    assert.match(dispatch, /uses: fbrissi\/github-actions\/actions\/ai-delivery@v3\n/);
+    for (const line of ['command: dispatch-requests', 'result: ${{ needs.task.result }}', 'implement-workflow: ${{ inputs.implement-workflow }}',
+      'max-parallel: ${{ inputs.max-parallel }}', 'max-auto-dispatches: ${{ inputs.max-auto-dispatches }}', 'request-id: ${{ needs.task.outputs.dispatch-requests }}']) {
+      assert.ok(dispatch.includes(`\n          ${line}\n`), line);
+    }
+    // Request values reach only the script, as a file: never a `run` step.
+    assert.doesNotMatch(job, /dispatch-requests[^\n]*\n(?: {8}.*\n)*? {8}run:/);
+    const names = stepsOf(job).map(label);
+    assert.ok(names.indexOf('Dispatch the requested runs') < names.indexOf('Chain or hand off'));
+    assert.match(step(job, 'Chain or hand off'), /if: \$\{\{ !cancelled\(\) && steps\.app-token\.outcome == 'success' \}\}/);
+  });
+
+  it('gives the ai-complement agent actions and checks read, never write', () => {
+    const complement = jobs(readFileSync(join(dir, 'ai-complement.yml'), 'utf8')).find((job) => job.name === 'complement').text;
+    assert.equal(permission(complement, 'actions'), 'read');
+    assert.equal(permission(complement, 'checks'), 'read');
+  });
+});
+
+// The environment guards use `${VAR,,}`, which needs bash 4 or newer (macOS ships 3.2).
+const modernBash = Number(spawnSync('bash', ['-c', 'echo ${BASH_VERSINFO[0]}'], { encoding: 'utf8' }).stdout.trim()) >= 4;
+
+// The run script of the first step named `name` in a workflow.
+export function stepScript(text, name) {
+  const lines = text.split('\n');
+  const start = lines.findIndex((line) => line.trim() === `- name: ${name}`);
+  assert.ok(start >= 0, `${name} not found`);
+  const run = lines.findIndex((line, index) => index > start && line.trim() === 'run: |');
+  const indent = lines[run + 1].match(/^ */)[0];
+  const body = [];
+  for (const line of lines.slice(run + 1)) {
+    if (line.trim() && !line.startsWith(indent)) break;
+    body.push(line.slice(indent.length));
+  }
+  return body.join('\n');
+}
+
+describe('environment guards', { skip: !modernBash && 'needs bash 4 or newer' }, () => {
+  const guard = (name, script, env) => spawnSync('bash', ['-e', '-c', script], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } });
+  for (const name of TASK) {
+    const text = readFileSync(join(dir, name), 'utf8');
+    it(`${name} refuses an empty task-environment or the publish environment, in any case`, () => {
+      const script = stepScript(text, 'Check the task environment');
+      assert.equal(guard(name, script, { TASK_ENVIRONMENT: 'ai-task', PUBLISH_ENVIRONMENT: 'ai-publish' }).status, 0);
+      assert.equal(guard(name, script, { TASK_ENVIRONMENT: '', PUBLISH_ENVIRONMENT: 'ai-publish' }).status, 1);
+      const same = guard(name, script, { TASK_ENVIRONMENT: 'AI-Publish', PUBLISH_ENVIRONMENT: 'ai-publish' });
+      assert.equal(same.status, 1);
+      assert.match(same.stdout, /::error::With task-role-to-assume, task-environment must be set and differ from publish-environment/);
+    });
+  }
+  it('code-review refuses an empty publish-environment or the agent environment', () => {
+    const script = stepScript(readFileSync(join(dir, 'code-review.yml'), 'utf8'), 'Check the publish environment');
+    assert.equal(guard('code-review', script, { PUBLISH_ENVIRONMENT: 'ai-publish', AGENT_ENVIRONMENT: 'code-review' }).status, 0);
+    assert.equal(guard('code-review', script, { PUBLISH_ENVIRONMENT: '', AGENT_ENVIRONMENT: 'code-review' }).status, 1);
+    assert.equal(guard('code-review', script, { PUBLISH_ENVIRONMENT: 'Code-Review', AGENT_ENVIRONMENT: 'code-review' }).status, 1);
   });
 });
 

@@ -21,6 +21,7 @@ import {
   isWorkflowFile,
   isOpenHandoff,
   issueRefs,
+  issueDispatchKey,
   issueStates,
   jiraKeyOf,
   keyFromMilestone,
@@ -50,6 +51,7 @@ import {
   upsertRequestedBy,
   words
 } from './delivery.mjs';
+import { checkRequest, handledRequests, isRequestId, parseRequests, requestRules, shown, upsertHandledRequests } from './dispatch-requests.mjs';
 import { createClient } from './github.mjs';
 
 export const REDECIDE_MARKER = '<!-- merge-decision redecide -->';
@@ -62,7 +64,8 @@ const REFINEMENT_TASKS = ['business-refinement', 'technical-refinement', 'readin
 const NAMES = [
   'command', 'task', 'result', 'milestone', 'result-milestone', 'issue', 'pr', 'branch', 'base-branch', 'source',
   'milestone-template', 'requested-by', 'blocker', 'marker', 'status-labels', 'stage-workflows', 'max-auto-dispatches',
-  'max-send-backs', 'project', 'project-status-field', 'project-status-options', 'profile', 'chain', 'escalation-label', 'trusted-bots', 'bot-login', 'jira-base-url', 'required-approvals', 'resume-label-stages'
+  'max-send-backs', 'project', 'project-status-field', 'project-status-options', 'profile', 'chain', 'escalation-label', 'trusted-bots', 'bot-login', 'jira-base-url', 'required-approvals', 'resume-label-stages',
+  'request-file', 'request-id', 'implement-workflow', 'max-parallel'
 ];
 
 export const envName = (name) => `AI_DELIVERY_${name.toUpperCase().replaceAll('-', '_')}`;
@@ -911,6 +914,209 @@ export async function followUp(input, api, log) {
   return summary;
 }
 
+async function branchExists(api, repo, branch) {
+  try {
+    await api.request('GET', `/repos/${repo}/git/ref/heads/${branch.split('/').map(encodeURIComponent).join('/')}`);
+    return true;
+  } catch (error) {
+    if (error.status === 404) return false;
+    throw error;
+  }
+}
+
+// Task mode: the orchestrate agent's token cannot dispatch, so the agent wrote the implement runs it wants to a request
+// file (schema in dispatch-requests.mjs). This job never runs the agent: it checks every request with the rules below
+// and dispatches only those that pass, within the parallel limit and the per-issue loop guard. A rejected request is
+// reported without its values, and the issue it started (an open `in-progress` issue of this milestone) goes back to
+// `ready`, as after a failed dispatch. Returns the summary and whether anything was rejected or failed.
+export async function dispatchRequests(ctx, api, log, { readFile = (path) => readFileSync(path, 'utf8') } = {}) {
+  const { repo } = ctx;
+  if (ctx.task !== 'orchestrate') throw new Error("The dispatch-requests command only takes the 'orchestrate' task.");
+  const summary = ['Dispatch requests of orchestrate (task mode):'];
+  const done = (failed = false) => ({ summary, failed });
+  if ((ctx.result || 'success') !== 'success') {
+    summary.push('The orchestrate run did not succeed; no requested run was dispatched.');
+    return done();
+  }
+  if (!ctx['request-file']) {
+    summary.push('No request file; nothing to dispatch.');
+    return done();
+  }
+  const config = settings(ctx);
+  const { data: repository } = await api.request('GET', `/repos/${repo}`);
+  const ref = repository.default_branch;
+  const profilePath = ctx.profile || 'docs/ai/delivery.md';
+  let profile = '';
+  try {
+    const { data } = await api.request('GET', `/repos/${repo}/contents/${profilePath.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(ref)}`);
+    profile = Buffer.from(data?.content ?? '', 'base64').toString('utf8');
+  } catch (error) {
+    if (error.status !== 404) throw error;
+  }
+  const rules = requestRules({ implementWorkflow: ctx['implement-workflow'], maxParallel: ctx['max-parallel'], profile, defaultBranch: ref });
+  if (rules.errors.length > 0) throw new Error(rules.errors.join('\n'));
+  const milestone = await findMilestone(api, repo, ctx.milestone);
+  if (!milestone) {
+    summary.push('No milestone found; no requested run was dispatched.');
+    return done(true);
+  }
+
+  let text = null;
+  try {
+    text = readFile(ctx['request-file']);
+  } catch {
+    text = null;
+  }
+  const parsed = parseRequests(text);
+  if (parsed.error) {
+    summary.push(`Rejected the request file: ${parsed.error}. Nothing was dispatched.`);
+    return done(true);
+  }
+  if (parsed.entries.length === 0) {
+    summary.push('The request file lists no run; nothing to dispatch.');
+    return done();
+  }
+  const requestId = isRequestId(ctx['request-id']) ? ctx['request-id'] : ctx.runId;
+  if (requestId && handledRequests(milestone.description) === requestId) {
+    summary.push(`The requests of this run (${shown(requestId)}) were already handled; nothing was dispatched again.`);
+    return done();
+  }
+
+  const open = (await api.paginate(`/repos/${repo}/issues?milestone=${milestone.number}&state=open`)).filter((issue) => !issue.pull_request);
+  const byNumber = new Map(open.map((issue) => [issue.number, issue]));
+  const inProgress = (issue) => (issue.labels ?? []).some((item) => (typeof item === 'string' ? item : item.name) === config.labels['in-progress']);
+  const counts = parseDispatchCounts(milestone.description);
+  const rejected = [];
+  const loops = [];
+  const candidates = [];
+  const seen = new Set();
+  let base = null;
+  for (const entry of parsed.entries) {
+    if (entry.error) {
+      rejected.push({ index: entry.index, reason: entry.error, release: null });
+      continue;
+    }
+    const { inputs } = entry.request;
+    const issue = /^[1-9][0-9]*$/.test(inputs.issue) ? byNumber.get(Number(inputs.issue)) : undefined;
+    // Only an issue of this milestone that the agent moved to in-progress goes back to ready on a rejection.
+    const release = issue && inProgress(issue) && !seen.has(issue.number) ? issue.number : null;
+    const reject = (reason, back = release) => rejected.push({ index: entry.index, reason, release: back });
+    const reason = checkRequest(entry.request, rules);
+    if (reason) {
+      reject(reason);
+      continue;
+    }
+    if (!issue) {
+      reject(`#${inputs.issue} is not an open issue of this milestone`);
+      continue;
+    }
+    if (seen.has(issue.number)) {
+      reject(`#${issue.number} is already requested above`, null);
+      continue;
+    }
+    if (!inProgress(issue)) {
+      reject(`#${issue.number} is not labeled ${shown(config.labels['in-progress'])}`);
+      continue;
+    }
+    if (base !== null && inputs.base_branch !== base) {
+      reject('base_branch differs from the milestone branch of the first request');
+      continue;
+    }
+    base ??= inputs.base_branch;
+    let missing = '';
+    for (const key of ['base_branch', 'branch']) {
+      if (!missing && !(await branchExists(api, repo, inputs[key]))) missing = key;
+    }
+    if (missing) {
+      reject(`${missing} ${shown(inputs[missing])} does not exist`);
+      continue;
+    }
+    const count = counts[issueDispatchKey(issue.number)] ?? 0;
+    seen.add(issue.number);
+    if (count >= config.limit) {
+      loops.push({ index: entry.index, issue: issue.number, inputs, count });
+      continue;
+    }
+    candidates.push({ index: entry.index, issue: issue.number, inputs });
+  }
+
+  let accepted = candidates;
+  if (parsePause(milestone.description)) {
+    summary.push(pausedLine(milestone, 'no requested run was dispatched'));
+    for (const item of candidates) rejected.push({ index: item.index, reason: 'the milestone is paused', release: item.issue });
+    accepted = [];
+  } else {
+    // The requested issues are already in-progress: every other in-progress issue holds a slot.
+    const requested = new Set(candidates.map((item) => item.issue));
+    const running = open.filter((issue) => inProgress(issue) && !requested.has(issue.number)).length;
+    const free = Math.max(0, rules.maxParallel - running);
+    accepted = candidates.slice(0, free);
+    for (const item of candidates.slice(free)) {
+      rejected.push({ index: item.index, reason: `over the parallel limit (${rules.maxParallel}, ${running} already running)`, release: item.issue });
+    }
+  }
+
+  // Claim the file before the first dispatch, so a re-run of this job never dispatches it twice.
+  if (requestId) await setMilestoneDescription(api, repo, milestone, upsertHandledRequests(milestone.description, requestId));
+  const requestedBy = humanLogin(ctx['requested-by']) || parseRequestedBy(milestone.description);
+  let failed = rejected.length > 0 || loops.length > 0;
+  const dispatchedIssues = new Set();
+  for (const item of accepted) {
+    const inputs = dispatchInputs('implement', {
+      issue: String(item.issue),
+      branch: item.inputs.branch,
+      base_branch: item.inputs.base_branch,
+      requested_by: requestedBy || item.inputs.requested_by || ''
+    });
+    try {
+      const dispatched = await dispatchWorkflow(api, repo, rules.workflow, ref, inputs, log);
+      const key = issueDispatchKey(item.issue);
+      counts[key] = (counts[key] ?? 0) + 1;
+      dispatchedIssues.add(item.issue);
+      summary.push(`Dispatched ${shown(rules.workflow)} for #${item.issue} (${shown(item.inputs.branch)} into ${shown(item.inputs.base_branch)})${dispatched.url ? `: ${dispatched.url}` : ''}.`);
+    } catch (error) {
+      failed = true;
+      rejected.push({ index: item.index, reason: `the dispatch failed (${Number(error.status) || 'error'})`, release: item.issue });
+    }
+  }
+  await setMilestoneDescription(api, repo, milestone, upsertDispatchCounts(milestone.description, counts));
+
+  for (const item of rejected.sort((a, b) => a.index - b.index)) summary.push(`Rejected request ${item.index}: ${item.reason}.`);
+  const released = new Set();
+  for (const { release } of rejected) {
+    if (!release || released.has(release) || dispatchedIssues.has(release)) continue;
+    released.add(release);
+    try {
+      await api.request('DELETE', `/repos/${repo}/issues/${release}/labels/${encodeURIComponent(config.labels['in-progress'])}`);
+    } catch (error) {
+      if (error.status !== 404) throw error;
+    }
+    await api.request('POST', `/repos/${repo}/issues/${release}/labels`, { labels: [config.labels.ready] });
+    summary.push(`Moved #${release} back to ${shown(config.labels.ready)}.`);
+  }
+
+  for (const item of loops) {
+    const comments = await api.paginate(`/repos/${repo}/issues/${item.issue}/comments`);
+    if (hasOpenHandoff(comments, 'implement')) {
+      summary.push(`Request ${item.index}: #${item.issue} reached the loop guard and already has an open implement handoff.`);
+      continue;
+    }
+    const body = buildHandoff({
+      stage: 'implement',
+      milestone: milestone.title,
+      issue: item.issue,
+      requestedBy,
+      branch: item.inputs.branch,
+      base: item.inputs.base_branch,
+      workflow: rules.workflow,
+      blocker: `Orchestrate requested implement for issue #${item.issue} again, after ${item.count} automatic dispatches (limit ${config.limit})${ctx.runUrl ? `: ${ctx.runUrl}` : ''}. Check the issue before resuming.`
+    });
+    await api.request('POST', `/repos/${repo}/issues/${item.issue}/comments`, { body });
+    summary.push(`Request ${item.index}: #${item.issue} reached the loop guard (${item.count} of ${config.limit}); handed implement off on #${item.issue}.`);
+  }
+  return done(failed);
+}
+
 export async function handoff(ctx, api, log = null) {
   const { repo } = ctx;
   if (!STAGES.includes(ctx.task)) throw new Error(`Unsupported stage '${ctx.task}'. Use one of: ${STAGES.join(', ')}.`);
@@ -1326,8 +1532,14 @@ export async function main(env = process.env, api = null) {
   else if (ctx.command === 'resume') {
     const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
     summary = await resume(ctx, client, log, event);
+  } else if (ctx.command === 'dispatch-requests') {
+    const result = await dispatchRequests(ctx, client, log);
+    for (const line of result.summary) log.info(line);
+    writeSummary(env, result.summary.join('\n\n'));
+    if (result.failed) throw new Error('Some dispatch requests were rejected or could not be dispatched; see the job summary.');
+    return result.summary;
   } else {
-    throw new Error(`Unsupported command '${ctx.command}'. Use follow-up, handoff, resume, request-review, or pause-check.`);
+    throw new Error(`Unsupported command '${ctx.command}'. Use follow-up, handoff, resume, request-review, pause-check, or dispatch-requests.`);
   }
   for (const line of summary) log.info(line);
   writeSummary(env, summary.join('\n\n'));

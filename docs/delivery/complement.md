@@ -109,6 +109,11 @@ jobs:
 | `app-secrets-id` | `""` | Secrets Manager secret with the App private keys, read with `app-role-to-assume`. |
 | `app-secrets-map` | `""` | `TARGET=SOURCE` lines for `app-secrets-id`, like `secrets-map`. |
 | `publish-environment` | `ai-publish` | GitHub environment of the jobs that read `app-secrets-id` when `app-role-to-assume` is set. |
+| `task-role-to-assume` | `""` | IAM role ARN that reads `task-secrets-id`, the task App key, so the agent's job mints its token from it in `task-environment` and never reads the apps secret. Empty uses the `AGENT_APP_PRIVATE_KEY` GitHub secret (deprecated, warned). See [Task App for the agents that write](../configuration.md#task-app-for-the-agents-that-write-task-role-to-assume). |
+| `task-secrets-id` | `""` | Secrets Manager secret with only `TASK_APP_PRIVATE_KEY`, read with `task-role-to-assume`. |
+| `task-secrets-map` | `""` | `TARGET=SOURCE` lines for `task-secrets-id`, like `secrets-map`. |
+| `task-environment` | `ai-task` | GitHub environment of the agent's job with `task-role-to-assume`; must differ from `publish-environment`. |
+| `task-client-id` | `TASK_APP_CLIENT_ID` | Client ID of the task App, used with `task-role-to-assume`. |
 
 Secrets: `AGENT_APP_PRIVATE_KEY`, plus `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (`claude`) or `OPEN_AI_TOKEN`
 (`opencode`). Output: `result`, `run` when the command was accepted, else `skip`. The caller needs no `GITHUB_TOKEN`

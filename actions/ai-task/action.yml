@@ -93,6 +93,10 @@ inputs:
     description: Maximum implement runs `orchestrate` keeps in progress. Empty uses the profile, then `3`.
     required: false
     default: ""
+  dispatch-mode:
+    description: "`orchestrate`: `dispatch` (default) starts each implement run with `gh workflow run`; `request` (for a token without `actions` write) writes the runs to the request file of the `dispatch-request-file` output instead, for a job that never runs the agent to check and dispatch (see ai-delivery `dispatch-requests`). Other tasks ignore it."
+    required: false
+    default: dispatch
   requested-by:
     description: Login of the person who started the flow; the agent mentions them when it stops for a human. Bots are ignored. Defaults to the triggering actor.
     required: false
@@ -196,6 +200,9 @@ outputs:
   milestone:
     description: Milestone the agent reported it created or worked on (empty when `milestone` was given or nothing was reported).
     value: ${{ steps.result.outputs.milestone }}
+  dispatch-request-file:
+    description: "`orchestrate` with `dispatch-mode: request`: the file the agent wrote its implement dispatch requests to (it may not exist when it requested none)."
+    value: ${{ steps.prepare.outputs.dispatch-request-file }}
 
 runs:
   using: composite
@@ -207,6 +214,8 @@ runs:
         JIRA_EMAIL: ${{ inputs.jira-email }}
         JIRA_API_TOKEN: ${{ inputs.jira-api-token }}
         SENTRY_AUTH_TOKEN: ${{ inputs.sentry-auth-token }}
+        TASK: ${{ inputs.task }}
+        DISPATCH_MODE: ${{ inputs.dispatch-mode }}
       run: |
         set -euo pipefail
         for name in JIRA_EMAIL JIRA_API_TOKEN SENTRY_AUTH_TOKEN; do
@@ -222,6 +231,11 @@ runs:
         result_file="${RUNNER_TEMP}/ai-task-result.env"
         rm -f "$result_file"
         echo "result-file=${result_file}" >> "$GITHUB_OUTPUT"
+        if [ "$TASK" = 'orchestrate' ] && [ "$DISPATCH_MODE" = 'request' ]; then
+          request_file="${RUNNER_TEMP}/ai-task-dispatch-requests.json"
+          rm -f "$request_file"
+          echo "dispatch-request-file=${request_file}" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Setup Node
       if: ${{ steps.prepare.outputs.setup-node == 'true' }}
@@ -255,6 +269,8 @@ runs:
         AI_TASK_PROFILE: ${{ inputs.profile }}
         AI_TASK_IMPLEMENT_WORKFLOW: ${{ inputs.implement-workflow }}
         AI_TASK_MAX_PARALLEL: ${{ inputs.max-parallel }}
+        AI_TASK_DISPATCH_MODE: ${{ inputs.dispatch-mode }}
+        AI_TASK_DISPATCH_REQUEST_FILE: ${{ steps.prepare.outputs.dispatch-request-file }}
         AI_TASK_REQUESTED_BY: ${{ inputs.requested-by }}
         AI_TASK_RESULT_FILE: ${{ steps.prepare.outputs.result-file }}
         AI_TASK_JIRA_BASE_URL: ${{ inputs.jira-base-url }}
@@ -285,6 +301,7 @@ runs:
         SENTRY_ORG: ${{ contains(steps.resolve.outputs.credentials, 'sentry') && inputs.sentry-org || '' }}
         SENTRY_BASE_URL: ${{ contains(steps.resolve.outputs.credentials, 'sentry') && inputs.sentry-base-url || '' }}
         AI_TASK_RESULT_FILE: ${{ steps.prepare.outputs.result-file }}
+        AI_TASK_DISPATCH_REQUEST_FILE: ${{ steps.prepare.outputs.dispatch-request-file }}
       with:
         harness: ${{ steps.resolve.outputs.harness }}
         agent: ${{ steps.resolve.outputs.agent }}

@@ -6,6 +6,67 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.4.0
+
+### Security
+
+- **A task App for the agents that write, with its key only in AWS.** In v3.3.0 the `ai-task` and `ai-complement`
+  agents, which create issues, branches, and pull requests as they work, still minted their App token from the
+  `AGENT_APP_PRIVATE_KEY` GitHub secret. New inputs `task-role-to-assume`, `task-secrets-id`, `task-secrets-map`,
+  `task-environment` (default `ai-task`), and `task-client-id` (default the `TASK_APP_CLIENT_ID` variable). With
+  `task-role-to-assume`, the agent's job runs in `task-environment`, loads `TASK_APP_PRIVATE_KEY` from a secret that
+  holds only that key for the settings check and the token step and clears it right after, loads the model tokens from
+  `secrets-id` as before, and never reads `app-secrets-id`. It fails before any key or agent when `task-environment` is
+  empty or equals `publish-environment` (case-insensitive). The other jobs of these workflows keep the apps role.
+- The task token never asks for `actions` write or `workflows`: give the task App `contents`, `issues`,
+  `pull-requests`, and `issue-fields` write, `actions` and `checks` read, and organization `projects` write only, so an
+  agent misled by what it read cannot merge, change workflows, or dispatch runs. `app-token-permission-workflows` does
+  not reach the agent. The `ai-complement` agent keeps `actions` and `checks` read for the CI runs, logs, and checks of
+  the pull request, and `orchestrate` reads runs and checks with them.
+- **Dispatch requests instead of dispatches.** With `task-role-to-assume`, the `orchestrate` agent no longer dispatches
+  the implement runs: it writes them to a request file (`{"version":1,"dispatches":[{"workflow","ref","inputs":{"issue",
+  "branch","base_branch","requested_by"}}]}`), the task job uploads it as an artifact, and the follow-up job, which runs
+  in `publish-environment` with the publisher App's `actions` write and never runs the agent or pull request code,
+  checks every request with deterministic code before it dispatches it (new `dispatch-requests` command of
+  `ai-delivery`). It dispatches nothing when the task job did not succeed; rejects the whole file when it is over 64 KiB,
+  not the schema, or has more than 20 requests; and rejects a request whose workflow is not the implement workflow
+  (`implement-workflow`, the profile, then `ai-implement.yml`), whose `ref` is not the default branch, that has other
+  keys or inputs, whose `branch` and `base_branch` do not follow the profile's feature and release branch templates
+  (default `feature/`, naming the issue, and `release/`, the same milestone branch for every request) or do not exist,
+  whose issue is not an open `status:in-progress` issue of the milestone, that repeats an issue, that exceeds the
+  `max-parallel` slots, or whose issue already had `max-auto-dispatches` implement runs from requests (then it hands
+  implement off). Rejected requests are listed in the job summary by position, never with their raw values, their
+  issues go back to `status:ready`, and the step fails so the run shows it; the file never reaches a shell. A re-run of
+  the follow-up never dispatches the same file twice. Without `task-role-to-assume`, `orchestrate` keeps dispatching
+  itself as before. New `ai-task` action input `dispatch-mode` (`dispatch` or `request`) and output
+  `dispatch-request-file`; new `ai-delivery` inputs `request-file`, `request-id`, `implement-workflow`, and
+  `max-parallel`.
+- **Deprecated:** an agent token from the `AGENT_APP_PRIVATE_KEY` GitHub secret (no `task-role-to-assume`) keeps
+  working and prints a warning.
+
+### Changed
+
+- **Docs:** [Dispatch requests](actions/ai-delivery/README.md#dispatch-requests) documents the request schema and the
+  checks; [GitHub App](docs/delivery/github-app.md#task-mode-dispatch-requests) the trust boundary between the task
+  App, which only requests, and the publisher App, which dispatches.
+- **Docs:** [GitHub App](docs/delivery/github-app.md#one-app-per-role) describes one App per role (reviewer, publisher,
+  task, branch updater, secrets) with their minimal permissions and the three secrets per organization (models, apps,
+  task); [configuration](docs/configuration.md#task-app-for-the-agents-that-write-task-role-to-assume) the inputs and
+  the trust of each role.
+
+### Migrating
+
+1. Create a task GitHub App per organization with only `contents`, `issues`, `pull-requests`, and `issue-fields`
+   write, `actions` and `checks` read (and organization `projects` write if you use projects), install it, and set its
+   client ID in the `TASK_APP_CLIENT_ID` variable (or `task-client-id`). Keep `actions` write on the publisher App
+   (`agent-client-id`): the follow-up job dispatches the implement runs that `orchestrate` requests.
+2. Store its private key as `TASK_APP_PRIVATE_KEY` in a new secret that holds nothing else.
+3. Create a task role that reads only that secret and trusts only `repo:<owner>/<repo>:environment:ai-task` (or its
+   immutable-ID form); add `environment:ai-task` to the models role's trust.
+4. Create the `ai-task` environment (default branch only, no reviewers), and add to the `ai-task` and `ai-complement`
+   callers `task-role-to-assume: ${{ vars.<TASK_ROLE_VARIABLE> }}` and `task-secrets-id: ${{ vars.<TASK_SECRET_VARIABLE> }}`.
+5. Remove the `AGENT_APP_PRIVATE_KEY` GitHub secret once no caller uses it.
+
 ## v3.3.0
 
 ### Security

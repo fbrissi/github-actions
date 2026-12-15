@@ -186,6 +186,37 @@ on:
         required: false
         type: string
         default: ai-publish
+      task-role-to-assume:
+        description: >-
+          AWS IAM role ARN that reads `task-secrets-id`, the secret with only the private key of the task GitHub App (the
+          App the agent itself writes to GitHub as). With it, the agent's job runs in `task-environment`, loads that key
+          only for the step that mints its token, and never reads `app-secrets-id`. Empty keeps the App key of a GitHub
+          secret (`AGENT_APP_PRIVATE_KEY`) for the agent's job (deprecated, warned).
+        required: false
+        type: string
+        default: ""
+      task-secrets-id:
+        description: AWS Secrets Manager secret ID or ARN holding `TASK_APP_PRIVATE_KEY`, read with `task-role-to-assume`.
+        required: false
+        type: string
+        default: ""
+      task-secrets-map:
+        description: "`TARGET=SOURCE` lines for `task-secrets-id`, like `secrets-map` (for example `TASK_APP_PRIVATE_KEY=<KEY>`)."
+        required: false
+        type: string
+        default: ""
+      task-environment:
+        description: >-
+          GitHub environment of the agent's job when `task-role-to-assume` is set; trust only it in the task role. It must
+          differ from `publish-environment`, and no other workflow's job should run in it.
+        required: false
+        type: string
+        default: ai-task
+      task-client-id:
+        description: Client ID of the task GitHub App, used with `task-role-to-assume`. Empty uses the `TASK_APP_CLIENT_ID` variable.
+        required: false
+        type: string
+        default: ""
     secrets:
       AGENT_APP_PRIVATE_KEY:
         description: Private key of the GitHub App.
@@ -325,7 +356,7 @@ jobs:
       id-token: write
     timeout-minutes: ${{ inputs.job-timeout-minutes }}
     environment:
-      name: ${{ inputs.environment }}
+      name: ${{ inputs.task-role-to-assume != '' && inputs.task-environment || inputs.task-role-to-assume == '' && inputs.environment || '' }}
     outputs:
       output: ${{ steps.collect.outputs.output }}
       start_sha: ${{ steps.git.outputs.start_sha }}
@@ -347,12 +378,28 @@ jobs:
             exit 1
           fi
 
+      # With task-role-to-assume, the task role must trust an environment no publish job runs in.
+      - name: Check the task environment
+        if: ${{ inputs.task-role-to-assume != '' }}
+        env:
+          TASK_ENVIRONMENT: ${{ inputs.task-environment }}
+          PUBLISH_ENVIRONMENT: ${{ inputs.publish-environment }}
+        run: |
+          if [ -z "$TASK_ENVIRONMENT" ] || [ "${TASK_ENVIRONMENT,,}" = "${PUBLISH_ENVIRONMENT,,}" ]; then
+            echo '::error::With task-role-to-assume, task-environment must be set and differ from publish-environment: the role that reads the task App key must trust only an environment no publish job runs in.'
+            exit 1
+          fi
+
+      - name: Warn about the App key from a GitHub secret
+        if: ${{ inputs.task-role-to-assume == '' }}
+        run: echo "::warning::The agent of this job mints its GitHub App token from the AGENT_APP_PRIVATE_KEY secret, which is deprecated. Move the key of a task App to task-secrets-id and set task-role-to-assume (in task-environment); see the v3.4.0 migration in the CHANGELOG."
+
       - name: Warn about the single AWS role
         if: ${{ inputs.aws-role-to-assume != '' && inputs.app-role-to-assume == '' }}
         run: echo "::warning::aws-role-to-assume without app-role-to-assume is deprecated and insecure. This job runs the agent and pull request code with an OIDC token that can read every key of secrets-id, GitHub App private keys included. Move the App keys to app-secrets-id (read with app-role-to-assume in publish-environment); see the v3.3.0 migration in the CHANGELOG."
 
       - name: Load secrets from AWS
-        if: ${{ inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ inputs.task-role-to-assume == '' && inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         uses: fbrissi/github-actions/actions/aws-secrets@v3
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
@@ -361,11 +408,30 @@ jobs:
           map: ${{ inputs.secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
+      # Only the task App key, from a secret that holds nothing else, for the token step right below.
+      - name: Load the task App key
+        if: ${{ inputs.task-role-to-assume != '' && inputs.task-secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.task-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.task-secrets-id }}
+          map: ${{ inputs.task-secrets-map }}
+          keys: TASK_APP_PRIVATE_KEY
+
       - name: Check the App key
-        if: ${{ inputs.app-role-to-assume != '' }}
+        if: ${{ inputs.app-role-to-assume != '' || inputs.task-role-to-assume != '' }}
         env:
-          HAS_APP_KEY: ${{ (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) != '' }}
+          HAS_APP_KEY: ${{ (inputs.task-role-to-assume != '' && env.TASK_APP_PRIVATE_KEY || (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY)) != '' }}
+          TASK: ${{ inputs.task-role-to-assume != '' }}
         run: |
+          if [ "$TASK" = 'true' ]; then
+            if [ "$HAS_APP_KEY" != 'true' ]; then
+              echo '::error::With task-role-to-assume, the TASK_APP_PRIVATE_KEY key of task-secrets-id is required.'
+              exit 1
+            fi
+            exit 0
+          fi
           # The agent writes to GitHub itself, so its job needs an App token; with app-role-to-assume, the key never comes
           # from AWS here (any step could read all of app-secrets-id), only from a GitHub secret.
           if [ "$HAS_APP_KEY" != 'true' ]; then
@@ -378,8 +444,9 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@v3
         with:
-          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
-          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
+          client-id: ${{ inputs.task-role-to-assume != '' && (inputs.task-client-id || vars.TASK_APP_CLIENT_ID) || (inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID) }}
+          private-key: ${{ inputs.task-role-to-assume != '' && env.TASK_APP_PRIVATE_KEY || (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) }}
+          # Read only, also with the task App: the agent reads the CI runs, logs, and checks of the pull request.
           permission-actions: read
           permission-checks: read
           permission-contents: read
@@ -387,8 +454,12 @@ jobs:
           permission-pull-requests: write
 
       - name: Clear secrets from AWS
-        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
+        if: ${{ always() && (inputs.task-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
+        run: |
+          {
+            echo 'AGENT_APP_PRIVATE_KEY='
+            echo 'TASK_APP_PRIVATE_KEY='
+          } >> "$GITHUB_ENV"
 
       - name: Setup GitHub CLI
         uses: fbrissi/github-actions/actions/setup-gh@v3

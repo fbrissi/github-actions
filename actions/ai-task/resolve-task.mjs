@@ -10,6 +10,9 @@ export const IMPLEMENT_WORKERS = ['developer', 'code-reviewer', 'qa-tester'];
 // and QA run in their own workflows (code-review.yml and qa.yml), so these tasks drop the reviewer and QA assets.
 export const CHANGE_TASKS = ['implement', 'issue-resolve', 'dependency-update'];
 export const QUALITY_MODES = ['cycle', 'separate'];
+// `orchestrate` starts the implement runs itself (`dispatch`), or, with a token that cannot dispatch, writes them to a
+// request file that the follow-up job checks and dispatches (`request`).
+export const DISPATCH_MODES = ['dispatch', 'request'];
 const CYCLE_ONLY = new Set(['quality-cycle', 'review-changes', 'qa-e2e', 'code-reviewer', 'qa-tester']);
 
 // Tracker and observability credentials each task may see. Tasks that run third-party code they did not write (such as
@@ -123,11 +126,12 @@ export const isBotLogin = (login) => /\[bot\]$/i.test(login) || login.toLowerCas
 
 export function readInputs(env = process.env) {
   const inputs = {};
-  for (const name of [...PARAMETERS, 'context', 'instructions', 'test-environment', 'quality-mode', 'skills', 'agents', 'harness', 'opencode-model']) {
+  for (const name of [...PARAMETERS, 'context', 'instructions', 'test-environment', 'quality-mode', 'dispatch-mode', 'skills', 'agents', 'harness', 'opencode-model']) {
     inputs[name] = (env[envName(name)] ?? '').trim();
   }
   inputs.harness ||= DEFAULT_HARNESS;
   inputs['quality-mode'] ||= 'cycle';
+  inputs['dispatch-mode'] ||= 'dispatch';
   if (isBotLogin(inputs['requested-by'])) inputs['requested-by'] = '';
   return inputs;
 }
@@ -158,6 +162,10 @@ export function validate(inputs, credentials = {}) {
 
   if (!QUALITY_MODES.includes(inputs['quality-mode'])) {
     errors.push(`'quality-mode' must be ${QUALITY_MODES.map((mode) => `'${mode}'`).join(' or ')}, got '${inputs['quality-mode']}'.`);
+  }
+
+  if (!DISPATCH_MODES.includes(inputs['dispatch-mode'])) {
+    errors.push(`'dispatch-mode' must be ${DISPATCH_MODES.map((mode) => `'${mode}'`).join(' or ')}, got '${inputs['dispatch-mode']}'.`);
   }
 
   if (!HARNESSES.includes(inputs.harness)) {
@@ -272,6 +280,8 @@ function parameterLines(inputs) {
   return output;
 }
 
+export const requestMode = (inputs) => inputs.task === 'orchestrate' && inputs['dispatch-mode'] === 'request';
+
 export function buildPrompt(inputs, { repository = '', runUrl = '', hasJira = false, hasSentry = false, resultFile = false } = {}) {
   const { agent, skills } = resolveAssets(inputs);
   const { mode, profile: taskProfile, skills: [primarySkill] } = TASKS[inputs.task];
@@ -296,7 +306,11 @@ export function buildPrompt(inputs, { repository = '', runUrl = '', hasJira = fa
     ? `- @${inputs['requested-by']} started this flow: mention them when you ask a question or stop for a human, and store \`<!-- ai-delivery requested-by=${inputs['requested-by']} -->\` in the description of a milestone you create. Never mention bots.`
     : '- When you ask a question or stop for a human, mention the login in the `<!-- ai-delivery requested-by=<login> -->` marker of the milestone description, if there is one. Never mention bots.');
   if (inputs.task === 'orchestrate') {
-    rules.push('- This run is in GitHub Actions: start each ready issue by dispatching the implement workflow, never by implementing it here.');
+    if (requestMode(inputs)) {
+      rules.push('- This run is in GitHub Actions, and its token cannot dispatch workflows: start each ready issue by requesting its implement run, never by running `gh workflow run` and never by implementing it here. Use the `dispatch` mode of the skill up to the dispatch itself (task branch created, issue moved to `in-progress`, within the free slots), then, instead of the dispatch, add the run to the JSON file named by the AI_TASK_DISPATCH_REQUEST_FILE environment variable, creating it when missing, in exactly this form: `{"version":1,"dispatches":[{"workflow":"<implement workflow file>","ref":"<default branch>","inputs":{"issue":"<n>","branch":"<task branch>","base_branch":"<milestone branch>","requested_by":"<login>"}}]}`. One entry per issue, string values only, `requested_by` only when known, and no other keys. After this run, the follow-up job checks each request (the implement workflow, the default branch, the branch templates, an open `in-progress` issue of this milestone, the parallel limit) and dispatches it, or rejects it and moves the issue back to `ready`. Report the requested runs as requested, not dispatched.');
+    } else {
+      rules.push('- This run is in GitHub Actions: start each ready issue by dispatching the implement workflow, never by implementing it here.');
+    }
     rules.push('- A parent issue (an issue with sub-issues, such as the original request or a source ticket that refinement split) is never started and often has no status label. Do not count it as an issue that is not ready: it is `done` once every one of its sub-issues is `done` (also when it is closed as completed), so set it to `done` (removing any other status label) in that run, and let it count as done for the milestone pull request. A parent with a sub-issue that is not `done` stays as it is and is not counted as done.');
   }
   if (inputs.task === 'implement') {

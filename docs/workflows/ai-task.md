@@ -12,7 +12,7 @@ next stage or hands off to a human (see [How stages chain](../delivery/stages.md
 | `business-refinement` | `business-analyst` | `source` | Turns a source ticket (Jira, GitHub issue, or milestone) into a GitHub milestone and business-level issues, or asks the source what is unclear. |
 | `technical-refinement` | `tech-lead` | `milestone` or `issue` | Writes the technical plan of each issue so the milestone's issues can be built in parallel. |
 | `readiness-review` | `readiness-reviewer` | `milestone` or `issue` | Marks each issue ready or sends it back to refinement. |
-| `orchestrate` | `delivery-orchestrator` | `milestone` | Creates the milestone and task branches and dispatches `implement` for each ready issue whose dependencies are done; opens the milestone PR when every issue is done. Never codes. |
+| `orchestrate` | `delivery-orchestrator` | `milestone` | Creates the milestone and task branches and dispatches `implement` for each ready issue whose dependencies are done (with `task-role-to-assume` it requests the runs, and the follow-up job checks and dispatches them: [dispatch requests](../delivery/github-app.md#task-mode-dispatch-requests)); opens the milestone PR when every issue is done. Never codes. |
 | `implement` | `task-implementer` | `issue`, `branch`, `base-branch` | Implements the issue, runs the review and QA cycle, and opens a PR into the milestone (release) branch. |
 | `issue-intake`, `issue-resolve` | `issue-resolver` | –, `issue` | See [Issue intake and resolve](../delivery/issue-intake-resolve.md). |
 | `dependency-update` | `dependency-updater` | – | See [Dependency updates](../delivery/dependency-updates.md). |
@@ -66,12 +66,17 @@ Task parameters are the [`ai-task` action inputs](../../actions/ai-task/README.m
 | `app-secrets-id` | `""` | Secrets Manager secret with the App private keys, read with `app-role-to-assume`. |
 | `app-secrets-map` | `""` | `TARGET=SOURCE` lines for `app-secrets-id`, like `secrets-map`. |
 | `publish-environment` | `ai-publish` | GitHub environment of the jobs that read `app-secrets-id` when `app-role-to-assume` is set. |
+| `task-role-to-assume` | `""` | IAM role ARN that reads `task-secrets-id`, the task App key, so the agent's job mints its token from it in `task-environment` and never reads the apps secret. Empty uses the `AGENT_APP_PRIVATE_KEY` GitHub secret (deprecated, warned). See [Task App for the agents that write](../configuration.md#task-app-for-the-agents-that-write-task-role-to-assume). |
+| `task-secrets-id` | `""` | Secrets Manager secret with only `TASK_APP_PRIVATE_KEY`, read with `task-role-to-assume`. |
+| `task-secrets-map` | `""` | `TARGET=SOURCE` lines for `task-secrets-id`, like `secrets-map`. |
+| `task-environment` | `ai-task` | GitHub environment of the agent's job with `task-role-to-assume`; must differ from `publish-environment`. |
+| `task-client-id` | `TASK_APP_CLIENT_ID` | Client ID of the task App, used with `task-role-to-assume`. |
 
 ## Secrets
 
 | Secret | Required | Description |
 |---|---|---|
-| `AGENT_APP_PRIVATE_KEY` | yes | Private key of the GitHub App the agent acts as. With `app-role-to-assume`, pass it as a GitHub secret (for example an environment secret of `environment`): the agent writes to GitHub as it works, so its job needs the App token, and it never reads App keys from AWS; the gate and follow-up jobs read it from `app-secrets-id`. |
+| `AGENT_APP_PRIVATE_KEY` | yes | Private key of the GitHub App the agent acts as. With `task-role-to-assume`, the agent's token comes from `TASK_APP_PRIVATE_KEY` in `task-secrets-id` instead, and this key only reaches the gate and follow-up jobs (from `app-secrets-id`). Without it, the agent's job takes this key from a GitHub secret (deprecated). |
 | `OPEN_AI_TOKEN` | `opencode` with an `openai/` model | OpenAI API key. |
 | `ANTHROPIC_API_KEY` | `claude`: this or the next | Anthropic API key. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | `claude`: this or the previous | Claude Code OAuth token (claude.ai plan), tried first; `ANTHROPIC_API_KEY` is the [fallback](../../actions/ai-harness/README.md#plan-first-api-key-fallback) when the plan limit is reached. |

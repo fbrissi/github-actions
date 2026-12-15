@@ -218,6 +218,21 @@ describe('buildPrompt', () => {
     assert.doesNotMatch(prompt, /already delivered/);
     assert.match(prompt, /- profile: docs\/delivery\.md/);
     assert.match(prompt, /repository profile \(`docs\/delivery\.md`\)/);
+    assert.doesNotMatch(prompt, /AI_TASK_DISPATCH_REQUEST_FILE/);
+  });
+
+  it('asks orchestrate in request mode for dispatch requests instead of dispatches', () => {
+    const prompt = buildPrompt(inputsFor({ task: 'orchestrate', milestone: 'JIRA:DEV-1', 'dispatch-mode': 'request' }));
+    assert.match(prompt, /token cannot dispatch workflows: start each ready issue by requesting its implement run, never by running `gh workflow run`/);
+    assert.match(prompt, /JSON file named by the AI_TASK_DISPATCH_REQUEST_FILE environment variable/);
+    assert.match(prompt, /\{"version":1,"dispatches":\[\{"workflow":"<implement workflow file>","ref":"<default branch>","inputs":\{"issue":"<n>","branch":"<task branch>","base_branch":"<milestone branch>","requested_by":"<login>"\}\}\]\}/);
+    assert.doesNotMatch(prompt, /start each ready issue by dispatching the implement workflow/);
+    // Other tasks ignore the mode.
+    assert.doesNotMatch(buildPrompt(inputsFor({ task: 'implement', issue: '1', branch: 'b', 'dispatch-mode': 'request' })), /AI_TASK_DISPATCH_REQUEST_FILE/);
+  });
+
+  it('rejects an unknown dispatch mode', () => {
+    assert.match(validate(inputsFor({ task: 'orchestrate', milestone: 'M1', 'dispatch-mode': 'auto' }), CREDENTIALS)[0], /'dispatch-mode' must be 'dispatch' or 'request'/);
   });
 });
 

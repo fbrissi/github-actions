@@ -322,6 +322,38 @@ on:
         required: false
         type: string
         default: ai-publish
+      task-role-to-assume:
+        description: >-
+          AWS IAM role ARN that reads `task-secrets-id`, the secret with only the private key of the task GitHub App (the
+          App the agent itself writes to GitHub as). With it, the agent's job runs in `task-environment`, loads that key
+          only for the step that mints its token, and never reads `app-secrets-id`. `orchestrate` then requests the
+          implement runs, and the follow-up job checks and dispatches them. Empty keeps the App key of a GitHub secret
+          (`AGENT_APP_PRIVATE_KEY`) for the agent's job (deprecated, warned).
+        required: false
+        type: string
+        default: ""
+      task-secrets-id:
+        description: AWS Secrets Manager secret ID or ARN holding `TASK_APP_PRIVATE_KEY`, read with `task-role-to-assume`.
+        required: false
+        type: string
+        default: ""
+      task-secrets-map:
+        description: "`TARGET=SOURCE` lines for `task-secrets-id`, like `secrets-map` (for example `TASK_APP_PRIVATE_KEY=<KEY>`)."
+        required: false
+        type: string
+        default: ""
+      task-environment:
+        description: >-
+          GitHub environment of the agent's job when `task-role-to-assume` is set; trust only it in the task role. It must
+          differ from `publish-environment`, and no other workflow's job should run in it.
+        required: false
+        type: string
+        default: ai-task
+      task-client-id:
+        description: Client ID of the task GitHub App, used with `task-role-to-assume`. Empty uses the `TASK_APP_CLIENT_ID` variable.
+        required: false
+        type: string
+        default: ""
     secrets:
       AGENT_APP_PRIVATE_KEY:
         description: Private key of the GitHub App the agent acts as.
@@ -435,10 +467,11 @@ jobs:
       id-token: write
     timeout-minutes: ${{ inputs.job-timeout-minutes }}
     environment:
-      name: ${{ inputs.environment }}
+      name: ${{ inputs.task-role-to-assume != '' && inputs.task-environment || inputs.task-role-to-assume == '' && inputs.environment || '' }}
     outputs:
       agent: ${{ steps.task.outputs.agent }}
       milestone: ${{ steps.task.outputs.milestone }}
+      dispatch-requests: ${{ steps.dispatch-requests.outputs.artifact-id != '' && format('ai-task-dispatch-requests-{0}-{1}', github.run_id, github.run_attempt) || '' }}
     steps:
       # With app-role-to-assume, the apps role must trust an environment the agent's jobs never run in.
       - name: Check the publish environment
@@ -452,12 +485,28 @@ jobs:
             exit 1
           fi
 
+      # With task-role-to-assume, the task role must trust an environment no publish job runs in.
+      - name: Check the task environment
+        if: ${{ inputs.task-role-to-assume != '' }}
+        env:
+          TASK_ENVIRONMENT: ${{ inputs.task-environment }}
+          PUBLISH_ENVIRONMENT: ${{ inputs.publish-environment }}
+        run: |
+          if [ -z "$TASK_ENVIRONMENT" ] || [ "${TASK_ENVIRONMENT,,}" = "${PUBLISH_ENVIRONMENT,,}" ]; then
+            echo '::error::With task-role-to-assume, task-environment must be set and differ from publish-environment: the role that reads the task App key must trust only an environment no publish job runs in.'
+            exit 1
+          fi
+
+      - name: Warn about the App key from a GitHub secret
+        if: ${{ inputs.task-role-to-assume == '' }}
+        run: echo "::warning::The agent of this job mints its GitHub App token from the AGENT_APP_PRIVATE_KEY secret, which is deprecated. Move the key of a task App to task-secrets-id and set task-role-to-assume (in task-environment); see the v3.4.0 migration in the CHANGELOG."
+
       - name: Warn about the single AWS role
         if: ${{ inputs.aws-role-to-assume != '' && inputs.app-role-to-assume == '' }}
         run: echo "::warning::aws-role-to-assume without app-role-to-assume is deprecated and insecure. This job runs the agent and pull request code with an OIDC token that can read every key of secrets-id, GitHub App private keys included. Move the App keys to app-secrets-id (read with app-role-to-assume in publish-environment); see the v3.3.0 migration in the CHANGELOG."
 
       - name: Load secrets from AWS
-        if: ${{ inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ inputs.task-role-to-assume == '' && inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         uses: fbrissi/github-actions/actions/aws-secrets@v3
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
@@ -466,13 +515,34 @@ jobs:
           map: ${{ inputs.secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
+      # Only the task App key, from a secret that holds nothing else, for the token step right below.
+      - name: Load the task App key
+        if: ${{ inputs.task-role-to-assume != '' && inputs.task-secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.task-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.task-secrets-id }}
+          map: ${{ inputs.task-secrets-map }}
+          keys: TASK_APP_PRIVATE_KEY
+
       - name: Check settings
         env:
           APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
           HAS_APP_KEY: ${{ (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) != '' }}
           SPLIT: ${{ inputs.app-role-to-assume != '' }}
+          TASK: ${{ inputs.task-role-to-assume != '' }}
+          TASK_CLIENT_ID: ${{ inputs.task-client-id || vars.TASK_APP_CLIENT_ID }}
+          HAS_TASK_KEY: ${{ env.TASK_APP_PRIVATE_KEY != '' }}
         run: |
           set -euo pipefail
+          if [ "$TASK" = 'true' ]; then
+            if [ -z "$TASK_CLIENT_ID" ] || [ "$HAS_TASK_KEY" != 'true' ]; then
+              echo '::error::With task-role-to-assume, the task-client-id input (or the TASK_APP_CLIENT_ID variable) and the TASK_APP_PRIVATE_KEY key of task-secrets-id are required.'
+              exit 1
+            fi
+            exit 0
+          fi
           if [ -z "$APP_CLIENT_ID" ]; then
             echo '::error::The agent-client-id input or the AGENT_APP_CLIENT_ID variable is required.'
             exit 1
@@ -496,8 +566,8 @@ jobs:
         env:
           INPUT_PERMISSION-ISSUE-FIELDS: ${{ inputs.app-token-permission-issue-fields }}
         with:
-          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
-          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
+          client-id: ${{ inputs.task-role-to-assume != '' && (inputs.task-client-id || vars.TASK_APP_CLIENT_ID) || (inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID) }}
+          private-key: ${{ inputs.task-role-to-assume != '' && env.TASK_APP_PRIVATE_KEY || (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) }}
           # Empty owner and repositories scope the token to this repository; extra repositories must keep this one in the list.
           owner: ${{ inputs.app-token-repositories != '' && github.repository_owner || '' }}
           repositories: ${{ inputs.app-token-repositories != '' && format('{0},{1}', github.event.repository.name, inputs.app-token-repositories) || '' }}
@@ -505,13 +575,20 @@ jobs:
           permission-contents: ${{ (inputs.task == 'orchestrate' || inputs.task == 'implement' || inputs.task == 'issue-resolve' || inputs.task == 'dependency-update') && 'write' || 'read' }}
           permission-issues: write
           permission-pull-requests: ${{ (inputs.task == 'orchestrate' || inputs.task == 'implement' || inputs.task == 'issue-resolve' || inputs.task == 'dependency-update') && 'write' || 'read' }}
-          permission-actions: ${{ inputs.task == 'orchestrate' && 'write' || '' }}
-          permission-workflows: ${{ (inputs.task == 'implement' || inputs.task == 'issue-resolve') && inputs.app-token-permission-workflows || '' }}
+          # With the task App, orchestrate only reads runs and checks: it requests the implement runs, and the follow-up
+          # job dispatches them.
+          permission-actions: ${{ inputs.task == 'orchestrate' && (inputs.task-role-to-assume == '' && 'write' || 'read') || '' }}
+          permission-checks: ${{ inputs.task-role-to-assume != '' && inputs.task == 'orchestrate' && 'read' || '' }}
+          permission-workflows: ${{ inputs.task-role-to-assume == '' && (inputs.task == 'implement' || inputs.task == 'issue-resolve') && inputs.app-token-permission-workflows || '' }}
           permission-organization-projects: ${{ inputs.project != '' && 'write' || '' }}
 
       - name: Clear secrets from AWS
-        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
+        if: ${{ always() && (inputs.task-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
+        run: |
+          {
+            echo 'AGENT_APP_PRIVATE_KEY='
+            echo 'TASK_APP_PRIVATE_KEY='
+          } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v7
         with:
@@ -638,6 +715,7 @@ jobs:
           profile: ${{ inputs.profile }}
           implement-workflow: ${{ inputs.implement-workflow }}
           max-parallel: ${{ inputs.max-parallel }}
+          dispatch-mode: ${{ inputs.task-role-to-assume != '' && 'request' || 'dispatch' }}
           requested-by: ${{ inputs.requested-by || github.triggering_actor }}
           skills: ${{ inputs.skills }}
           agents: ${{ inputs.agents }}
@@ -673,6 +751,18 @@ jobs:
             echo 'OPEN_AI_TOKEN='
             echo 'SENTRY_AUTH_TOKEN='
           } >> "$GITHUB_ENV"
+
+      # Task mode: the follow-up job checks these requests and dispatches the implement runs; only a successful run
+      # uploads them.
+      - name: Upload the dispatch requests
+        id: dispatch-requests
+        if: ${{ inputs.task-role-to-assume != '' && inputs.task == 'orchestrate' && steps.task.outputs.dispatch-request-file != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ai-task-dispatch-requests-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.task.outputs.dispatch-request-file }}
+          if-no-files-found: ignore
+          retention-days: 1
 
   follow-up:
     name: AI Task / ${{ inputs.task }} follow-up
@@ -726,7 +816,37 @@ jobs:
         if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
+      # Task mode: the orchestrate agent could not dispatch, so it requested the implement runs. Only a successful task
+      # run's requests are read, as data: ai-delivery checks each one before it dispatches it (dispatch-requests).
+      - name: Download the dispatch requests
+        id: download-requests
+        if: ${{ inputs.task-role-to-assume != '' && inputs.task == 'orchestrate' && needs.task.result == 'success' && needs.task.outputs.dispatch-requests != '' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.task.outputs.dispatch-requests }}
+          path: ${{ runner.temp }}/ai-task-dispatch-requests
+
+      - name: Dispatch the requested runs
+        if: ${{ steps.download-requests.outcome == 'success' }}
+        uses: fbrissi/github-actions/actions/ai-delivery@v3
+        with:
+          command: dispatch-requests
+          github-token: ${{ steps.app-token.outputs.token }}
+          task: ${{ inputs.task }}
+          result: ${{ needs.task.result }}
+          milestone: ${{ inputs.milestone }}
+          request-file: ${{ runner.temp }}/ai-task-dispatch-requests/ai-task-dispatch-requests.json
+          request-id: ${{ needs.task.outputs.dispatch-requests }}
+          implement-workflow: ${{ inputs.implement-workflow }}
+          max-parallel: ${{ inputs.max-parallel }}
+          requested-by: ${{ inputs.requested-by || github.triggering_actor }}
+          status-labels: ${{ inputs.status-labels }}
+          max-auto-dispatches: ${{ inputs.max-auto-dispatches }}
+          profile: ${{ inputs.profile }}
+
+      # Also after rejected requests, which fail the step above, so the run still chains or hands off.
       - name: Chain or hand off
+        if: ${{ !cancelled() && steps.app-token.outcome == 'success' }}
         uses: fbrissi/github-actions/actions/ai-delivery@v3
         with:
           command: follow-up

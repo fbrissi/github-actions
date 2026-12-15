@@ -310,7 +310,7 @@ as an artifact.
 | `pr-fix.yml` | `prepare` bundles the head and base branches, the failed check logs, and the closing issues, and handles an escalation; the agent commits locally and queues its replies; `fix-publish` pushes and replies, then records the round. |
 | `qa.yml` | `prepare-qa` exports the closing issues; the agent reads with `GITHUB_TOKEN`; the existing `qa-evidence` and `finish-qa` publish. |
 | `branch-update.yml`, `branch-update-command.yml` | The resolving agent's merge commit goes to `resolve-publish`, which runs `resolve-push` on it in a bare repository. |
-| `ai-task.yml`, `ai-complement.yml` | Their agents write to GitHub as they work (issues, milestones, branches, pull requests), which a later job cannot replay. Their agent jobs never read App keys from AWS: pass `AGENT_APP_PRIVATE_KEY` as a GitHub secret (environment secret of `environment`), which reaches only the token step, as in v2. Their other jobs use the apps role. |
+| `ai-task.yml`, `ai-complement.yml` | Their agents write to GitHub as they work (issues, milestones, branches, pull requests), which a later job cannot replay. Their agent jobs never read the apps secret: set `task-role-to-assume` so the agent's job mints its token from a task App key of its own ([below](#task-app-for-the-agents-that-write-task-role-to-assume)); without it, they take `AGENT_APP_PRIVATE_KEY` from a GitHub secret (deprecated). Their other jobs use the apps role. |
 | `social-content-generate.yml`, `social-content-adjust.yml` | `app-role-to-assume` only switches the agent's job to the models secret: the review issue is opened with `GITHUB_TOKEN` (or a GitHub secret `AGENT_APP_PRIVATE_KEY`). |
 | `ai-resume.yml`, `branch-update-suggest.yml`, `quality-failure.yml`, `social-content-publish.yml` | Unchanged: they never run the agent or pull request code, and they take an `environment` input. To use the apps role and secret as their `aws-role-to-assume` and `secrets-id`, call them with `environment: <publish-environment>`, the only `sub` the apps role trusts. |
 | `branch-sync.yml`, `terraform-permissions.yml` | Unchanged, and they have no `environment` input, so their `sub` is `ref:` or `pull_request`, which the apps role must never trust. Do not give them the apps role: `branch-sync` needs an App key, so pass `AGENT_APP_PRIVATE_KEY` to it as a GitHub secret or from a role trusted only for that `sub` and a secret with only that key; `terraform-permissions` reads only `CLOUDFLARE_API_TOKEN` and checks out pull request code, so give it a role and secret of its own. |
@@ -350,3 +350,37 @@ IAM: two roles, each with the [policy above](#iam-role) on its own secret only.
   every other job on that branch with `id-token: write`, agent jobs included when they run without an environment.
 - The apps secret must not be readable by the models role (a resource policy that denies every other principal makes
   that hold even if a policy is widened later).
+
+### Task App for the agents that write (`task-role-to-assume`)
+
+The `ai-task.yml` and `ai-complement.yml` agents create issues, branches, and pull requests while they work, so their
+job needs an App token. With `task-role-to-assume`, that token comes from a separate task App whose key is the only key
+of a third secret:
+
+| Input | Default | Description |
+|---|---|---|
+| `task-role-to-assume` | `""` | The **task** role. Set it to mint the agent's token from `task-secrets-id`. |
+| `task-secrets-id` | `""` | The **task** secret: `TASK_APP_PRIVATE_KEY` only. |
+| `task-secrets-map` | `""` | `TARGET=SOURCE` lines for `task-secrets-id`, like `secrets-map`. |
+| `task-environment` | `ai-task` | GitHub environment of the agent's job when `task-role-to-assume` is set. |
+| `task-client-id` | `""` | Client ID of the task App; empty uses the `TASK_APP_CLIENT_ID` variable. |
+
+With it, the agent's job runs in `task-environment`, loads `TASK_APP_PRIVATE_KEY` right before the settings check and
+the token step and clears it right after, loads the model tokens from `secrets-id` as before, and never reads
+`app-secrets-id` (nor an App key from `secrets-id`). The job fails before any key or agent when `task-environment` is
+empty or equals `publish-environment` (case-insensitive). The other jobs of these workflows keep using the apps role in
+`publish-environment`. Without `task-role-to-assume`, the agent's token comes from the `AGENT_APP_PRIVATE_KEY` GitHub
+secret, as in v3.3.0, with a deprecation warning. Code in the agent's job can read the task key while the job runs, so
+give the task App only what [the task App](delivery/github-app.md#one-app-per-role) lists: no `workflows`, no
+`actions` write, no merge. In this mode `orchestrate` writes the implement runs it wants to a request file, and the
+follow-up job in `publish-environment` checks and dispatches them
+([dispatch requests](delivery/github-app.md#task-mode-dispatch-requests)).
+
+Trust, per role (the `sub` claim, or its immutable-ID form when the repository's OIDC subject template uses
+`repository_owner_id` and `repository_id`):
+
+- Task role: only `repo:<owner>/<repo>:environment:<task-environment>`, reading only the task secret. Never
+  `publish-environment`, another agent environment, `pull_request`, or `ref:refs/heads/<branch>`; run no other job in
+  `task-environment`.
+- Models role: the agent environments, now including `task-environment`.
+- Apps role: only `publish-environment`, as above.
