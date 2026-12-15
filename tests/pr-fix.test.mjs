@@ -12,7 +12,8 @@ const text = readFileSync(join(root, '.github', 'workflows', 'pr-fix.yml'), 'utf
 describe('pr-fix conflict rounds', () => {
   it('declares max-conflict-rounds with a default of 2 and passes it to the gate and the record', () => {
     assert.match(text, /max-conflict-rounds:\n(?:.*\n)*?\s+type: number\n\s+default: 2/);
-    assert.equal([...text.matchAll(/max-conflict-rounds: \$\{\{ inputs\.max-conflict-rounds \}\}/g)].length, 2);
+    // The gate, and the record in the fix job or, with app-role-to-assume, in fix-publish.
+    assert.equal([...text.matchAll(/max-conflict-rounds: \$\{\{ inputs\.max-conflict-rounds \}\}/g)].length, 3);
     assert.match(text, /kind: \$\{\{ needs\.gate\.outputs\.kind \}\}/);
   });
 
@@ -28,9 +29,11 @@ describe('pr-fix pass without a push', () => {
     const record = text.indexOf('command: fix-no-change');
     assert.ok(record > text.indexOf('command: fix-record'));
     assert.ok(record < text.indexOf('  finish:'));
-    assert.match(text, /name: Record a pass without a push\n\s+if: \$\{\{ always\(\) && steps\.fix\.outcome == 'success' \}\}/);
+    assert.match(text, /name: Record a pass without a push\n\s+if: \$\{\{ always\(\) && steps\.fix\.outcome == 'success' && inputs\.app-role-to-assume == '' \}\}/);
+    assert.match(text, /name: Record a pass without a push\n\s+if: \$\{\{ always\(\) && steps\.publish\.outcome == 'success' \}\}/);
     assert.match(text, /command: merge-dispatch/);
-    assert.match(text, /if: \$\{\{ needs\.fix\.result == 'success' \}\}\n\s+uses: fbrissi\/github-actions\/actions\/pr-gate@v3/);
+    assert.match(text, /FIX_RESULT: \$\{\{ \(needs\.fix\.result == 'success' && \(inputs\.app-role-to-assume == '' \|\| needs\.fix-publish\.result == 'success'\) && 'success' \|\| 'failure'\) \}\}/);
+    assert.match(text, /if: \$\{\{ env\.FIX_RESULT == 'success' \}\}\n\s+uses: fbrissi\/github-actions\/actions\/pr-gate@v3/);
   });
 
   it('asks the agent to classify what it leaves unfixed', () => {
@@ -54,10 +57,11 @@ describe('pr-fix extra rounds', () => {
   });
 
   it('dispatches the merge decision for a clean head, never running the fixer', () => {
-    const job = text.slice(text.indexOf('\n  merge:\n'), text.indexOf('\n  fix:\n'));
+    const job = text.slice(text.indexOf('\n  merge:\n'), text.indexOf('\n  prepare:\n'));
     assert.match(job, /needs\.gate\.outputs\.action == 'merge' && inputs\.merge-workflow != ''/);
     assert.match(job, /command: merge-dispatch/);
-    assert.match(text, /if: \$\{\{ needs\.gate\.outputs\.action == 'fix' \|\| needs\.gate\.outputs\.action == 'escalate' \}\}/);
+    assert.match(text, /if: \$\{\{ !cancelled\(\) && \(needs\.gate\.outputs\.action == 'fix' \|\| needs\.gate\.outputs\.action == 'escalate' && inputs\.app-role-to-assume == ''\)/);
+    assert.match(text, /if: \$\{\{ inputs\.app-role-to-assume != '' && \(needs\.gate\.outputs\.action == 'fix' \|\| needs\.gate\.outputs\.action == 'escalate'\) \}\}/);
   });
 
   it('tells the fixer to verify before pushing, keep the ledger, and ask a closed question when stuck', () => {

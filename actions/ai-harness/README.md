@@ -5,7 +5,7 @@ non-interactive prompt in the current checkout.
 
 | Harness | What is installed |
 |---|---|
-| `opencode` | OpenCode 1.19.5 (linux-x64, SHA-256 verified) plus `opencode-plugins` (default `@kompassdev/opencode`). The OpenCode session is exported to the log after the run. |
+| `opencode` | OpenCode 1.19.5 (linux-x64, SHA-256 verified) plus `opencode-plugins` (default `@kompassdev/opencode`). The OpenCode session (the full transcript) is printed to the log after the run only with `export-session: true`. |
 | `claude` (default) | Claude Code 2.1.332 from npm into the job-local prefix `$RUNNER_TEMP/claude-code`, so non-root self-hosted runners work (Node.js 24 is installed only when `npm` is missing). Runs with `--strict-mcp-config`, so project MCP servers from `.mcp.json` never start, and without background work (see [Claude Code run result](#claude-code-run-result)). |
 
 Both harnesses also get [rtk](#rtk), which condenses the output of the agent's shell commands, unless `rtk` is `false`.
@@ -66,6 +66,27 @@ narrowest tokens that work.
 | `claude-code-oauth-token` | `""` | Claude Code OAuth token (claude.ai plan). Tried first when set. |
 | `credential-fallback` | `true` | With both credentials, rerun with `anthropic-api-key` when the plan run hits the plan usage limit. `false` never falls back; set it for a stage that is not safe to repeat. |
 | `github-token` | `""` | Exposed as `GITHUB_TOKEN`/`GH_TOKEN` (with `GH_REPO` set to the current repository); with it, [`setup-gh`](../setup-gh/README.md) installs `gh` first when the runner lacks it. Omit it when the task must not reach GitHub. |
+| `github-outbox` | `""` | Directory for the GitHub changes the agent queues instead of making them. When set, the agent gets the [`ai-outbox`](#github-outbox) command and the prompt says GitHub is read-only in this run; [`ai-publish`](../ai-publish/README.md) sends the queued requests from a later job. |
+| `export-session` | `false` | `true` prints the OpenCode session to the job log after the run. Off by default: the transcript holds what the agent read, and the log of a public repository is public. |
+
+## OIDC and the GitHub outbox
+
+The harness runs without `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, so the agent does not
+inherit what it needs to mint the job's GitHub OIDC token. This is defense in depth only: a process can still read its
+parent's environment through `/proc`, and hosted runners allow `sudo`. What keeps a key from the agent is the trust of
+the AWS role that reads it.
+
+### GitHub outbox
+
+With `github-outbox`, the agent works with a read-only token and queues each GitHub change with
+`ai-outbox <POST|PATCH|PUT|DELETE> <API path> [<JSON body file> | -]` (for example
+`ai-outbox POST repos/<owner>/<repo>/issues/12/comments body.json`), which writes one numbered JSON request to the
+directory. GraphQL is only `ai-outbox resolve-thread <thread node id>` and
+`ai-outbox reply-thread <thread node id> <body file | ->`, which write the fixed documents of
+[`mutations.json`](../ai-publish/mutations.json), the only GraphQL `ai-publish` sends. Commits stay local. [`ai-publish`](../ai-publish/README.md) `collect` uploads them, and `publish`, in a job
+that never runs the agent or the repository code, validates every request against the workflow's allowed list and
+sends it with a GitHub App token. The agent never sees a response, so it suits work whose writes come at the end (a
+review, replies, a decision), not agents that read back what they create.
 
 ## Running an agent
 

@@ -126,6 +126,19 @@ inputs:
     description: Optional GitHub token exposed as `GITHUB_TOKEN`/`GH_TOKEN`. Omit it when the task must not reach GitHub.
     required: false
     default: ""
+  github-outbox:
+    description: >-
+      Directory for the GitHub changes the agent queues instead of making them. When set, the agent gets the
+      `ai-outbox` command and the prompt tells it that GitHub is read-only in this run; `ai-publish` sends the queued
+      requests from a later job. Empty adds nothing.
+    required: false
+    default: ""
+  export-session:
+    description: >-
+      `true` prints the OpenCode session (the full transcript, including what the agent read) to the job log after the
+      run. Off by default: on a public repository the log is public.
+    required: false
+    default: "false"
 
 outputs:
   harness:
@@ -300,6 +313,7 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         GH_TOKEN: ${{ inputs.github-token }}
         GH_REPO: ${{ github.repository }}
+        AI_OUTBOX_DIR: ${{ inputs.github-outbox }}
       run: bash "$GITHUB_ACTION_PATH/run.sh"
 
     - name: Report rtk savings
@@ -311,7 +325,7 @@ runs:
       run: bash "$GITHUB_ACTION_PATH/rtk-report.sh"
 
     - name: Export OpenCode session
-      if: ${{ always() && !cancelled() && steps.resolve.outputs.harness == 'opencode' }}
+      if: ${{ always() && !cancelled() && steps.resolve.outputs.harness == 'opencode' && inputs.export-session == 'true' }}
       shell: bash
       run: |
         session_id="$(opencode session list 2>/dev/null | awk 'NR > 2 && $1 ~ /^ses_/ { print $1; exit }')"

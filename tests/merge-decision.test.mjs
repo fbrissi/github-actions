@@ -34,8 +34,8 @@ describe('merge-decision risk-based approval', () => {
     assert.match(text, /name: Record decision\n\s+if: .*steps\.outcome\.outputs\.human_approval != 'required'/);
     assert.match(text, /name: Hand off a held pull request\n\s+if: .*steps\.outcome\.outputs\.human_approval != 'required'/);
     const job = text.slice(text.indexOf('\n  request-review-risk:\n'));
-    assert.match(job, /needs: \[gate, decide\]/);
-    assert.match(job, /needs\.decide\.outputs\.human_approval == 'required'/);
+    assert.match(job, /needs: \[gate, decide, publish-decision\]/);
+    assert.match(job, /\(needs\.decide\.outputs\.human_approval \|\| needs\.publish-decision\.outputs\.human_approval\) == 'required'/);
     assert.match(job, /inputs\.request-human-review/);
   });
 

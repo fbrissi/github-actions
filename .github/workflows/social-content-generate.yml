@@ -145,6 +145,15 @@ on:
         required: false
         type: string
         default: ""
+      app-role-to-assume:
+        description: >-
+          Set it (to the role that reads the GitHub App keys in the other workflows) when the App keys live in a separate
+          secret: this workflow, whose agent job reads untrusted text, then never loads an App key from AWS, and opens
+          the review issue with GITHUB_TOKEN unless AGENT_APP_PRIVATE_KEY is passed as a GitHub secret. Empty keeps
+          loading AGENT_APP_PRIVATE_KEY from `secrets-id` (deprecated: the agent's job can read every key of it).
+        required: false
+        type: string
+        default: ""
     secrets:
       AGENT_APP_PRIVATE_KEY:
         description: Private key of the optional GitHub App.
@@ -215,6 +224,20 @@ jobs:
       group: fbrissi-social-content-generate-${{ github.repository }}-${{ matrix.platform }}
       cancel-in-progress: false
     steps:
+      - name: Warn about the single AWS role
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.app-role-to-assume == '' }}
+        run: echo "::warning::aws-role-to-assume without app-role-to-assume is deprecated and insecure. This job runs the agent with an OIDC token that can read every key of secrets-id, GitHub App private keys included. Keep the App keys out of secrets-id and set app-role-to-assume; see the v3.3.0 migration in the CHANGELOG."
+
+      - name: Load secrets from AWS
+        if: ${{ inputs.app-role-to-assume == '' && inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          map: ${{ inputs.secrets-map }}
+          keys: AGENT_APP_PRIVATE_KEY
+
       - name: Load secrets from AWS
         if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         uses: fbrissi/github-actions/actions/aws-secrets@v3
@@ -223,7 +246,7 @@ jobs:
           aws-region: ${{ inputs.aws-region }}
           secret-id: ${{ inputs.secrets-id }}
           map: ${{ inputs.secrets-map }}
-          keys: AGENT_APP_PRIVATE_KEY,ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,GOOGLE_DRIVE_CLIENT_ID
+          keys: ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,GOOGLE_DRIVE_CLIENT_ID
 
       - name: Check settings
         id: settings
@@ -292,7 +315,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Load secrets from AWS
-        if: ${{ success() && (steps.settings.outputs.app == 'true') && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ success() && (steps.settings.outputs.app == 'true') && inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         uses: fbrissi/github-actions/actions/aws-secrets@v3
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}

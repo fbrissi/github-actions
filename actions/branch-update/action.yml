@@ -110,6 +110,10 @@ inputs:
     description: "`resolve-push`: file with the agent report, quoted in the pull request."
     required: false
     default: ""
+  agent-repository:
+    description: "`resolve-push`: repository (a path) whose `HEAD` is the agent's merge commit. Empty uses the checkout the agent merged in."
+    required: false
+    default: ""
 
 outputs:
   status:
@@ -270,5 +274,6 @@ runs:
         RISK: ${{ inputs.risk }}
         MENTION: ${{ inputs.mention }}
         REPORT_FILE: ${{ inputs.report-file }}
+        AGENT_REPOSITORY: ${{ inputs.agent-repository }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: bash "$GITHUB_ACTION_PATH/resolve-push.sh"

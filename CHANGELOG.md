@@ -6,6 +6,97 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.3.0
+
+### Security
+
+- **GitHub App private keys were readable by the agent and pull request code with AWS secrets (since v3.0.0).** A job
+  with `id-token: write` gives every step the OIDC token request variables, so in a job that loads keys from AWS any
+  code can mint the job's OIDC token, assume `aws-role-to-assume`, and read the **whole** `secrets-id` secret. The jobs
+  that run the agent also check out and run untrusted code (the pull request's dependencies through `install-command`,
+  `setup-command`, the code under test) and an agent with permission prompts off that reads pull request and issue
+  text (prompt injection). With one secret for everything, that included the GitHub App private keys, which are
+  long-lived and valid on every repository the App is installed on. With GitHub secrets (v2 style) the key only ever
+  reached the token step, so this was a v3 regression. Affected: `code-review`, `pr-fix`, `qa`, `merge-decision`,
+  `branch-update` (conflict resolution), `branch-update-command`, `ai-task`, `ai-complement`,
+  `social-content-generate`, and `social-content-adjust` called with `aws-role-to-assume` and a secret that holds App
+  keys. Callers that pass the App keys as GitHub secrets only, or use no AWS secrets, were not affected.
+- **New `app-role-to-assume`, `app-secrets-id`, `app-secrets-map`, and `publish-environment` (default `ai-publish`)
+  inputs** split the keys by job. `aws-role-to-assume` and `secrets-id` become the models role and secret, read by the
+  jobs that run the agent (their model and API tokens are an accepted risk). The App keys go to `app-secrets-id`, read
+  with `app-role-to-assume` only by jobs in `publish-environment`, which never check out or run the pull request or
+  the agent; the role tells them apart by the environment in the OIDC `sub`, which code in the agent's job cannot
+  change. That trust is the boundary: the apps role must trust only `environment:<publish-environment>`, never
+  `ref:refs/heads/<branch>`, `pull_request`, or an agent environment. With `app-role-to-assume`:
+  - Every job that runs the agent or reads App keys fails first when `publish-environment` is empty or equals
+    `environment` (case-insensitive), and a publish job never falls back to `environment`.
+  - The agent's job loads no App key and gets no App token: it reads with `GITHUB_TOKEN` (read scopes within what
+    callers already grant) and queues its GitHub changes with `ai-outbox`; code changes stay local commits.
+  - New publish jobs validate and publish what the agent produced: `code-review` `publish-review`, `merge-decision`
+    `publish-decision`, `pr-fix` `prepare` and `fix-publish`, `qa` `prepare-qa`, and `branch-update`
+    `resolve-publish`. A queued request the workflow does not allow, a review not on the reviewed head, a merge not on
+    the decided head (or without `auto-merge`), a commit that changes `.github/workflows/**` or does not build on the
+    head the agent started from, a pull request head that moved, an edit of a comment that is not the App's own on
+    the pull request, a GraphQL request that is not one of the fixed documents (`ai-outbox resolve-thread` and
+    `reply-thread`) or names a review thread of another pull request, or a link or special file in the artifact:
+    nothing is published.
+  - The existing trusted jobs that use App keys (gates, finish, follow-up, handoff, push, apply) run in
+    `publish-environment` and read the App keys secret.
+  - `ai-task` and `ai-complement` agents write to GitHub while they work, which a later job cannot replay: their agent
+    jobs never read App keys from AWS, and take `AGENT_APP_PRIVATE_KEY` only as a GitHub secret (reaching only the
+    token step, as in v2). `social-content-generate` and `social-content-adjust` take only `app-role-to-assume`: their
+    agent job then never loads an App key from AWS and opens the review issue with `GITHUB_TOKEN`.
+- **Deprecated: `aws-role-to-assume` without `app-role-to-assume`** where the agent's job can load an App key. It keeps
+  working as in v3.2.0, but the job prints a warning; it will be removed in the next major release.
+- **Defense in depth only:** the install and setup commands and the agent run without `ACTIONS_ID_TOKEN_REQUEST_URL`
+  and `ACTIONS_ID_TOKEN_REQUEST_TOKEN`. That is not a boundary (a child process can read its parent's environment
+  through `/proc`, and hosted runners allow `sudo`); the boundary is the trust of the apps role.
+- **ai-harness:** the OpenCode session (the full transcript, including what the agent read) is no longer printed to the
+  job log, which is public on a public repository. New `export-session` input (default `false`) turns it back on.
+- **ai-complement:** the push job pushes from a bare repository instead of a checkout of the pull request branch.
+
+### Added
+
+- **ai-publish:** new composite action. `prepare` bundles branches (from a bare fetch), closing issues, and failed
+  check logs for an agent whose token cannot read them; `checkout` checks the bundle out; `collect` uploads the
+  agent's queued requests, commits, and output; `publish` validates them against an `allow` list and publishes them
+  with a GitHub App token. See [ai-publish](actions/ai-publish/README.md).
+- **ai-harness:** new `github-outbox` input: the agent gets the `ai-outbox` command and is told GitHub is read-only.
+- **branch-update:** new `agent-repository` input of `resolve-push`, a repository whose `HEAD` is the agent's merge
+  commit.
+
+### Migrating to the split (recommended for every caller that uses AWS secrets)
+
+1. Create a second Secrets Manager secret, the apps secret, and move the GitHub App private keys
+   (`AGENT_APP_PRIVATE_KEY`, `APPLY_APP_PRIVATE_KEY`, `SECRETS_APP_PRIVATE_KEY`, ...) into it; keep the model and API
+   tokens in `secrets-id`. Remove the App keys from `secrets-id`.
+2. Create a second IAM role, the apps role, that can read only the apps secret and whose trust allows only
+   `repo:<owner>/<repo>:environment:ai-publish` (or your `publish-environment`). Keep the existing role for the
+   models secret and make sure it trusts only the agent environments and cannot read the apps secret.
+3. Create the `ai-publish` environment in each calling repository: a deployment branch rule for the branch the
+   callers run on (the default branch), no required reviewers, no wait timer.
+4. Add to each caller of `code-review`, `pr-fix`, `qa`, `merge-decision`, `branch-update`, `branch-update-command`,
+   `ai-task`, and `ai-complement`:
+
+   ```yaml
+   with:
+     app-role-to-assume: ${{ vars.AI_APPS_ROLE_ARN }}
+     app-secrets-id: ${{ vars.AI_APPS_SECRET_ID }}
+     # app-secrets-map: |            # when the apps secret names keys differently
+     #   AGENT_APP_PRIVATE_KEY=<KEY>
+     # publish-environment: ai-publish
+   ```
+
+   and `app-role-to-assume` alone to the `social-content-generate` and `social-content-adjust` callers. For `ai-task`
+   and `ai-complement`, also pass `AGENT_APP_PRIVATE_KEY` as a GitHub secret (an environment secret of their
+   `environment` works). The caller permissions do not change.
+5. `ai-resume`, `branch-update-suggest`, `quality-failure`, and `social-content-publish` never run the agent or pull
+   request code: to read App keys from AWS, point their `aws-role-to-assume` and `secrets-id` at the apps role and
+   secret and call them with `environment: ai-publish`. `branch-sync` and `terraform-permissions` have no
+   `environment` input, so their `sub` is `ref:` or `pull_request`: never give them the apps role (see the docs).
+
+See [Keep the App keys away from the agent](docs/configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume).
+
 ## v3.2.0
 
 - **ai-task:** new optional `app-token-repositories` input, comma-separated names of other repositories of the same
