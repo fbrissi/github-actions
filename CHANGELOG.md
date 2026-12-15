@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
-## v3.2.0
+## v3.3.0
 
 ### Security
 
@@ -47,7 +47,7 @@ merging a pull request that adds one tags the release and moves the major tag.
     token step, as in v2). `social-content-generate` and `social-content-adjust` take only `app-role-to-assume`: their
     agent job then never loads an App key from AWS and opens the review issue with `GITHUB_TOKEN`.
 - **Deprecated: `aws-role-to-assume` without `app-role-to-assume`** where the agent's job can load an App key. It keeps
-  working as in v3.1.0, but the job prints a warning; it will be removed in the next major release.
+  working as in v3.2.0, but the job prints a warning; it will be removed in the next major release.
 - **Defense in depth only:** the install and setup commands and the agent run without `ACTIONS_ID_TOKEN_REQUEST_URL`
   and `ACTIONS_ID_TOKEN_REQUEST_TOKEN`. That is not a boundary (a child process can read its parent's environment
   through `/proc`, and hosted runners allow `sudo`); the boundary is the trust of the apps role.
@@ -96,6 +96,15 @@ merging a pull request that adds one tags the release and moves the major tag.
    `environment` input, so their `sub` is `ref:` or `pull_request`: never give them the apps role (see the docs).
 
 See [Keep the App keys away from the agent](docs/configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume).
+
+## v3.2.0
+
+- **ai-task:** new optional `app-token-repositories` input, comma-separated names of other repositories of the same
+  owner. The agent token of the task job then also reaches them (`owner` plus this repository and the listed ones),
+  with the same permissions, so an agent can read shared code such as Terraform modules in another repository.
+  Before, the token was always scoped to the calling repository and any other one answered 404 even when the App was
+  installed on it. The App must be installed on the listed repositories. Empty keeps v3.1.0 behavior. See
+  [GitHub App](docs/delivery/github-app.md).
 
 ## v3.1.0
 

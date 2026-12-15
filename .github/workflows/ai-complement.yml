@@ -349,7 +349,7 @@ jobs:
 
       - name: Warn about the single AWS role
         if: ${{ inputs.aws-role-to-assume != '' && inputs.app-role-to-assume == '' }}
-        run: echo "::warning::aws-role-to-assume without app-role-to-assume is deprecated and insecure. This job runs the agent and pull request code with an OIDC token that can read every key of secrets-id, GitHub App private keys included. Move the App keys to app-secrets-id (read with app-role-to-assume in publish-environment); see the v3.2.0 migration in the CHANGELOG."
+        run: echo "::warning::aws-role-to-assume without app-role-to-assume is deprecated and insecure. This job runs the agent and pull request code with an OIDC token that can read every key of secrets-id, GitHub App private keys included. Move the App keys to app-secrets-id (read with app-role-to-assume in publish-environment); see the v3.3.0 migration in the CHANGELOG."
 
       - name: Load secrets from AWS
         if: ${{ inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
