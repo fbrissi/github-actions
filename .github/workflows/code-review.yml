@@ -164,6 +164,34 @@ on:
         required: false
         type: string
         default: ""
+      app-role-to-assume:
+        description: >-
+          AWS IAM role ARN that reads `app-secrets-id`, the secret with the GitHub App private keys. With it, only the
+          jobs that never run the agent or pull request code assume it, in `publish-environment`; the agent's job reads
+          only `secrets-id` with `aws-role-to-assume` and publishes through them. Empty keeps one role for every job
+          (deprecated: the agent's job can then read every key of `secrets-id`, App keys included).
+        required: false
+        type: string
+        default: ""
+      app-secrets-id:
+        description: >-
+          AWS Secrets Manager secret ID or ARN read with `app-role-to-assume`: the GitHub App private keys (for example
+          `AGENT_APP_PRIVATE_KEY`) and any other key the publish jobs use. Each job exports only the keys it uses.
+        required: false
+        type: string
+        default: ""
+      app-secrets-map:
+        description: "`TARGET=SOURCE` lines for `app-secrets-id`, like `secrets-map`."
+        required: false
+        type: string
+        default: ""
+      publish-environment:
+        description: >-
+          GitHub environment of the jobs that read `app-secrets-id` when `app-role-to-assume` is set; trust only it in
+          the role. Restrict it to the default branch and give it no required reviewers or wait timer.
+        required: false
+        type: string
+        default: ai-publish
     secrets:
       AGENT_APP_PRIVATE_KEY:
         description: Private key of the review GitHub App.
@@ -288,15 +316,26 @@ jobs:
     name: Run Code Review
     needs: start-review
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    # With app-role-to-assume, this job never gets an App key: the agent reads with GITHUB_TOKEN, queues the review, and
+    # publish-review publishes it.
     permissions:
+      checks: read
       contents: read
       id-token: write
+      pull-requests: read
     timeout-minutes: ${{ inputs.job-timeout-minutes }}
     environment:
       name: ${{ inputs.environment }}
+    outputs:
+      harness: ${{ steps.review.outputs.harness }}
+      started_at: ${{ steps.review-start.outputs.started_at }}
     steps:
+      - name: Warn about the single AWS role
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.app-role-to-assume == '' }}
+        run: echo "::warning::aws-role-to-assume without app-role-to-assume is deprecated and insecure. This job runs the agent and pull request code with an OIDC token that can read every key of secrets-id, GitHub App private keys included. Move the App keys to app-secrets-id (read with app-role-to-assume in publish-environment); see the v3.2.0 migration in the CHANGELOG."
+
       - name: Load secrets from AWS
-        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         uses: fbrissi/github-actions/actions/aws-secrets@v3
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
@@ -315,7 +354,8 @@ jobs:
           APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID || inputs.agent-app-id || vars.AGENT_APP_ID }}
           SKILL_SOURCE: ${{ inputs.review-skill-source }}
           PR_NUMBER: ${{ needs.start-review.outputs.pr_number }}
-          HAS_APP_KEY: ${{ (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) != '' }}
+          # With app-role-to-assume, the publish job checks the key.
+          HAS_APP_KEY: ${{ inputs.app-role-to-assume != '' || (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) != '' }}
         run: |
           set -euo pipefail
           harness="${HARNESS:-claude}"
@@ -377,6 +417,7 @@ jobs:
 
       - name: Generate GitHub App token
         id: app-token
+        if: ${{ inputs.app-role-to-assume == '' }}
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID || inputs.agent-app-id || vars.AGENT_APP_ID }}
@@ -388,6 +429,11 @@ jobs:
       - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
+
+      - name: Prepare the review outbox
+        id: outbox
+        if: ${{ inputs.app-role-to-assume != '' }}
+        run: echo "dir=$RUNNER_TEMP/ai-outbox" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v7
         with:
@@ -465,7 +511,7 @@ jobs:
         run: |
           # A transient network error (a registry briefly unreachable) should not stop the run: retry the same command.
           for attempt in 1 2 3; do
-            if bash -euo pipefail -c "$INSTALL_COMMAND"; then exit 0; fi
+            if env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN bash -euo pipefail -c "$INSTALL_COMMAND"; then exit 0; fi
             if [ "$attempt" -lt 3 ]; then
               echo "::warning::The install command failed (attempt $attempt of 3); retrying in ${INSTALL_RETRY_DELAY:-15} seconds."
               sleep "${INSTALL_RETRY_DELAY:-15}"
@@ -522,7 +568,8 @@ jobs:
           openai-api-key: ${{ secrets.OPEN_AI_TOKEN || env.OPEN_AI_TOKEN }}
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY }}
           claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN }}
-          github-token: ${{ steps.app-token.outputs.token }}
+          github-token: ${{ steps.app-token.outputs.token || github.token }}
+          github-outbox: ${{ steps.outbox.outputs.dir }}
 
       - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
@@ -533,7 +580,17 @@ jobs:
             echo 'OPEN_AI_TOKEN='
           } >> "$GITHUB_ENV"
 
+      - name: Collect the queued review
+        if: ${{ inputs.app-role-to-assume != '' }}
+        uses: fbrissi/github-actions/actions/ai-publish@v3
+        with:
+          command: collect
+          artifact: code-review-result-${{ github.run_id }}-${{ github.run_attempt }}
+          outbox: ${{ steps.outbox.outputs.dir }}
+          files: ${{ steps.review.outputs.output-file }}
+
       - name: Verify published review
+        if: ${{ inputs.app-role-to-assume == '' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           HARNESS: ${{ steps.review.outputs.harness }}
@@ -570,18 +627,119 @@ jobs:
             exit 1
           fi
 
+  # With app-role-to-assume: the only job that reads the App key for the review. It never checks out or runs the pull
+  # request or the agent: it validates the review the agent queued and publishes it on the reviewed head.
+  publish-review:
+    name: Publish Code Review
+    needs: [start-review, review]
+    if: ${{ inputs.app-role-to-assume != '' && needs.review.result == 'success' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      id-token: write
+    timeout-minutes: 10
+    environment:
+      name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || inputs.environment }}
+    steps:
+      - name: Load secrets from AWS
+        if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
+          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
+          keys: AGENT_APP_PRIVATE_KEY
+
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID || inputs.agent-app-id || vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: read
+          permission-pull-requests: write
+
+      - name: Clear secrets from AWS
+        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
+        run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
+
+      # A review on the reviewed head only, and comments, replies, and resolved threads on this pull request only.
+      - name: Publish the review
+        id: publish
+        uses: fbrissi/github-actions/actions/ai-publish@v3
+        with:
+          command: publish
+          artifact: code-review-result-${{ github.run_id }}-${{ github.run_attempt }}
+          github-token: ${{ steps.app-token.outputs.token }}
+          pr-number: ${{ needs.start-review.outputs.pr_number }}
+          head-sha: ${{ needs.start-review.outputs.head_sha }}
+          allow: |
+            POST repos/{repo}/pulls/{pr}/reviews commit_id={head}
+            POST repos/{repo}/pulls/{pr}/comments/{id}/replies
+            POST repos/{repo}/issues/{pr}/comments
+            PATCH repos/{repo}/issues/comments/{id}
+            POST graphql mutation=resolveReviewThread,addPullRequestReviewThreadReply
+
+      - name: Setup GitHub CLI
+        uses: fbrissi/github-actions/actions/setup-gh@v3
+        with:
+          min-version: 2.48.0
+
+      - name: Verify published review
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          HARNESS: ${{ needs.review.outputs.harness }}
+          OUTPUT_FILE: ${{ steps.publish.outputs.dir }}/files/ai-harness-output
+          PR_NUMBER: ${{ needs.start-review.outputs.pr_number }}
+          HEAD_SHA: ${{ needs.start-review.outputs.head_sha }}
+          REVIEW_STARTED_AT: ${{ needs.review.outputs.started_at }}
+        run: |
+          set -euo pipefail
+          touch "$OUTPUT_FILE"
+
+          if grep -qE 'kompass_changes_load .* (failed|error|no merge base)' "$OUTPUT_FILE"; then
+            echo "The ${HARNESS} harness could not load the authoritative pull request diff." >&2
+            exit 1
+          fi
+
+          if grep -qE '(^|[[:space:]])(Review|Approval) skipped for PR #[0-9]+|^Published: skipped' "$OUTPUT_FILE"; then
+            echo 'The review was skipped on purpose (already approved or no new findings).'
+            exit 0
+          fi
+
+          review_count=0
+          for attempt in 1 2 3 4 5 6; do
+            echo "Waiting for the published review (attempt ${attempt}/6)"
+            reviews_json="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews?per_page=100" --paginate --slurp)"
+            review_count="$(printf '%s' "$reviews_json" | jq --arg head "$HEAD_SHA" --arg started "$REVIEW_STARTED_AT" '[.[][] | select(.commit_id == $head and .submitted_at != null and .submitted_at >= $started)] | length')"
+            if [ "$review_count" -gt 0 ]; then
+              break
+            fi
+            sleep 5
+          done
+
+          if [ "$review_count" -eq 0 ]; then
+            echo "The ${HARNESS} harness did not queue a GitHub review for the current commit." >&2
+            exit 1
+          fi
+
   finish-review:
     name: Finish Code Review
-    needs: [start-review, review]
+    needs: [start-review, review, publish-review]
     if: ${{ always() && !cancelled() && needs.start-review.result == 'success' }}
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       checks: write
       id-token: write
+    environment:
+      name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || '' }}
+    # With app-role-to-assume, the review counts only once publish-review published it.
+    env:
+      REVIEW_RESULT: ${{ needs.review.result == 'success' && (inputs.app-role-to-assume == '' || needs.publish-review.result == 'success') && 'success' || 'failure' }}
     steps:
       - uses: actions/github-script@v9
         env:
-          REVIEW_RESULT: ${{ needs.review.result }}
           CHECK_RUN_ID: ${{ needs.start-review.outputs.check_run_id }}
           CHECK_NAME: ${{ inputs.check-name }}
         with:
@@ -605,19 +763,19 @@ jobs:
             });
 
       - name: Load secrets from AWS
-        if: ${{ success() && (needs.review.result != 'success') && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ success() && (env.REVIEW_RESULT != 'success') && (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
         uses: fbrissi/github-actions/actions/aws-secrets@v3
         with:
-          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.secrets-id }}
-          map: ${{ inputs.secrets-map }}
+          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
+          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       # Nothing reruns a failed review on its own, and the join waits for it, so the requester is told how to resume it.
       - name: Generate GitHub App token
         id: app-token
-        if: ${{ needs.review.result != 'success' }}
+        if: ${{ env.REVIEW_RESULT != 'success' }}
         continue-on-error: true
         uses: actions/create-github-app-token@v3
         with:
@@ -627,11 +785,11 @@ jobs:
           permission-pull-requests: write
 
       - name: Clear secrets from AWS
-        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - name: Hand off a failed review
-        if: ${{ needs.review.result != 'success' && steps.app-token.outcome == 'success' }}
+        if: ${{ env.REVIEW_RESULT != 'success' && steps.app-token.outcome == 'success' }}
         continue-on-error: true
         uses: fbrissi/github-actions/actions/ai-delivery@v3
         with:

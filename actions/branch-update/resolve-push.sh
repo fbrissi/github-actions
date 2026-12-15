@@ -3,7 +3,7 @@
 # when the risk is low, a pull request from a new branch otherwise (or when a repository rule requires one). Never
 # forces a ref. Inputs come from the environment: GH_TOKEN, GITHUB_REPOSITORY, SOURCE, TARGET, SOURCE_SHA, TARGET_SHA,
 # CONFLICTS, HUMAN (`true` always opens a pull request), RISK, MENTION, REPORT_FILE, RUN_URL, and optionally PUSH_URL
-# (default: the repository over HTTPS).
+# (default: the repository over HTTPS) and AGENT_REPOSITORY (default: the current directory, the agent's checkout).
 #
 # The agent controlled the checkout, so its `.git` (config, hooks, filters) is never trusted: git never runs there with
 # the token. The agent's HEAD commit is fetched into a fresh repository (no templates, no system or global config) and
@@ -29,7 +29,7 @@ emit() {
 
 # Take the agent's HEAD commit into a fresh repository. Reading the agent's repository here runs no hook or filter: only
 # `git-upload-pack` runs there, and it ignores the repository's own `uploadpack.*` command settings.
-workspace="$PWD"
+workspace="${AGENT_REPOSITORY:-$PWD}"
 clean="$(mktemp -d)"
 trap 'rm -rf "$clean"' EXIT
 git init -q --bare --template= "$clean"

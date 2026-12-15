@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (name) => readFileSync(join(root, '.github', 'workflows', name), 'utf8');
 const text = read('branch-update.yml');
-const job = text.slice(text.indexOf('\n  resolve:\n'), text.indexOf('\n  conclude:\n'));
+const job = text.slice(text.indexOf('\n  resolve:\n'), text.indexOf('\n  resolve-publish:\n'));
+const publish = text.slice(text.indexOf('\n  resolve-publish:\n'), text.indexOf('\n  conclude:\n'));
 
 describe('branch-update resolve job', () => {
   it('runs the agent with read permissions and no persisted credentials', () => {
@@ -27,7 +28,18 @@ describe('branch-update resolve job', () => {
     assert.ok(job.indexOf('name: Check settings') < before && /APPLY_APP_PRIVATE_KEY=/.test(job.slice(before, agent)), 'cleared after the settings check');
     const reload = job.lastIndexOf('name: Load secrets from AWS', token);
     assert.ok(agent < reload, 'loaded again only for the token');
-    assert.match(job.slice(reload, token), /if: \$\{\{ success\(\) && \(steps\.decide\.outputs\.resolution == 'resolved'\) && inputs\.aws-role-to-assume != '' && inputs\.secrets-id != '' \}\}/);
+    assert.match(job.slice(reload, token), /if: \$\{\{ success\(\) && \(steps\.decide\.outputs\.resolution == 'resolved'\) && inputs\.app-role-to-assume == '' && inputs\.aws-role-to-assume != '' && inputs\.secrets-id != '' \}\}/);
+  });
+
+  it('with app-role-to-assume, pushes the resolution from a job that never checks out or runs the agent', () => {
+    assert.match(job, /name: Collect the resolution\n\s+if: \$\{\{ inputs\.app-role-to-assume != '' && steps\.decide\.outputs\.resolution == 'resolved' \}\}/);
+    assert.match(job, /name: Push the resolution\n\s+id: push\n\s+if: \$\{\{ inputs\.app-role-to-assume == '' && steps\.decide\.outputs\.resolution == 'resolved' \}\}/);
+    assert.match(publish, /if: \$\{\{ always\(\) && !cancelled\(\) && inputs\.app-role-to-assume != '' && needs\.resolve\.outputs\.resolution == 'resolved' \}\}/);
+    assert.match(publish, /name: \$\{\{ inputs\.app-role-to-assume != '' && inputs\.publish-environment \|\| inputs\.environment \}\}/);
+    assert.doesNotMatch(publish, /actions\/checkout|ai-harness/);
+    assert.match(publish, /git init -q --bare --template=/);
+    assert.match(publish, /agent-repository: \$\{\{ steps\.agent\.outputs\.repository \}\}/);
+    assert.match(text, /RESULT: \$\{\{ needs\.resolve-publish\.outputs\.result \|\| needs\.resolve\.outputs\.result \|\| needs\.apply\.outputs\.result \}\}/);
   });
 
   it('creates the App token after the agent, with workflows write only when the caller allows it', () => {

@@ -158,6 +158,34 @@ on:
         required: false
         type: string
         default: ""
+      app-role-to-assume:
+        description: >-
+          AWS IAM role ARN that reads `app-secrets-id`, the secret with the GitHub App private keys. With it, only the
+          jobs that never run the agent or pull request code assume it, in `publish-environment`; the agent's job reads
+          only `secrets-id` with `aws-role-to-assume` and publishes through them. Empty keeps one role for every job
+          (deprecated: the agent's job can then read every key of `secrets-id`, App keys included).
+        required: false
+        type: string
+        default: ""
+      app-secrets-id:
+        description: >-
+          AWS Secrets Manager secret ID or ARN read with `app-role-to-assume`: the GitHub App private keys (for example
+          `AGENT_APP_PRIVATE_KEY`) and any other key the publish jobs use. Each job exports only the keys it uses.
+        required: false
+        type: string
+        default: ""
+      app-secrets-map:
+        description: "`TARGET=SOURCE` lines for `app-secrets-id`, like `secrets-map`."
+        required: false
+        type: string
+        default: ""
+      publish-environment:
+        description: >-
+          GitHub environment of the jobs that read `app-secrets-id` when `app-role-to-assume` is set; trust only it in
+          the role. Restrict it to the default branch and give it no required reviewers or wait timer.
+        required: false
+        type: string
+        default: ai-publish
     secrets:
       AGENT_APP_PRIVATE_KEY:
         description: Private key of the GitHub App.
@@ -198,7 +226,7 @@ jobs:
       id-token: write
     timeout-minutes: 10
     environment:
-      name: ${{ inputs.environment }}
+      name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || inputs.environment }}
     outputs:
       action: ${{ steps.start.outputs.action }}
       context: ${{ steps.start.outputs.context }}
@@ -209,13 +237,13 @@ jobs:
       can_push: ${{ steps.start.outputs.can-push }}
     steps:
       - name: Load secrets from AWS
-        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
         uses: fbrissi/github-actions/actions/aws-secrets@v3
         with:
-          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.secrets-id }}
-          map: ${{ inputs.secrets-map }}
+          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
+          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       - name: Check settings
@@ -264,7 +292,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Clear secrets from AWS
-        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - name: Check the command
@@ -295,8 +323,12 @@ jobs:
       bundle: ${{ steps.collect.outputs.bundle }}
       push_blocked: ${{ steps.collect.outputs.push_blocked }}
     steps:
+      - name: Warn about the single AWS role
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.app-role-to-assume == '' }}
+        run: echo "::warning::aws-role-to-assume without app-role-to-assume is deprecated and insecure. This job runs the agent and pull request code with an OIDC token that can read every key of secrets-id, GitHub App private keys included. Move the App keys to app-secrets-id (read with app-role-to-assume in publish-environment); see the v3.2.0 migration in the CHANGELOG."
+
       - name: Load secrets from AWS
-        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         uses: fbrissi/github-actions/actions/aws-secrets@v3
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
@@ -304,6 +336,18 @@ jobs:
           secret-id: ${{ inputs.secrets-id }}
           map: ${{ inputs.secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
+
+      - name: Check the App key
+        if: ${{ inputs.app-role-to-assume != '' }}
+        env:
+          HAS_APP_KEY: ${{ (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) != '' }}
+        run: |
+          # The agent writes to GitHub itself, so its job needs an App token; with app-role-to-assume, the key never comes
+          # from AWS here (any step could read all of app-secrets-id), only from a GitHub secret.
+          if [ "$HAS_APP_KEY" != 'true' ]; then
+            echo '::error::With app-role-to-assume, this job needs AGENT_APP_PRIVATE_KEY as a GitHub secret: its agent writes to GitHub itself, and it never reads App keys from AWS.'
+            exit 1
+          fi
 
       # The agent never gets `contents` write: it commits locally and the push job pushes only to the PR head branch.
       - name: Generate GitHub App token
@@ -389,7 +433,7 @@ jobs:
         if: ${{ inputs.install-command != '' && steps.dependency-cache.outputs.cache-hit != 'true' }}
         env:
           INSTALL_COMMAND: ${{ inputs.install-command }}
-        run: bash -euo pipefail -c "$INSTALL_COMMAND"
+        run: env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN bash -euo pipefail -c "$INSTALL_COMMAND"
 
       - name: Load secrets from AWS
         if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
@@ -509,18 +553,18 @@ jobs:
       id-token: write
     timeout-minutes: 10
     environment:
-      name: ${{ inputs.environment }}
+      name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || inputs.environment }}
     outputs:
       sha: ${{ steps.push.outputs.sha }}
     steps:
       - name: Load secrets from AWS
-        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
         uses: fbrissi/github-actions/actions/aws-secrets@v3
         with:
-          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.secrets-id }}
-          map: ${{ inputs.secrets-map }}
+          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
+          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       # The only token with `contents` write; never `workflows`, so a workflow change is rejected by GitHub as well.
@@ -533,46 +577,49 @@ jobs:
           permission-contents: write
 
       - name: Clear secrets from AWS
-        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
-
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.gate.outputs.head_ref }}
-          token: ${{ steps.app-token.outputs.token }}
-          fetch-depth: 0
 
       - uses: actions/download-artifact@v8
         with:
           name: ${{ needs.complement.outputs.bundle }}
           path: ${{ runner.temp }}/ai-complement
 
+      # A bare repository, never a checkout of the pull request: nothing from the branch or the bundle runs here.
       - name: Push to the pull request branch
         id: push
         env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           HEAD_REF: ${{ needs.gate.outputs.head_ref }}
           START_SHA: ${{ needs.complement.outputs.start_sha }}
           HEAD_SHA: ${{ needs.complement.outputs.head_sha }}
         run: |
           set -euo pipefail
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          repo="$(mktemp -d)"
+          git init -q --bare --template= "$repo"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          g() { git -C "$repo" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" "$@"; }
+          url="https://github.com/${GITHUB_REPOSITORY}.git"
+          g fetch -q --no-tags "$url" "+refs/heads/${HEAD_REF}:refs/remotes/origin/${HEAD_REF}"
           bundle="$RUNNER_TEMP/ai-complement/ai-complement.bundle"
-          git bundle verify "$bundle"
-          git fetch --no-tags "$bundle" ai-complement
-          sha="$(git rev-parse FETCH_HEAD)"
+          g bundle verify "$bundle"
+          g fetch --no-tags "$bundle" ai-complement
+          sha="$(g rev-parse FETCH_HEAD)"
           if [ "$sha" != "$HEAD_SHA" ]; then
             echo "::error::The bundle holds ${sha}, not the agent's ${HEAD_SHA}."
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$START_SHA" "$sha"; then
+          if ! g merge-base --is-ancestor "$START_SHA" "$sha"; then
             echo "::error::${sha} does not contain ${START_SHA}; refusing to push."
             exit 1
           fi
-          if [ -n "$(git diff --name-only "$START_SHA" "$sha" -- .github/workflows)" ]; then
+          if [ -n "$(g diff --name-only "$START_SHA" "$sha" -- .github/workflows)" ]; then
             echo '::error::The commits change .github/workflows; refusing to push.'
             exit 1
           fi
           # No force: when someone pushed to the branch meanwhile, the push is rejected and reported.
-          git push origin "${sha}:refs/heads/${HEAD_REF}"
+          g push "$url" "${sha}:refs/heads/${HEAD_REF}"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
   finish:
@@ -584,16 +631,16 @@ jobs:
       id-token: write
     timeout-minutes: 10
     environment:
-      name: ${{ inputs.environment }}
+      name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || inputs.environment }}
     steps:
       - name: Load secrets from AWS
-        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
         uses: fbrissi/github-actions/actions/aws-secrets@v3
         with:
-          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.secrets-id }}
-          map: ${{ inputs.secrets-map }}
+          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
+          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       # `actions` write only when the agent asked for a stage dispatch and its run finished cleanly.
@@ -608,7 +655,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Clear secrets from AWS
-        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - name: Dispatch and report

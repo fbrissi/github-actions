@@ -235,6 +235,34 @@ on:
         required: false
         type: string
         default: ""
+      app-role-to-assume:
+        description: >-
+          AWS IAM role ARN that reads `app-secrets-id`, the secret with the GitHub App private keys. With it, only the
+          jobs that never run the agent or pull request code assume it, in `publish-environment`; the agent's job reads
+          only `secrets-id` with `aws-role-to-assume` and publishes through them. Empty keeps one role for every job
+          (deprecated: the agent's job can then read every key of `secrets-id`, App keys included).
+        required: false
+        type: string
+        default: ""
+      app-secrets-id:
+        description: >-
+          AWS Secrets Manager secret ID or ARN read with `app-role-to-assume`: the GitHub App private keys (for example
+          `AGENT_APP_PRIVATE_KEY`) and any other key the publish jobs use. Each job exports only the keys it uses.
+        required: false
+        type: string
+        default: ""
+      app-secrets-map:
+        description: "`TARGET=SOURCE` lines for `app-secrets-id`, like `secrets-map`."
+        required: false
+        type: string
+        default: ""
+      publish-environment:
+        description: >-
+          GitHub environment of the jobs that read `app-secrets-id` when `app-role-to-assume` is set; trust only it in
+          the role. Restrict it to the default branch and give it no required reviewers or wait timer.
+        required: false
+        type: string
+        default: ai-publish
     secrets:
       AGENT_APP_PRIVATE_KEY:
         description: Private key of the fixer GitHub App.
@@ -308,16 +336,16 @@ jobs:
       id-token: write
     timeout-minutes: 5
     environment:
-      name: ${{ inputs.environment }}
+      name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || inputs.environment }}
     steps:
       - name: Load secrets from AWS
-        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
         uses: fbrissi/github-actions/actions/aws-secrets@v3
         with:
-          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.secrets-id }}
-          map: ${{ inputs.secrets-map }}
+          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
+          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       - name: Generate GitHub App token
@@ -329,7 +357,7 @@ jobs:
           permission-actions: write
 
       - name: Clear secrets from AWS
-        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - name: Dispatch the merge decision
@@ -340,21 +368,182 @@ jobs:
           pr-number: ${{ needs.gate.outputs.pr_number }}
           merge-workflow: ${{ inputs.merge-workflow }}
 
-  fix:
-    name: Run PR Fix
+  # With app-role-to-assume: reads what the agent's GITHUB_TOKEN cannot (the branches, the failed check logs, the closing
+  # issues) into an artifact, and handles an escalation. It never checks out or runs the pull request: the branches are
+  # fetched into a bare repository and bundled.
+  prepare:
+    name: Prepare PR Fix
     needs: gate
-    if: ${{ needs.gate.outputs.action == 'fix' || needs.gate.outputs.action == 'escalate' }}
+    if: ${{ inputs.app-role-to-assume != '' && (needs.gate.outputs.action == 'fix' || needs.gate.outputs.action == 'escalate') }}
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       id-token: write
+    timeout-minutes: 15
+    environment:
+      name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || inputs.environment }}
+    outputs:
+      git_name: ${{ steps.identity.outputs.name }}
+      git_email: ${{ steps.identity.outputs.email }}
+      start_sha: ${{ steps.head.outputs.sha }}
+      base_tip: ${{ steps.head.outputs.base }}
+    steps:
+      - name: Load secrets from AWS
+        if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
+          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
+          keys: AGENT_APP_PRIVATE_KEY
+
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
+          permission-actions: read
+          permission-checks: read
+          permission-contents: read
+          permission-issues: read
+          permission-pull-requests: ${{ needs.gate.outputs.action == 'escalate' && 'write' || 'read' }}
+
+      - name: Clear secrets from AWS
+        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
+        run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
+
+      - name: Setup GitHub CLI
+        uses: fbrissi/github-actions/actions/setup-gh@v3
+
+      - name: Resolve the bot identity and the head
+        id: identity
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          PR_NUMBER: ${{ needs.gate.outputs.pr_number }}
+        run: |
+          set -euo pipefail
+          bot="${APP_SLUG}[bot]"
+          bot_id="$(gh api "users/${bot}" --jq .id)"
+          {
+            echo "name=$bot"
+            echo "email=${bot_id}+${bot}@users.noreply.github.com"
+            echo "head_sha=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .head.sha)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Prepare the agent context
+        id: context
+        if: ${{ needs.gate.outputs.action == 'fix' }}
+        uses: fbrissi/github-actions/actions/ai-publish@v3
+        with:
+          command: prepare
+          artifact: pr-fix-context-${{ github.run_id }}-${{ github.run_attempt }}
+          github-token: ${{ steps.app-token.outputs.token }}
+          refs: ${{ needs.gate.outputs.head_ref }} ${{ needs.gate.outputs.base_ref }}
+          pr-number: ${{ needs.gate.outputs.pr_number }}
+          closing-issues: "true"
+          failed-logs-sha: ${{ steps.identity.outputs.head_sha }}
+
+      # The commits the agent starts from and merges, as bundled: fix-publish pushes only on top of the head.
+      - name: Record the bundled head
+        id: head
+        if: ${{ needs.gate.outputs.action == 'fix' }}
+        env:
+          DIR: ${{ steps.context.outputs.dir }}
+          HEAD_REF: ${{ needs.gate.outputs.head_ref }}
+          BASE_REF: ${{ needs.gate.outputs.base_ref }}
+        run: |
+          {
+            echo "sha=$(awk -v ref="$HEAD_REF" '$1 == ref { print $2 }' "$DIR/refs.txt")"
+            echo "base=$(awk -v ref="$BASE_REF" '$1 == ref { print $2 }' "$DIR/refs.txt")"
+          } >> "$GITHUB_OUTPUT"
+
+      # A conflict escalation lists the conflicted files from a bare fetch, without a checkout.
+      - name: List the conflicted files
+        id: conflicts
+        if: ${{ needs.gate.outputs.action == 'escalate' && needs.gate.outputs.conflicting == 'true' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          HEAD_REF: ${{ needs.gate.outputs.head_ref }}
+          BASE_REF: ${{ needs.gate.outputs.base_ref }}
+        run: |
+          set -euo pipefail
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          repo="$(mktemp -d)"
+          git init -q --bare --template= "$repo"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -C "$repo" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" fetch -q --no-tags \
+            "https://github.com/${GITHUB_REPOSITORY}.git" "refs/heads/${HEAD_REF}:refs/heads/head" "refs/heads/${BASE_REF}:refs/heads/base"
+          status=0
+          merged="$(git -C "$repo" merge-tree --write-tree --name-only --no-messages head base)" || status=$?
+          if [ "$status" -gt 1 ]; then
+            echo "::warning::git merge-tree failed ($status); the conflicted files are not listed."
+            exit 0
+          fi
+          files="$(printf '%s\n' "$merged" | tail -n +2 | head -n 50 | tr '\n' ' ')"
+          echo "files=${files% }" >> "$GITHUB_OUTPUT"
+
+      - name: Escalate to a human
+        if: ${{ needs.gate.outputs.action == 'escalate' }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_NUMBER: ${{ needs.gate.outputs.pr_number }}
+          ESCALATION_LABEL: ${{ inputs.escalation-label }}
+          MAX_ROUNDS: ${{ needs.gate.outputs.kind == 'conflict' && inputs.max-conflict-rounds || inputs.max-rounds }}
+          KIND_LABEL: ${{ needs.gate.outputs.kind == 'conflict' && 'conflict ' || '' }}
+        run: |
+          set -euo pipefail
+          if [ -n "$ESCALATION_LABEL" ]; then
+            gh api --silent "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/labels" -f "labels[]=${ESCALATION_LABEL}"
+          fi
+          echo "skipped: escalated after ${MAX_ROUNDS} ${KIND_LABEL}rounds" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Hand off to a human
+        if: ${{ needs.gate.outputs.action == 'escalate' }}
+        uses: fbrissi/github-actions/actions/ai-delivery@v3
+        with:
+          command: handoff
+          github-token: ${{ steps.app-token.outputs.token }}
+          task: pr-fix
+          pr: ${{ needs.gate.outputs.pr_number }}
+          marker: "<!-- pr-fix escalated -->"
+          escalation-label: ${{ inputs.escalation-label }}
+          blocker: >-
+            ${{ needs.gate.outputs.kind == 'conflict'
+            && format('Automatic conflict resolution stopped after {0} conflict rounds and the pull request still conflicts with {1}. Conflicted files: {2}. Merge {1} into the head branch (never rebase or force-push) and resolve them, keeping the changes of both sides where both belong, then resume.', inputs.max-conflict-rounds, needs.gate.outputs.base_ref, steps.conflicts.outputs.files || 'not listed (read the Files tab or the merge in the run linked below)')
+            || needs.gate.outputs.question != ''
+            && format('Automatic fixes stopped without a clean pull request, and the last diagnostic round left a question for you: {0} Answer it, then resume.', needs.gate.outputs.question)
+            || format('Automatic fixes stopped after {0} rounds (of at most {1}) without a clean pull request; read the open review threads and failing checks, answer or fix what the fixer could not, then resume.', inputs.max-rounds, inputs.max-rounds-hard) }}
+            ${{ inputs.escalation-label != '' && format('Resuming removes the `{0}` label and allows {1} more rounds.', inputs.escalation-label, needs.gate.outputs.kind == 'conflict' && inputs.max-conflict-rounds || inputs.max-rounds) || '' }}
+
+  fix:
+    name: Run PR Fix
+    needs: [gate, prepare]
+    # With app-role-to-assume, an escalation is handled by prepare and this job only runs the agent, from the context
+    # prepare bundled; fix-publish pushes and posts what it produced.
+    if: ${{ !cancelled() && (needs.gate.outputs.action == 'fix' || needs.gate.outputs.action == 'escalate' && inputs.app-role-to-assume == '') && (inputs.app-role-to-assume == '' || needs.prepare.result == 'success') }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      checks: read
+      id-token: write
+      issues: read
+      pull-requests: read
     timeout-minutes: ${{ inputs.job-timeout-minutes }}
     environment:
       name: ${{ inputs.environment }}
     outputs:
       base_unmerged: ${{ steps.verify-base.outcome == 'failure' }}
+      agent_outcome: ${{ steps.fix.outcome }}
+      conflict_files: ${{ steps.conflicts.outputs.files }}
     steps:
+      - name: Warn about the single AWS role
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.app-role-to-assume == '' }}
+        run: echo "::warning::aws-role-to-assume without app-role-to-assume is deprecated and insecure. This job runs the agent and pull request code with an OIDC token that can read every key of secrets-id, GitHub App private keys included. Move the App keys to app-secrets-id (read with app-role-to-assume in publish-environment); see the v3.2.0 migration in the CHANGELOG."
+
       - name: Load secrets from AWS
-        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         uses: fbrissi/github-actions/actions/aws-secrets@v3
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
@@ -379,7 +568,8 @@ jobs:
           PR_NUMBER: ${{ needs.gate.outputs.pr_number }}
           CONFLICTING: ${{ needs.gate.outputs.conflicting }}
           BASE_REF: ${{ needs.gate.outputs.base_ref }}
-          HAS_APP_KEY: ${{ (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) != '' }}
+          SPLIT: ${{ inputs.app-role-to-assume != '' }}
+          HAS_APP_KEY: ${{ inputs.app-role-to-assume != '' || (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) != '' }}
         run: |
           set -euo pipefail
           if [ -z "$APP_CLIENT_ID" ]; then
@@ -434,6 +624,9 @@ jobs:
           if [ "$CONFLICTING" = 'true' ]; then
             prompt="${prompt}"$'\n\n'"The pull request conflicts with its base branch '${BASE_REF}'. GitHub runs no checks on a conflicting head, so first merge origin/${BASE_REF} into the head branch (git merge, never rebase or force-push) and resolve every conflict from the repository context, keeping the changes of both sides, then fix the rest. The workflow fails this pass when the pushed head does not contain the base."
           fi
+          if [ "$SPLIT" = 'true' ]; then
+            prompt="${prompt}"$'\n\n'"GitHub Actions logs cannot be read with gh in this run: the logs of the failed checks on the head commit (last 200 KB each) are in the ci-logs directory of \$AI_CONTEXT_DIR, and the issues the pull request closes are in its issues directory."
+          fi
           if [ -n "$PROMPT_APPEND" ]; then
             prompt="${prompt}"$'\n\n'"${PROMPT_APPEND}"
           fi
@@ -455,6 +648,7 @@ jobs:
 
       - name: Generate GitHub App token
         id: app-token
+        if: ${{ inputs.app-role-to-assume == '' }}
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
@@ -469,16 +663,30 @@ jobs:
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
+      - name: Prepare the agent outbox
+        id: outbox
+        if: ${{ inputs.app-role-to-assume != '' }}
+        run: echo "dir=$RUNNER_TEMP/ai-outbox" >> "$GITHUB_OUTPUT"
+
       - name: Setup GitHub CLI
         uses: fbrissi/github-actions/actions/setup-gh@v3
 
       # A conflict escalation lists the conflicted files, so it needs the checkout too.
       - uses: actions/checkout@v7
-        if: ${{ needs.gate.outputs.action == 'fix' || (needs.gate.outputs.action == 'escalate' && needs.gate.outputs.conflicting == 'true') }}
+        if: ${{ inputs.app-role-to-assume == '' && (needs.gate.outputs.action == 'fix' || (needs.gate.outputs.action == 'escalate' && needs.gate.outputs.conflicting == 'true')) }}
         with:
           ref: ${{ needs.gate.outputs.head_ref }}
           token: ${{ steps.app-token.outputs.token }}
           fetch-depth: 0
+
+      - name: Check out the pull request from the agent context
+        id: context
+        if: ${{ inputs.app-role-to-assume != '' }}
+        uses: fbrissi/github-actions/actions/ai-publish@v3
+        with:
+          command: checkout
+          artifact: pr-fix-context-${{ github.run_id }}-${{ github.run_attempt }}
+          refs: ${{ needs.gate.outputs.head_ref }}
 
       - name: List the conflicted files
         id: conflicts
@@ -486,9 +694,13 @@ jobs:
         continue-on-error: true
         env:
           BASE_REF: ${{ needs.gate.outputs.base_ref }}
+          SPLIT: ${{ inputs.app-role-to-assume != '' }}
         run: |
           set -euo pipefail
-          git fetch --no-tags --quiet origin "refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          # With app-role-to-assume, the agent context already has the base branch.
+          if [ "$SPLIT" != 'true' ]; then
+            git fetch --no-tags --quiet origin "refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          fi
           # `git merge-tree` exits 1 when the merge conflicts: the paths follow the tree id.
           status=0
           merged="$(git merge-tree --write-tree --name-only --no-messages HEAD "origin/${BASE_REF}")" || status=$?
@@ -500,7 +712,7 @@ jobs:
           echo "files=${files% }" >> "$GITHUB_OUTPUT"
 
       - name: Escalate to a human
-        if: ${{ needs.gate.outputs.action == 'escalate' }}
+        if: ${{ inputs.app-role-to-assume == '' && needs.gate.outputs.action == 'escalate' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_NUMBER: ${{ needs.gate.outputs.pr_number }}
@@ -516,7 +728,7 @@ jobs:
 
       # Mentions the requester from the milestone marker and offers the `/ai-resume` command (handled by ai-resume.yml).
       - name: Hand off to a human
-        if: ${{ needs.gate.outputs.action == 'escalate' }}
+        if: ${{ inputs.app-role-to-assume == '' && needs.gate.outputs.action == 'escalate' }}
         uses: fbrissi/github-actions/actions/ai-delivery@v3
         with:
           command: handoff
@@ -539,12 +751,20 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          # With app-role-to-assume, prepare resolved the App's bot user.
+          GIT_NAME: ${{ needs.prepare.outputs.git_name }}
+          GIT_EMAIL: ${{ needs.prepare.outputs.git_email }}
         run: |
           set -euo pipefail
-          bot="${APP_SLUG}[bot]"
-          bot_id="$(gh api "users/${bot}" --jq .id)"
-          git config user.name "$bot"
-          git config user.email "${bot_id}+${bot}@users.noreply.github.com"
+          if [ -n "$GIT_NAME" ]; then
+            git config user.name "$GIT_NAME"
+            git config user.email "$GIT_EMAIL"
+          else
+            bot="${APP_SLUG}[bot]"
+            bot_id="$(gh api "users/${bot}" --jq .id)"
+            git config user.name "$bot"
+            git config user.email "${bot_id}+${bot}@users.noreply.github.com"
+          fi
           echo "start_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Extract skills from the base commit
@@ -592,7 +812,7 @@ jobs:
         run: |
           # A transient network error (a registry briefly unreachable) should not stop the run: retry the same command.
           for attempt in 1 2 3; do
-            if bash -euo pipefail -c "$INSTALL_COMMAND"; then exit 0; fi
+            if env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN bash -euo pipefail -c "$INSTALL_COMMAND"; then exit 0; fi
             if [ "$attempt" -lt 3 ]; then
               echo "::warning::The install command failed (attempt $attempt of 3); retrying in ${INSTALL_RETRY_DELAY:-15} seconds."
               sleep "${INSTALL_RETRY_DELAY:-15}"
@@ -642,6 +862,8 @@ jobs:
         id: fix
         if: ${{ needs.gate.outputs.action == 'fix' }}
         uses: fbrissi/github-actions/actions/ai-harness@v3
+        env:
+          AI_CONTEXT_DIR: ${{ steps.context.outputs.dir }}
         with:
           harness: ${{ steps.settings.outputs.harness }}
           prompt: ${{ steps.settings.outputs.prompt }}
@@ -661,7 +883,8 @@ jobs:
           openai-api-key: ${{ secrets.OPEN_AI_TOKEN || env.OPEN_AI_TOKEN }}
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY }}
           claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN }}
-          github-token: ${{ steps.app-token.outputs.token }}
+          github-token: ${{ steps.app-token.outputs.token || github.token }}
+          github-outbox: ${{ steps.outbox.outputs.dir }}
 
       - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
@@ -672,8 +895,18 @@ jobs:
             echo 'OPEN_AI_TOKEN='
           } >> "$GITHUB_ENV"
 
+      - name: Collect the fix
+        if: ${{ always() && inputs.app-role-to-assume != '' && (steps.fix.outcome == 'success' || steps.fix.outcome == 'failure') }}
+        uses: fbrissi/github-actions/actions/ai-publish@v3
+        with:
+          command: collect
+          artifact: pr-fix-result-${{ github.run_id }}-${{ github.run_attempt }}
+          outbox: ${{ steps.outbox.outputs.dir }}
+          start-sha: ${{ steps.git.outputs.start_sha }}
+          files: ${{ steps.fix.outputs.output-file }}
+
       - name: Record fix round
-        if: ${{ always() && (steps.fix.outcome == 'success' || steps.fix.outcome == 'failure') }}
+        if: ${{ always() && (steps.fix.outcome == 'success' || steps.fix.outcome == 'failure') && inputs.app-role-to-assume == '' }}
         uses: fbrissi/github-actions/actions/pr-gate@v3
         with:
           command: fix-record
@@ -693,7 +926,7 @@ jobs:
       # new checks or decision: say what is left, then the follow-up dispatches the merge decision, which decides or
       # hands the pull request off.
       - name: Record a pass without a push
-        if: ${{ always() && steps.fix.outcome == 'success' }}
+        if: ${{ always() && steps.fix.outcome == 'success' && inputs.app-role-to-assume == '' }}
         continue-on-error: true
         uses: fbrissi/github-actions/actions/pr-gate@v3
         with:
@@ -705,7 +938,7 @@ jobs:
           output-file: ${{ steps.fix.outputs.output-file }}
 
       - name: Verify no force-push
-        if: ${{ always() && (steps.fix.outcome == 'success' || steps.fix.outcome == 'failure') }}
+        if: ${{ always() && (steps.fix.outcome == 'success' || steps.fix.outcome == 'failure') && inputs.app-role-to-assume == '' }}
         env:
           HEAD_REF: ${{ needs.gate.outputs.head_ref }}
           START_SHA: ${{ steps.git.outputs.start_sha }}
@@ -721,7 +954,7 @@ jobs:
       # moves on: it fails, and the follow-up hands it off instead.
       - name: Verify the base was merged
         id: verify-base
-        if: ${{ always() && steps.fix.outcome == 'success' && needs.gate.outputs.conflicting == 'true' }}
+        if: ${{ always() && steps.fix.outcome == 'success' && needs.gate.outputs.conflicting == 'true' && inputs.app-role-to-assume == '' }}
         env:
           HEAD_REF: ${{ needs.gate.outputs.head_ref }}
           BASE_SHA: ${{ needs.gate.outputs.base_sha }}
@@ -734,9 +967,143 @@ jobs:
           fi
           echo "The pushed head contains the base commit ${BASE_SHA}."
 
+  # With app-role-to-assume: the only job with a token that can write for the fix. It never checks out or runs the
+  # pull request or the agent: it verifies the agent's commits (never forced, never a workflow file, only on top of the
+  # head prepare bundled, and the base merged when the pull request conflicted), pushes them, sends the allowed replies,
+  # and records the round.
+  fix-publish:
+    name: Publish PR Fix
+    needs: [gate, prepare, fix]
+    if: ${{ always() && !cancelled() && inputs.app-role-to-assume != '' && needs.gate.outputs.action == 'fix' && needs.fix.outputs.agent_outcome != '' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      id-token: write
+    timeout-minutes: 15
+    environment:
+      name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || inputs.environment }}
+    outputs:
+      base_unmerged: ${{ steps.verify-base.outcome == 'failure' }}
+    steps:
+      - name: Load secrets from AWS
+        if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
+          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
+          keys: AGENT_APP_PRIVATE_KEY
+
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
+          permission-actions: read
+          permission-checks: read
+          permission-contents: write
+          permission-issues: read
+          permission-pull-requests: write
+
+      - name: Clear secrets from AWS
+        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
+        run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
+
+      - name: Publish the fix
+        id: publish
+        if: ${{ needs.fix.outputs.agent_outcome == 'success' }}
+        uses: fbrissi/github-actions/actions/ai-publish@v3
+        with:
+          command: publish
+          artifact: pr-fix-result-${{ github.run_id }}-${{ github.run_attempt }}
+          github-token: ${{ steps.app-token.outputs.token }}
+          pr-number: ${{ needs.gate.outputs.pr_number }}
+          head-sha: ${{ needs.prepare.outputs.start_sha }}
+          start-sha: ${{ needs.prepare.outputs.start_sha }}
+          push-branch: ${{ needs.gate.outputs.head_ref }}
+          # The base tip the agent merged (it contains the pull request's base commit).
+          base-sha: ${{ needs.prepare.outputs.base_tip || needs.gate.outputs.base_sha }}
+          allow: |
+            POST repos/{repo}/pulls/{pr}/comments/{id}/replies
+            POST repos/{repo}/pulls/{pr}/comments
+            POST repos/{repo}/issues/{pr}/comments
+            PATCH repos/{repo}/issues/comments/{id}
+            PATCH repos/{repo}/pulls/comments/{id}
+            POST repos/{repo}/pulls/{pr}/requested_reviewers
+            POST graphql mutation=resolveReviewThread,addPullRequestReviewThreadReply
+
+      # A failed agent run publishes nothing; its output still records the round.
+      - name: Download the agent output
+        id: output
+        if: ${{ needs.fix.outputs.agent_outcome != 'success' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: pr-fix-result-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pr-fix-result
+
+      - name: Resolve the agent output
+        id: files
+        if: ${{ always() }}
+        env:
+          DIR: ${{ steps.publish.outputs.dir || format('{0}/pr-fix-result', runner.temp) }}
+        run: echo "output=$DIR/files/ai-harness-output" >> "$GITHUB_OUTPUT"
+
+      - name: Record fix round
+        if: ${{ always() && steps.files.outcome == 'success' }}
+        uses: fbrissi/github-actions/actions/pr-gate@v3
+        with:
+          command: fix-record
+          github-token: ${{ steps.app-token.outputs.token }}
+          pr-number: ${{ needs.gate.outputs.pr_number }}
+          round: ${{ needs.gate.outputs.round }}
+          max-rounds: ${{ inputs.max-rounds }}
+          max-conflict-rounds: ${{ inputs.max-conflict-rounds }}
+          kind: ${{ needs.gate.outputs.kind }}
+          mode: ${{ needs.gate.outputs.mode }}
+          output-file: ${{ steps.files.outputs.output }}
+          conflict-files: ${{ needs.fix.outputs.conflict_files }}
+          start-sha: ${{ needs.prepare.outputs.start_sha }}
+          outcome: ${{ needs.fix.outputs.agent_outcome == 'success' && steps.publish.outcome || 'failure' }}
+
+      # A pass that ends `success` with no push leaves a red required check unexplained, and a pushless pass starts no
+      # new checks or decision: say what is left, then the follow-up dispatches the merge decision, which decides or
+      # hands the pull request off.
+      - name: Record a pass without a push
+        if: ${{ always() && steps.publish.outcome == 'success' }}
+        continue-on-error: true
+        uses: fbrissi/github-actions/actions/pr-gate@v3
+        with:
+          command: fix-no-change
+          github-token: ${{ steps.app-token.outputs.token }}
+          pr-number: ${{ needs.gate.outputs.pr_number }}
+          start-sha: ${{ needs.prepare.outputs.start_sha }}
+          check-name: ${{ inputs.check-name }}
+          output-file: ${{ steps.files.outputs.output }}
+
+      - name: Verify the base was merged
+        id: verify-base
+        if: ${{ always() && steps.publish.outcome == 'success' && needs.gate.outputs.conflicting == 'true' }}
+        env:
+          BASE_MERGED: ${{ steps.publish.outputs.base-merged }}
+          BASE_SHA: ${{ needs.gate.outputs.base_sha }}
+          HEAD_REF: ${{ needs.gate.outputs.head_ref }}
+        run: |
+          if [ "$BASE_MERGED" != 'true' ]; then
+            echo "::error::The pull request conflicted with its base, and the pushed ${HEAD_REF} does not contain the base commit ${BASE_SHA}: merge the base and resolve the conflicts."
+            exit 1
+          fi
+          echo "The pushed head contains the base commit ${BASE_SHA}."
+
+      - name: Fail when the agent failed
+        if: ${{ always() && needs.fix.outputs.agent_outcome != 'success' }}
+        run: |
+          echo '::error::The fix agent failed; nothing it produced was published.'
+          exit 1
+
   finish:
     name: Finish PR Fix
-    needs: [gate, fix]
+    needs: [gate, fix, fix-publish]
     if: ${{ always() && !cancelled() && needs.gate.outputs.action == 'fix' }}
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
@@ -746,7 +1113,7 @@ jobs:
         uses: fbrissi/github-actions/actions/pr-gate@v3
         with:
           command: fix-finish
-          result: ${{ needs.fix.result }}
+          result: ${{ (needs.fix.result == 'success' && (inputs.app-role-to-assume == '' || needs.fix-publish.result == 'success') && 'success' || 'failure') }}
           check-run-id: ${{ needs.gate.outputs.check_run_id }}
           check-name: ${{ inputs.check-name }}
 
@@ -754,22 +1121,24 @@ jobs:
   # no longer sees this pass as a running check.
   follow-up:
     name: Follow Up PR Fix
-    needs: [gate, fix, finish]
-    if: ${{ always() && !cancelled() && needs.gate.outputs.action == 'fix' && (needs.fix.result != 'success' || inputs.merge-workflow != '') }}
+    needs: [gate, fix, fix-publish, finish]
+    if: ${{ always() && !cancelled() && needs.gate.outputs.action == 'fix' && ((needs.fix.result == 'success' && (inputs.app-role-to-assume == '' || needs.fix-publish.result == 'success') && 'success' || 'failure') != 'success' || inputs.merge-workflow != '') }}
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       id-token: write
     environment:
-      name: ${{ inputs.environment }}
+      name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || inputs.environment }}
+    env:
+      FIX_RESULT: ${{ (needs.fix.result == 'success' && (inputs.app-role-to-assume == '' || needs.fix-publish.result == 'success') && 'success' || 'failure') }}
     steps:
       - name: Load secrets from AWS
-        if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
         uses: fbrissi/github-actions/actions/aws-secrets@v3
         with:
-          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.secrets-id }}
-          map: ${{ inputs.secrets-map }}
+          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
+          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       # Each path gets only what it needs: the dispatch `actions` write, the handoff comment `pull-requests` write.
@@ -779,17 +1148,17 @@ jobs:
         with:
           client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
           private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
-          permission-actions: ${{ needs.fix.result == 'success' && 'write' || '' }}
-          permission-issues: ${{ needs.fix.result != 'success' && 'read' || '' }}
-          permission-pull-requests: ${{ needs.fix.result != 'success' && 'write' || '' }}
+          permission-actions: ${{ env.FIX_RESULT == 'success' && 'write' || '' }}
+          permission-issues: ${{ env.FIX_RESULT != 'success' && 'read' || '' }}
+          permission-pull-requests: ${{ env.FIX_RESULT != 'success' && 'write' || '' }}
 
       - name: Clear secrets from AWS
-        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       # One dispatch per pass, so max-rounds bounds it; a merge decision never dispatches a fix.
       - name: Dispatch the merge decision
-        if: ${{ needs.fix.result == 'success' }}
+        if: ${{ env.FIX_RESULT == 'success' }}
         uses: fbrissi/github-actions/actions/pr-gate@v3
         with:
           command: merge-dispatch
@@ -799,7 +1168,7 @@ jobs:
 
       # A failed pass would otherwise leave the pull request waiting with no sign of it.
       - name: Hand off a failed pass
-        if: ${{ needs.fix.result != 'success' }}
+        if: ${{ env.FIX_RESULT != 'success' }}
         uses: fbrissi/github-actions/actions/ai-delivery@v3
         with:
           command: handoff
@@ -809,6 +1178,6 @@ jobs:
           marker: "<!-- pr-fix failed -->"
           escalation-label: ${{ inputs.escalation-label }}
           blocker: >-
-            ${{ needs.fix.outputs.base_unmerged == 'true'
+            ${{ (needs.fix.outputs.base_unmerged == 'true' || needs.fix-publish.outputs.base_unmerged == 'true')
             && format('The pull request conflicts with its base branch {0}, and the automatic fix pass pushed without merging it, so GitHub runs no checks on it; merge {0} into the head branch and resolve the conflicts, then resume.', needs.gate.outputs.base_ref)
             || 'The automatic fix pass failed before it finished, so review feedback may still be unanswered; read the run linked below, fix its cause (for example a runner or credential problem), then resume.' }}
