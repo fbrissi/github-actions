@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.2.0
+
+- **ai-task:** new optional `app-token-repositories` input, comma-separated names of other repositories of the same
+  owner. The agent token of the task job then also reaches them (`owner` plus this repository and the listed ones),
+  with the same permissions, so an agent can read shared code such as Terraform modules in another repository.
+  Before, the token was always scoped to the calling repository and any other one answered 404 even when the App was
+  installed on it. The App must be installed on the listed repositories. Empty keeps v3.1.0 behavior. See
+  [GitHub App](docs/delivery/github-app.md).
+
 ## v3.1.0
 
 - **aws-secrets:** new optional `map` input, newline-separated `TARGET=SOURCE` lines. Exporting key TARGET reads the
