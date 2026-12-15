@@ -294,6 +294,72 @@ describe('task violations', () => {
   });
 });
 
+// With the task App, orchestrate never gets `actions` write: its agent writes dispatch requests, the task job uploads
+// them, and the follow-up job (a publish job that never runs the agent) checks and dispatches them. Without
+// task-role-to-assume, orchestrate keeps dispatching itself.
+describe('task mode dispatch requests', () => {
+  const text = readFileSync(join(dir, 'ai-task.yml'), 'utf8');
+  const byName = Object.fromEntries(jobs(text).map((job) => [job.name, job.text]));
+  const step = (job, name) => stepsOf(job).find((item) => item.startsWith(`name: ${name}\n`)) ?? '';
+  const permission = (job, name) => new RegExp(`\\n {10}permission-${name}: (.*)\\n`).exec(step(job, 'Generate GitHub App token'))?.[1];
+
+  it('never asks the task token for actions write in task mode, and reads runs and checks there', () => {
+    assert.equal(permission(byName.task, 'actions'), "${{ inputs.task == 'orchestrate' && (inputs.task-role-to-assume == '' && 'write' || 'read') || '' }}");
+    assert.equal(permission(byName.task, 'checks'), "${{ inputs.task-role-to-assume != '' && inputs.task == 'orchestrate' && 'read' || '' }}");
+    // Every `write` in the task job's actions and workflows permissions is guarded by the legacy mode.
+    for (const name of ['actions', 'workflows']) {
+      for (const match of permission(byName.task, name).matchAll(/'write'/g)) {
+        assert.match(permission(byName.task, name).slice(0, match.index), /inputs\.task-role-to-assume == ''/, name);
+      }
+    }
+    assert.equal(permission(byName.task, 'checks').includes('write'), false);
+  });
+
+  it('keeps legacy orchestrate dispatching from the task job', () => {
+    assert.match(step(byName.task, 'Run AI task'), /\n {10}dispatch-mode: \$\{\{ inputs\.task-role-to-assume != '' && 'request' \|\| 'dispatch' \}\}\n/);
+    assert.match(permission(byName.task, 'actions'), /inputs\.task-role-to-assume == '' && 'write'/);
+  });
+
+  it('uploads the request file from the task job only after a successful agent run, in task mode', () => {
+    const steps = stepsOf(byName.task);
+    const upload = steps.findIndex((item) => item.startsWith('name: Upload the dispatch requests\n'));
+    assert.ok(upload > steps.findIndex((item) => item.startsWith('name: Run AI task\n')), 'after the agent');
+    assert.match(steps[upload], /if: \$\{\{ inputs\.task-role-to-assume != '' && inputs\.task == 'orchestrate' && steps\.task\.outputs\.dispatch-request-file != '' \}\}/);
+    assert.doesNotMatch(steps[upload], /always\(\)|failure\(\)/);
+    assert.match(steps[upload], /uses: actions\/upload-artifact@v7\n/);
+    assert.match(steps[upload], /path: \$\{\{ steps\.task\.outputs\.dispatch-request-file \}\}/);
+    assert.match(byName.task, /\n {6}dispatch-requests: \$\{\{ steps\.dispatch-requests\.outputs\.artifact-id != '' && format\('ai-task-dispatch-requests-\{0\}-\{1\}', github\.run_id, github\.run_attempt\) \|\| '' \}\}\n/);
+  });
+
+  it('checks and dispatches the requests in the follow-up job, a publish job without the agent, only after a successful task run', () => {
+    const job = byName['follow-up'];
+    assert.ok(isPublishJob(job), 'runs in publish-environment');
+    assert.equal(runsUntrusted(job), false, 'never runs the agent, a checkout, or an install command');
+    assert.equal(permission(job, 'actions'), 'write');
+    const download = step(job, 'Download the dispatch requests');
+    assert.match(download, /if: \$\{\{ inputs\.task-role-to-assume != '' && inputs\.task == 'orchestrate' && needs\.task\.result == 'success' && needs\.task\.outputs\.dispatch-requests != '' \}\}/);
+    assert.match(download, /uses: actions\/download-artifact@v8\n/);
+    const dispatch = step(job, 'Dispatch the requested runs');
+    assert.match(dispatch, /if: \$\{\{ steps\.download-requests\.outcome == 'success' \}\}/);
+    assert.match(dispatch, /uses: fbrissi\/github-actions\/actions\/ai-delivery@v3\n/);
+    for (const line of ['command: dispatch-requests', 'result: ${{ needs.task.result }}', 'implement-workflow: ${{ inputs.implement-workflow }}',
+      'max-parallel: ${{ inputs.max-parallel }}', 'max-auto-dispatches: ${{ inputs.max-auto-dispatches }}', 'request-id: ${{ needs.task.outputs.dispatch-requests }}']) {
+      assert.ok(dispatch.includes(`\n          ${line}\n`), line);
+    }
+    // Request values reach only the script, as a file: never a `run` step.
+    assert.doesNotMatch(job, /dispatch-requests[^\n]*\n(?: {8}.*\n)*? {8}run:/);
+    const names = stepsOf(job).map(label);
+    assert.ok(names.indexOf('Dispatch the requested runs') < names.indexOf('Chain or hand off'));
+    assert.match(step(job, 'Chain or hand off'), /if: \$\{\{ !cancelled\(\) && steps\.app-token\.outcome == 'success' \}\}/);
+  });
+
+  it('gives the ai-complement agent actions and checks read, never write', () => {
+    const complement = jobs(readFileSync(join(dir, 'ai-complement.yml'), 'utf8')).find((job) => job.name === 'complement').text;
+    assert.equal(permission(complement, 'actions'), 'read');
+    assert.equal(permission(complement, 'checks'), 'read');
+  });
+});
+
 // The environment guards use `${VAR,,}`, which needs bash 4 or newer (macOS ships 3.2).
 const modernBash = Number(spawnSync('bash', ['-c', 'echo ${BASH_VERSINFO[0]}'], { encoding: 'utf8' }).stdout.trim()) >= 4;
 

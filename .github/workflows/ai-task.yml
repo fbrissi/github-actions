@@ -326,8 +326,9 @@ on:
         description: >-
           AWS IAM role ARN that reads `task-secrets-id`, the secret with only the private key of the task GitHub App (the
           App the agent itself writes to GitHub as). With it, the agent's job runs in `task-environment`, loads that key
-          only for the step that mints its token, and never reads `app-secrets-id`. Empty keeps the App key of a GitHub
-          secret (`AGENT_APP_PRIVATE_KEY`) for the agent's job (deprecated, warned).
+          only for the step that mints its token, and never reads `app-secrets-id`. `orchestrate` then requests the
+          implement runs, and the follow-up job checks and dispatches them. Empty keeps the App key of a GitHub secret
+          (`AGENT_APP_PRIVATE_KEY`) for the agent's job (deprecated, warned).
         required: false
         type: string
         default: ""
@@ -470,6 +471,7 @@ jobs:
     outputs:
       agent: ${{ steps.task.outputs.agent }}
       milestone: ${{ steps.task.outputs.milestone }}
+      dispatch-requests: ${{ steps.dispatch-requests.outputs.artifact-id != '' && format('ai-task-dispatch-requests-{0}-{1}', github.run_id, github.run_attempt) || '' }}
     steps:
       # With app-role-to-assume, the apps role must trust an environment the agent's jobs never run in.
       - name: Check the publish environment
@@ -573,7 +575,10 @@ jobs:
           permission-contents: ${{ (inputs.task == 'orchestrate' || inputs.task == 'implement' || inputs.task == 'issue-resolve' || inputs.task == 'dependency-update') && 'write' || 'read' }}
           permission-issues: write
           permission-pull-requests: ${{ (inputs.task == 'orchestrate' || inputs.task == 'implement' || inputs.task == 'issue-resolve' || inputs.task == 'dependency-update') && 'write' || 'read' }}
-          permission-actions: ${{ inputs.task-role-to-assume == '' && inputs.task == 'orchestrate' && 'write' || '' }}
+          # With the task App, orchestrate only reads runs and checks: it requests the implement runs, and the follow-up
+          # job dispatches them.
+          permission-actions: ${{ inputs.task == 'orchestrate' && (inputs.task-role-to-assume == '' && 'write' || 'read') || '' }}
+          permission-checks: ${{ inputs.task-role-to-assume != '' && inputs.task == 'orchestrate' && 'read' || '' }}
           permission-workflows: ${{ inputs.task-role-to-assume == '' && (inputs.task == 'implement' || inputs.task == 'issue-resolve') && inputs.app-token-permission-workflows || '' }}
           permission-organization-projects: ${{ inputs.project != '' && 'write' || '' }}
 
@@ -710,6 +715,7 @@ jobs:
           profile: ${{ inputs.profile }}
           implement-workflow: ${{ inputs.implement-workflow }}
           max-parallel: ${{ inputs.max-parallel }}
+          dispatch-mode: ${{ inputs.task-role-to-assume != '' && 'request' || 'dispatch' }}
           requested-by: ${{ inputs.requested-by || github.triggering_actor }}
           skills: ${{ inputs.skills }}
           agents: ${{ inputs.agents }}
@@ -745,6 +751,18 @@ jobs:
             echo 'OPEN_AI_TOKEN='
             echo 'SENTRY_AUTH_TOKEN='
           } >> "$GITHUB_ENV"
+
+      # Task mode: the follow-up job checks these requests and dispatches the implement runs; only a successful run
+      # uploads them.
+      - name: Upload the dispatch requests
+        id: dispatch-requests
+        if: ${{ inputs.task-role-to-assume != '' && inputs.task == 'orchestrate' && steps.task.outputs.dispatch-request-file != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ai-task-dispatch-requests-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.task.outputs.dispatch-request-file }}
+          if-no-files-found: ignore
+          retention-days: 1
 
   follow-up:
     name: AI Task / ${{ inputs.task }} follow-up
@@ -798,7 +816,37 @@ jobs:
         if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
+      # Task mode: the orchestrate agent could not dispatch, so it requested the implement runs. Only a successful task
+      # run's requests are read, as data: ai-delivery checks each one before it dispatches it (dispatch-requests).
+      - name: Download the dispatch requests
+        id: download-requests
+        if: ${{ inputs.task-role-to-assume != '' && inputs.task == 'orchestrate' && needs.task.result == 'success' && needs.task.outputs.dispatch-requests != '' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.task.outputs.dispatch-requests }}
+          path: ${{ runner.temp }}/ai-task-dispatch-requests
+
+      - name: Dispatch the requested runs
+        if: ${{ steps.download-requests.outcome == 'success' }}
+        uses: fbrissi/github-actions/actions/ai-delivery@v3
+        with:
+          command: dispatch-requests
+          github-token: ${{ steps.app-token.outputs.token }}
+          task: ${{ inputs.task }}
+          result: ${{ needs.task.result }}
+          milestone: ${{ inputs.milestone }}
+          request-file: ${{ runner.temp }}/ai-task-dispatch-requests/ai-task-dispatch-requests.json
+          request-id: ${{ needs.task.outputs.dispatch-requests }}
+          implement-workflow: ${{ inputs.implement-workflow }}
+          max-parallel: ${{ inputs.max-parallel }}
+          requested-by: ${{ inputs.requested-by || github.triggering_actor }}
+          status-labels: ${{ inputs.status-labels }}
+          max-auto-dispatches: ${{ inputs.max-auto-dispatches }}
+          profile: ${{ inputs.profile }}
+
+      # Also after rejected requests, which fail the step above, so the run still chains or hands off.
       - name: Chain or hand off
+        if: ${{ !cancelled() && steps.app-token.outcome == 'success' }}
         uses: fbrissi/github-actions/actions/ai-delivery@v3
         with:
           command: follow-up

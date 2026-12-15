@@ -446,8 +446,9 @@ jobs:
         with:
           client-id: ${{ inputs.task-role-to-assume != '' && (inputs.task-client-id || vars.TASK_APP_CLIENT_ID) || (inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID) }}
           private-key: ${{ inputs.task-role-to-assume != '' && env.TASK_APP_PRIVATE_KEY || (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) }}
-          permission-actions: ${{ inputs.task-role-to-assume == '' && 'read' || '' }}
-          permission-checks: ${{ inputs.task-role-to-assume == '' && 'read' || '' }}
+          # Read only, also with the task App: the agent reads the CI runs, logs, and checks of the pull request.
+          permission-actions: read
+          permission-checks: read
           permission-contents: read
           permission-issues: write
           permission-pull-requests: write

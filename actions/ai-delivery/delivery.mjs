@@ -263,14 +263,16 @@ export function isSendBack(task, stage) {
   return from >= 0 && to >= 0 && to < from;
 }
 
-// <!-- ai-delivery-dispatches stage=N ... send-backs=N --> in the milestone description: the loop guard counters.
+// <!-- ai-delivery-dispatches stage=N ... send-backs=N implement#<issue>=N --> in the milestone description: the loop
+// guard counters. `implement#<issue>` counts the implement runs dispatched for one issue from orchestrate's requests.
 const DISPATCHES = /\n*<!-- ai-delivery-dispatches([^>]*?) -->/;
+export const issueDispatchKey = (issue) => `implement#${issue}`;
 export function parseDispatchCounts(description = '') {
   const match = DISPATCHES.exec(description ?? '');
   if (!match) return {};
   const counts = {};
   for (const [stage, value] of Object.entries(parseFields(match[1]))) {
-    if ((STAGES.includes(stage) || stage === SEND_BACKS) && /^[0-9]+$/.test(value)) counts[stage] = Number(value);
+    if ((STAGES.includes(stage) || stage === SEND_BACKS || /^implement#[1-9][0-9]*$/.test(stage)) && /^[0-9]+$/.test(value)) counts[stage] = Number(value);
   }
   return counts;
 }
