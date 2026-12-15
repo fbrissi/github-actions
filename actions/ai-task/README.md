@@ -30,7 +30,7 @@ The action does not check out, authenticate, or install anything for the project
 
 - Create a GitHub App token and pass it as `github-token`. The agent uses it for `gh` and `git push`. Every task
   needs `issues` write; `orchestrate`, `implement`, `issue-resolve`, and `dependency-update` also need `contents` and `pull-requests` write (the others only
-  read); `orchestrate` needs `actions` write (it dispatches the implement workflow); and any task needs
+  read); `orchestrate` needs `actions` write (it dispatches the implement workflow), or only `actions` and `checks` read with `dispatch-mode: request`; and any task needs
   `organization-projects` write when `project` is set.
 - Check out the repository with full history (`fetch-depth: 0`) and push credentials (the App token, with
   `persist-credentials` left on) for `orchestrate`, `implement`, `issue-resolve`, and `dependency-update`, which create and
@@ -88,6 +88,7 @@ Task parameters (see the [task table](#ai-task) for which are required):
 | `profile` | `docs/ai/delivery.md` (`docs/ai/dependency-updates.md` for `dependency-update`) | Repository profile path. |
 | `implement-workflow` | profile, then `ai-implement.yml` | Workflow file `orchestrate` dispatches per issue. |
 | `max-parallel` | profile, then `3` | Implement runs `orchestrate` keeps in progress. |
+| `dispatch-mode` | `dispatch` | `orchestrate`: `dispatch` runs `gh workflow run` per issue; `request` writes the runs to the JSON file of the `dispatch-request-file` output (schema in [ai-delivery](../ai-delivery/README.md#dispatch-requests)) for a job without the agent to check and dispatch, when the token cannot dispatch. |
 | `requested-by` | `github.triggering_actor` | Person who started the flow. The agent mentions them when it asks a question or stops for a human, and stores `<!-- ai-delivery requested-by=<login> -->` in a milestone it creates. Bots are dropped; the agent then uses that marker. |
 
 Run settings and credentials:
@@ -130,6 +131,7 @@ the harness step, and never written into the prompt.
 | `skills` | Installed skills. |
 | `output-file` | File that holds the harness output. |
 | `milestone` | Milestone the agent reported it created or worked on, when `milestone` was empty. The agent writes it as `milestone=<title>` to the file in `AI_TASK_RESULT_FILE`. |
+| `dispatch-request-file` | `orchestrate` with `dispatch-mode: request`: the file in `AI_TASK_DISPATCH_REQUEST_FILE` the agent wrote its implement requests to; it does not exist when it requested none. |
 
 ## Browser QA
 

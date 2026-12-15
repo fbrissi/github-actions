@@ -12,7 +12,7 @@ next stage or hands off to a human (see [How stages chain](../delivery/stages.md
 | `business-refinement` | `business-analyst` | `source` | Turns a source ticket (Jira, GitHub issue, or milestone) into a GitHub milestone and business-level issues, or asks the source what is unclear. |
 | `technical-refinement` | `tech-lead` | `milestone` or `issue` | Writes the technical plan of each issue so the milestone's issues can be built in parallel. |
 | `readiness-review` | `readiness-reviewer` | `milestone` or `issue` | Marks each issue ready or sends it back to refinement. |
-| `orchestrate` | `delivery-orchestrator` | `milestone` | Creates the milestone and task branches and dispatches `implement` for each ready issue whose dependencies are done; opens the milestone PR when every issue is done. Never codes. |
+| `orchestrate` | `delivery-orchestrator` | `milestone` | Creates the milestone and task branches and dispatches `implement` for each ready issue whose dependencies are done (with `task-role-to-assume` it requests the runs, and the follow-up job checks and dispatches them: [dispatch requests](../delivery/github-app.md#task-mode-dispatch-requests)); opens the milestone PR when every issue is done. Never codes. |
 | `implement` | `task-implementer` | `issue`, `branch`, `base-branch` | Implements the issue, runs the review and QA cycle, and opens a PR into the milestone (release) branch. |
 | `issue-intake`, `issue-resolve` | `issue-resolver` | –, `issue` | See [Issue intake and resolve](../delivery/issue-intake-resolve.md). |
 | `dependency-update` | `dependency-updater` | – | See [Dependency updates](../delivery/dependency-updates.md). |

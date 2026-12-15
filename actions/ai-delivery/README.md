@@ -12,17 +12,59 @@ directly only to build your own variant of them.
 | `resume` | `ai-resume.yml` | On an `issue_comment` `created` event whose first line is `/ai-resume [stage] [instructions]`, written by a person with write permission, resumes the named stage or the newest open handoff, in the current milestone of the issue or pull request when the handoff names another (on an issue with neither, the stage its labels name, see `resume-label-stages`; on a sub-issue without one, its parent's handoff that lists it, scoped to that sub-issue; on a parent, all its listed sub-issues): marks it `state=resumed`, dispatches the stage with the instructions, replaces the reply line with `Resumed by @<login> -> <run link>`, reacts, and replies. |
 | `request-review` | `merge-decision.yml` | Requests a review on `pr` from the requester and mentions them once; `blocker` replaces the default explanation (the risk-based approval of `human-approval-min-risk` uses it). |
 | `pause-check` | `ai-task.yml` | For `business-refinement`, `technical-refinement`, `readiness-review`, and `orchestrate`, finds the milestone (from `milestone`, the milestone of `issue`, or `source` through `milestone-template`) and sets the `paused` output to `true` when its description has the pause marker. Other tasks get `false`. Fails open: a GitHub error is retried once, then `false` with a warning. |
+| `dispatch-requests` | `ai-task.yml` (task mode) | After an `orchestrate` run with `task-role-to-assume`, whose token cannot dispatch, reads the agent's `request-file`, checks every request with the rules in [Dispatch requests](#dispatch-requests), and dispatches the implement runs that pass; nothing when `result` is not `success`. Moves the issue of a rejected request or failed dispatch from `status:in-progress` back to `status:ready`, hands implement off on an issue that reached the loop guard, and fails the step when anything was rejected. |
 
 ## Markers
 
 | Marker | Where | Purpose |
 |---|---|---|
 | `<!-- ai-delivery requested-by=<login> -->` | milestone description | Person who started the flow; never a bot. |
-| `<!-- ai-delivery-dispatches <stage>=<n> ... send-backs=<n> -->` | milestone description | Automatic dispatches per stage and send-backs to an earlier refinement stage (loop guards); a resume removes it. |
+| `<!-- ai-delivery-dispatches <stage>=<n> ... send-backs=<n> implement#<issue>=<n> -->` | milestone description | Automatic dispatches per stage, send-backs to an earlier refinement stage, and implement runs dispatched per issue from orchestrate's requests (loop guards); a resume removes it. |
+| `<!-- ai-delivery dispatch-requests=<id> -->` | milestone description | The request file `<id>` was already handled: a re-run of the follow-up dispatches nothing from it again. |
 | `<!-- ai-resume stage=... milestone=... issue=... pr=... requested-by=... branch=... base=... jira=... label=... workflow=... issues=... state=open -->` | handoff comment, after the ``Reply `/ai-resume` ...`` line | What to dispatch on resume; `state` turns `resumed` when a command resumes it, and `resolved` when its refinement stage ran again and left the issue unblocked. `issues` lists the blocked sub-issues of a parent's handoff. Values are percent-encoded. |
 | `<!-- ai-delivery paused since=<time> by=<login> reason=<text> -->` | milestone description | No new work starts for the milestone: `pause-check` skips the refinement, readiness, and orchestrate runs, `follow-up` does not dispatch them (nor count them), and `resume` refuses them. Remove the line to resume. |
 | `<!-- ai-delivery delivered run=<id> -->` | issue comment | The follow-up of this implement run already dispatched orchestrate after the issue was found delivered. |
 | `<!-- merge-decision review-requested=<login> -->` | pull request comment | Deduplicates the review request. |
+
+## Dispatch requests
+
+With `task-role-to-assume`, the `orchestrate` agent's token has `actions: read` only. The agent writes the implement
+runs it wants to `AI_TASK_DISPATCH_REQUEST_FILE`, `ai-task.yml` uploads that file as an artifact, and the follow-up job
+(in `publish-environment`, which never runs the agent or pull request code) runs `dispatch-requests` on it:
+
+```json
+{
+  "version": 1,
+  "dispatches": [
+    {
+      "workflow": "ai-implement.yml",
+      "ref": "main",
+      "inputs": { "issue": "12", "branch": "feature/m1-12-login", "base_branch": "release/m1", "requested_by": "octocat" }
+    }
+  ]
+}
+```
+
+The file is untrusted input and is never passed to a shell. It is rejected whole when it is over 64 KiB, not JSON, has
+other top-level keys, a `version` other than `1`, or more than 20 requests. Each request is rejected unless:
+
+- it has only `workflow`, `ref`, and `inputs`, and its inputs are only `issue`, `branch`, `base_branch`, and
+  `requested_by` (the first three required), all single-line strings (`issue` may be an integer);
+- `workflow` is the implement workflow (`implement-workflow`, else the profile's `Implement workflow`, else
+  `ai-implement.yml`) and `ref` is the repository's default branch, where that workflow lives;
+- `base_branch` starts like the profile's `Release branch template` (default `release/`), `branch` like its
+  `Feature branch template` (default `feature/`) and names the issue (`-<n>-`) when the template has `{n}`; both are
+  valid branch names, differ from each other and from the default branch, and exist; every request has the same
+  `base_branch`;
+- `issue` is an open issue (not a pull request) of the milestone, labeled `status:in-progress` (orchestrate moves it
+  there before it asks), and not already requested above in the file;
+- `requested_by`, when given, is a user login (the dispatch sends the flow's requester when it knows one);
+- the issue has fewer than `max-auto-dispatches` implement runs dispatched from requests (`implement#<issue>`
+  counter); at the limit it gets an `implement` handoff instead;
+- the milestone is not paused, and a slot is free: `max-parallel` (else the profile's `Max parallel`, else `3`, at most
+  `20`) minus the other `in-progress` issues of the milestone, in the order of the file.
+
+Summary lines name a request by its position and repeat only values that passed their checks.
 
 ## Stage callers
 
@@ -65,8 +107,8 @@ A handoff for the stage of the running workflow names that caller's own file (fr
 
 | Input | Default | Description |
 |---|---|---|
-| `command` | – (required) | `follow-up`, `handoff`, `resume`, `request-review`, or `pause-check`. |
-| `github-token` | – (required) | GitHub App token. `follow-up`: `actions` and `issues` write, `contents` and `pull-requests` read (`contents` reads the delivery profile and compares an `implement` task branch with its base; `issues` also reads the parent of a sub-issue). `handoff` and `request-review`: `pull-requests` write. `resume`: `actions`, `issues`, and `pull-requests` write. |
+| `command` | – (required) | `follow-up`, `handoff`, `resume`, `request-review`, `pause-check`, or `dispatch-requests`. |
+| `github-token` | – (required) | GitHub App token. `follow-up`: `actions` and `issues` write, `contents` and `pull-requests` read (`contents` reads the delivery profile and compares an `implement` task branch with its base; `issues` also reads the parent of a sub-issue). `handoff` and `request-review`: `pull-requests` write. `resume`: `actions`, `issues`, and `pull-requests` write. `dispatch-requests`: `actions` and `issues` write, `contents` read. |
 | `task` | `""` | Stage of `follow-up` (an `ai-task` task) or `handoff` (any stage, including `pr-fix`). |
 | `result` | `success` | `follow-up`: result of the stage job, `success`, `failure`, or `cancelled`. |
 | `milestone` | `""` | Milestone title. |
@@ -92,6 +134,10 @@ A handoff for the stage of the running workflow names that caller's own file (fr
 | `jira-base-url` | `""` | Links the Jira ticket in business refinement handoffs. |
 | `required-approvals` | `1` | `request-review`: approvals the pull request needs. |
 | `resume-label-stages` | `""` | `resume`: `label=stage` lines, for example `nfse:aguardando-resposta=business-refinement`. On an issue with no open handoff and no named stage, `/ai-resume` resumes the stage of the label the issue has and removes that label; `status:needs-business-refinement`, `status:needs-technical-refinement`, and the blocked statuses always name their stage. Labels naming different stages are ambiguous and ask for the stage. |
+| `request-file` | `""` | `dispatch-requests`: the request file of a task-mode `orchestrate` run. |
+| `request-id` | `""` | `dispatch-requests`: identity of the request file (the artifact name), stored on the milestone so a re-run never dispatches it twice; empty uses the run ID. |
+| `implement-workflow` | `""` | `dispatch-requests`: the only workflow a request may name; empty uses the profile, then `ai-implement.yml`. |
+| `max-parallel` | `""` | `dispatch-requests`: implement runs in progress per milestone; empty uses the profile, then `3`. |
 
 The scripts use Node.js (installed with actions/setup-node when the runner has none) and no dependencies. Run the
 tests with `node --test actions/ai-delivery/*.test.mjs`.

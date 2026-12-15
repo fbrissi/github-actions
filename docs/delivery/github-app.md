@@ -6,14 +6,14 @@ agent is scoped per task:
 | Task | Token permissions |
 |---|---|
 | `business-refinement`, `technical-refinement`, `readiness-review` | `contents: read`, `issues: write`, `pull-requests: read` |
-| `orchestrate` | `contents: write`, `issues: write`, `pull-requests: write`, `actions: write` |
+| `orchestrate` | `contents: write`, `issues: write`, `pull-requests: write`, `actions: write`; with `task-role-to-assume`, `actions: read` and `checks: read` instead ([dispatch requests](#task-mode-dispatch-requests)) |
 | `implement`, `issue-resolve`, `dependency-update` | `contents: write`, `issues: write`, `pull-requests: write` |
 | `issue-intake` | `contents: read`, `issues: write`, `pull-requests: read` |
 | any, with `project` | adds `organization-projects: write` |
 | any, with `app-token-permission-issue-fields: write` | adds `issue-fields: write` |
 | `implement`, `issue-resolve`, with `app-token-permission-workflows: write` | adds `workflows: write` |
 | any, with `app-token-repositories` | the same permissions in the listed repositories too |
-| follow-up job | `actions: write`, `contents: read` (the delivery profile), `issues: write`, `pull-requests: read`; with `project`, `organization-projects: write` |
+| follow-up job | `actions: write`, `contents: read` (the delivery profile and the requested branches), `issues: write`, `pull-requests: read`; with `project`, `organization-projects: write` |
 
 Organization issue field values (for example Priority, Effort, Start date, Target date) need the `issue-fields:
 write` token permission. Set `app-token-permission-issue-fields: write` when the profile uses issue fields and the
@@ -45,7 +45,7 @@ organization, each with the smallest permissions (`metadata: read` is always gra
 |---|---|---|---|
 | Reviewer | `code-review.yml`, `qa.yml` publish jobs | `contents: read`, `issues: write`, `pull-requests: write`, `checks: read` | apps secret |
 | Publisher | `pr-fix.yml` push, `merge-decision.yml` merge, stage dispatches, the gate, finish, follow-up, and handoff jobs | `contents: write`, `pull-requests: write`, `issues: write`, `actions: write` | apps secret |
-| Task | the agent job of `ai-task.yml` and `ai-complement.yml` (with `task-role-to-assume`) | `contents: write`, `issues: write`, `pull-requests: write`, `issue-fields: write`; organization `projects: write`. No `workflows`, no `actions` | task secret |
+| Task | the agent job of `ai-task.yml` and `ai-complement.yml` (with `task-role-to-assume`) | `contents: write`, `issues: write`, `pull-requests: write`, `issue-fields: write`, `actions: read`, `checks: read`; organization `projects: write`. No `workflows`, no `actions` write | task secret |
 | Branch updater | `branch-sync.yml`, `branch-update.yml` apply and resolve, release promotion | `contents: write`, `pull-requests: write`, `workflows: write` (the only App with it) | apps secret |
 | Secrets | `social-content-publish.yml` token rotation | `secrets: write` only | apps secret |
 
@@ -57,7 +57,28 @@ and secrets App keys, read only by publish jobs in `publish-environment` (`app-r
 App the workflow's publish jobs act as, and `task-client-id` (or the `TASK_APP_CLIENT_ID` variable) at the task App.
 Roles and trust: [Task App for the agents that write](../configuration.md#task-app-for-the-agents-that-write-task-role-to-assume).
 
-With the task App, the task token never asks for `actions` or `workflows`: `orchestrate` cannot dispatch the
-implementation runs itself, and `app-token-permission-workflows` is ignored for the agent. An agent misled by what it
-read can still use the task token (one hour, this repository) to write issues, pull requests, and branches; it can
-never merge, change workflows, dispatch runs, or reach another App's key.
+With the task App, the task token never asks for `actions` write or `workflows`, and `app-token-permission-workflows`
+is ignored for the agent. It reads with `actions: read` and `checks: read`: the `ai-complement` agent the CI runs, logs,
+and checks of its pull request, and `orchestrate` the runs and checks of the milestone. An agent misled by what it read
+can still use the task token (one hour, this repository) to write issues, pull requests, and branches; it can never
+merge, change workflows, dispatch runs, or reach another App's key.
+
+### Task mode dispatch requests
+
+`orchestrate` starts one implement run per ready issue. With the task App its token cannot dispatch, so the split is:
+
+1. The agent (task job, `task-environment`, task App) creates the task branch, moves the issue to `in-progress`, and
+   writes the run it wants to a request file instead of dispatching it. The task job uploads the file as an artifact
+   after a successful agent run.
+2. The follow-up job (`publish-environment`, publisher App with `actions: write`) never checks out code or runs the
+   agent. It downloads the file only after a successful task run, and the `ai-delivery` `dispatch-requests` command
+   reads it as data: each request must name the implement workflow on the default branch, only the `issue`, `branch`,
+   `base_branch`, and `requested_by` inputs, existing branches that follow the profile's branch templates, and an open
+   `in-progress` issue of the milestone, within `max-parallel` and the per-issue `max-auto-dispatches` loop guard
+   ([all the checks](../../actions/ai-delivery/README.md#dispatch-requests)).
+
+The trust boundary is the request file: whatever the agent was led to write, the publisher token dispatches at most
+`max-parallel` runs of the implement workflow, on the default branch, for issues of the milestone being orchestrated,
+on branches of that milestone. Rejected requests are reported by position without their values, their issues go back
+to `ready`, and nothing in the file reaches a shell. Without `task-role-to-assume`, `orchestrate` dispatches the runs
+itself with `actions: write`, as before.

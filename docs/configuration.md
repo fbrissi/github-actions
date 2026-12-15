@@ -372,7 +372,9 @@ empty or equals `publish-environment` (case-insensitive). The other jobs of thes
 `publish-environment`. Without `task-role-to-assume`, the agent's token comes from the `AGENT_APP_PRIVATE_KEY` GitHub
 secret, as in v3.3.0, with a deprecation warning. Code in the agent's job can read the task key while the job runs, so
 give the task App only what [the task App](delivery/github-app.md#one-app-per-role) lists: no `workflows`, no
-`actions`, no merge.
+`actions` write, no merge. In this mode `orchestrate` writes the implement runs it wants to a request file, and the
+follow-up job in `publish-environment` checks and dispatches them
+([dispatch requests](delivery/github-app.md#task-mode-dispatch-requests)).
 
 Trust, per role (the `sub` claim, or its immutable-ID form when the repository's OIDC subject template uses
 `repository_owner_id` and `repository_id`):
