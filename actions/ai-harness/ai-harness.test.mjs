@@ -228,6 +228,43 @@ describe('run.sh', () => {
     assert.equal(result.status, 1);
     assert.match(result.stdout, /Invalid agent name/);
   });
+
+  // The agent could otherwise mint a GitHub OIDC token and assume the job's AWS role.
+  it('runs the harness without the OIDC token request variables', () => {
+    write(join(bin, 'opencode'), '#!/usr/bin/env bash\necho "oidc=[${ACTIONS_ID_TOKEN_REQUEST_URL:-}${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}]"\n', 0o755);
+    const result = run('run.sh', base('opencode', { ACTIONS_ID_TOKEN_REQUEST_URL: 'https://token', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'secret' }));
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(readFileSync(output(), 'utf8'), /^oidc=\[\]$/m);
+  });
+
+  it('with an outbox, tells the agent GitHub is read-only and queues its requests with ai-outbox', () => {
+    const outbox = join(root, 'outbox');
+    write(join(bin, 'opencode'), [
+      '#!/usr/bin/env bash',
+      'printf "%s\\n" "${@: -1}"',
+      'printf \'{"body":"done"}\' | ai-outbox post /repos/octo/app/issues/12/comments -',
+      'ai-outbox GET repos/octo/app/issues/12 || echo refused-get',
+      'printf \'[1]\' | ai-outbox POST repos/octo/app/issues/12/comments - || echo refused-array',
+      ''
+    ].join('\n'), 0o755);
+    const result = run('run.sh', base('opencode', { AI_OUTBOX_DIR: outbox, GH_REPO: 'octo/app' }));
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const text = readFileSync(output(), 'utf8');
+    assert.match(text, /^do it\n\nGitHub is read-only in this run/m);
+    assert.match(text, /ai-outbox POST repos\/octo\/app\/pulls\/12\/reviews review\.json/);
+    assert.match(text, /refused-get/);
+    assert.match(text, /refused-array/);
+    assert.deepEqual(JSON.parse(readFileSync(join(outbox, '0001.json'), 'utf8')), { method: 'POST', path: 'repos/octo/app/issues/12/comments', body: { body: 'done' } });
+    assert.ok(!existsSync(join(outbox, '0002.json')));
+  });
+});
+
+describe('Export OpenCode session step', () => {
+  it('runs only when export-session is true, so the transcript never reaches a public log by default', () => {
+    const text = readFileSync(join(here, 'action.yml'), 'utf8');
+    assert.match(text, /\n {2}export-session:\n(?: {4}.*\n)*? {4}default: "false"\n/);
+    assert.match(text, /- name: Export OpenCode session\n {6}if: \$\{\{ [^\n]*inputs\.export-session == 'true' \}\}\n/);
+  });
 });
 
 describe('run.sh credentials', () => {

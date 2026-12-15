@@ -1,0 +1,210 @@
+name: AI Publish
+description: >-
+  Keeps GitHub App keys out of the jobs that run an AI agent or pull request code. `prepare` (in a trusted job) hands
+  the agent what its read-only token cannot read: the repository as a git bundle, the issues a pull request closes, and
+  the logs of failed checks. `checkout` (in the agent's job) checks that bundle out. `collect` (in the agent's job, after
+  it ran) uploads the GitHub requests the agent queued with `ai-outbox`, its new commits, and its output. `publish` (in a
+  trusted job that never runs the agent or pull request code) validates all of it, pushes the commits, and sends the
+  allowed requests with a GitHub App token.
+author: Filipe Bojikian Rissi
+
+inputs:
+  command:
+    description: "`prepare`, `checkout`, `collect`, or `publish`."
+    required: true
+  artifact:
+    description: Name of the artifact `prepare` and `collect` upload and `checkout` and `publish` download. Unique per run attempt.
+    required: true
+  github-token:
+    description: "`prepare`: token that reads the repository, issues, and check logs. `publish`: GitHub App installation token that pushes and sends the requests."
+    required: false
+    default: ""
+  refs:
+    description: "`prepare`: whitespace-separated branches bundled into the artifact. `checkout`: the branch to check out (the first `prepare` branch when empty)."
+    required: false
+    default: ""
+  pr-number:
+    description: "`prepare`: pull request whose closing issues are exported. `publish`: pull request the requests may target (`{pr}` in `allow`) and whose head must still be `head-sha`."
+    required: false
+    default: ""
+  closing-issues:
+    description: "`prepare`: `true` writes the issues the pull request closes (and their parent issues) to `issues/<number>.md`."
+    required: false
+    default: "false"
+  failed-logs-sha:
+    description: "`prepare`: commit whose failed GitHub Actions check runs have their log (last 200 KB each) written to `ci-logs/`."
+    required: false
+    default: ""
+  outbox:
+    description: "`collect`: directory the agent queued requests in (the `github-outbox` of `ai-harness`)."
+    required: false
+    default: ""
+  start-sha:
+    description: "`collect`: commit the agent started from; the commits after it are bundled. `publish`: the push branch must still point to it, and the bundled head must contain it."
+    required: false
+    default: ""
+  files:
+    description: "`collect`: newline-separated files copied to `files/` in the artifact (for example the harness output), at most 1 MB each."
+    required: false
+    default: ""
+  head-sha:
+    description: "`publish`: with `pr-number`, the pull request head must still be this commit, or nothing is published. Also `{head}` in `allow`."
+    required: false
+    default: ""
+  push-branch:
+    description: "`publish`: branch the bundled commits are pushed to (never forced). Empty refuses any bundled commit."
+    required: false
+    default: ""
+  base-sha:
+    description: "`publish`: base commit; a workflow file the commits change is accepted when it is identical in this commit (it came from a merge of the base), and the `base-merged` output says whether the pushed head contains it."
+    required: false
+    default: ""
+  allow-workflow-changes:
+    description: "`publish`: `true` lets the commits change `.github/workflows/**` (GitHub still needs the token's `workflows` permission)."
+    required: false
+    default: "false"
+  allow:
+    description: >-
+      `publish`: one allowed request per line, `METHOD path [field=value | !field ...]`. In the path, `{repo}`, `{pr}`, and
+      `{head}` are this run's values and `{id}` is any number; `field=value` pins a body field (a different value is
+      refused, a missing one is set) and `!field` refuses a body with that field. `POST graphql mutation=a,b` allows
+      GraphQL mutations whose fields are all in the list. A queued request no line allows fails the publish before any write.
+    required: false
+    default: ""
+  max-requests:
+    description: "`publish`: most requests sent; more fail the publish before any write."
+    required: false
+    default: "30"
+
+outputs:
+  dir:
+    description: "`checkout` and `publish`: directory with the downloaded artifact (`files/`, `issues/`, `ci-logs/`)."
+    value: ${{ steps.dir.outputs.dir }}
+  commits:
+    description: "`collect`: number of commits bundled after `start-sha`."
+    value: ${{ steps.collect.outputs.commits }}
+  pushed-sha:
+    description: "`publish`: commit pushed to `push-branch`; empty when nothing was pushed."
+    value: ${{ steps.publish.outputs.pushed-sha }}
+  base-merged:
+    description: "`publish`: `true` or `false` with `base-sha` and a push, whether the pushed head contains `base-sha`."
+    value: ${{ steps.publish.outputs.base-merged }}
+  requests:
+    description: "`publish`: number of requests sent."
+    value: ${{ steps.publish.outputs.requests }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check the command
+      id: dir
+      shell: bash
+      env:
+        AI_PUBLISH_COMMAND: ${{ inputs.command }}
+        AI_PUBLISH_ARTIFACT: ${{ inputs.artifact }}
+      run: |
+        set -euo pipefail
+        case "$AI_PUBLISH_COMMAND" in
+          prepare | checkout | collect | publish) ;;
+          *)
+            echo "::error::Unsupported command '${AI_PUBLISH_COMMAND}'. Use prepare, checkout, collect, or publish."
+            exit 1
+            ;;
+        esac
+        if ! [[ "$AI_PUBLISH_ARTIFACT" =~ ^[A-Za-z0-9._-]+$ ]]; then
+          echo "::error::Invalid artifact name '${AI_PUBLISH_ARTIFACT}'."
+          exit 1
+        fi
+        dir="$RUNNER_TEMP/ai-publish-${AI_PUBLISH_COMMAND}"
+        rm -rf "$dir"
+        mkdir -p "$dir"
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+    - name: Check Node
+      id: node
+      if: ${{ inputs.command == 'prepare' || inputs.command == 'publish' }}
+      shell: bash
+      run: |
+        if command -v node >/dev/null 2>&1; then
+          echo 'setup=false' >> "$GITHUB_OUTPUT"
+        else
+          echo 'setup=true' >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Setup Node
+      if: ${{ steps.node.outputs.setup == 'true' }}
+      uses: actions/setup-node@v7
+      with:
+        node-version: 24
+
+    - name: Prepare the agent context
+      if: ${{ inputs.command == 'prepare' }}
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        AI_PUBLISH_DIR: ${{ steps.dir.outputs.dir }}
+        AI_PUBLISH_REFS: ${{ inputs.refs }}
+        AI_PUBLISH_PR_NUMBER: ${{ inputs.pr-number }}
+        AI_PUBLISH_CLOSING_ISSUES: ${{ inputs.closing-issues }}
+        AI_PUBLISH_FAILED_LOGS_SHA: ${{ inputs.failed-logs-sha }}
+      run: |
+        set -euo pipefail
+        bash "$GITHUB_ACTION_PATH/bundle.sh"
+        node "$GITHUB_ACTION_PATH/main.mjs" prepare
+
+    - name: Collect the agent result
+      id: collect
+      if: ${{ inputs.command == 'collect' }}
+      shell: bash
+      env:
+        AI_PUBLISH_DIR: ${{ steps.dir.outputs.dir }}
+        AI_PUBLISH_OUTBOX: ${{ inputs.outbox }}
+        AI_PUBLISH_START_SHA: ${{ inputs.start-sha }}
+        AI_PUBLISH_FILES: ${{ inputs.files }}
+      run: bash "$GITHUB_ACTION_PATH/collect.sh"
+
+    - name: Upload the ${{ inputs.command == 'prepare' && 'agent context' || 'agent result' }}
+      if: ${{ inputs.command == 'prepare' || inputs.command == 'collect' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ steps.dir.outputs.dir }}
+        if-no-files-found: error
+        include-hidden-files: true
+        retention-days: 1
+
+    - name: Download the ${{ inputs.command == 'checkout' && 'agent context' || 'agent result' }}
+      if: ${{ inputs.command == 'checkout' || inputs.command == 'publish' }}
+      uses: actions/download-artifact@v8
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ steps.dir.outputs.dir }}
+
+    - name: Check out the bundled repository
+      if: ${{ inputs.command == 'checkout' }}
+      shell: bash
+      env:
+        AI_PUBLISH_DIR: ${{ steps.dir.outputs.dir }}
+        AI_PUBLISH_REF: ${{ inputs.refs }}
+      run: bash "$GITHUB_ACTION_PATH/checkout.sh"
+
+    - name: Publish the agent result
+      id: publish
+      if: ${{ inputs.command == 'publish' }}
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        AI_PUBLISH_DIR: ${{ steps.dir.outputs.dir }}
+        AI_PUBLISH_ALLOW: ${{ inputs.allow }}
+        AI_PUBLISH_PR_NUMBER: ${{ inputs.pr-number }}
+        AI_PUBLISH_HEAD_SHA: ${{ inputs.head-sha }}
+        AI_PUBLISH_START_SHA: ${{ inputs.start-sha }}
+        AI_PUBLISH_PUSH_BRANCH: ${{ inputs.push-branch }}
+        AI_PUBLISH_BASE_SHA: ${{ inputs.base-sha }}
+        AI_PUBLISH_ALLOW_WORKFLOW_CHANGES: ${{ inputs.allow-workflow-changes }}
+        AI_PUBLISH_MAX_REQUESTS: ${{ inputs.max-requests }}
+      run: node "$GITHUB_ACTION_PATH/main.mjs" publish
+
+branding:
+  icon: send
+  color: purple
