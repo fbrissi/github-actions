@@ -153,8 +153,8 @@ jobs:
 Keep one JSON secret per organization (or per repository), with keys named exactly like that organization's GitHub
 secrets, for example:
 
-- `ci/fbrissi`: `AGENT_APP_PRIVATE_KEY`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPEN_AI_TOKEN`.
-- `ci/oliblish-dev`: `AGENT_APP_PRIVATE_KEY`, `AUTO_MERGE_APP_PRIVATE_KEY`, `BRANCH_UPDATE_APP_PRIVATE_KEY`,
+- `ci/<organization-a>`: `AGENT_APP_PRIVATE_KEY`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPEN_AI_TOKEN`.
+- `ci/<organization-b>`: `AGENT_APP_PRIVATE_KEY`, `AUTO_MERGE_APP_PRIVATE_KEY`, `BRANCH_UPDATE_APP_PRIVATE_KEY`,
   `SECRETS_APP_PRIVATE_KEY`, and the model tokens.
 
 A caller that feeds a different organization secret into a workflow secret today, such as
@@ -176,7 +176,7 @@ jobs:
     with:
       pr-number: ${{ inputs.pr_number }}
       aws-role-to-assume: ${{ vars.AI_SECRETS_ROLE_ARN }}
-      secrets-id: ci/oliblish-dev
+      secrets-id: ci/<organization-b>
       secrets-map: |
         AGENT_APP_PRIVATE_KEY=AUTO_MERGE_APP_PRIVATE_KEY
 
@@ -189,7 +189,7 @@ jobs:
     with:
       target: release/1.2
       aws-role-to-assume: ${{ vars.AI_SECRETS_ROLE_ARN }}
-      secrets-id: ci/oliblish-dev
+      secrets-id: ci/<organization-b>
       secrets-map: |
         APPLY_APP_PRIVATE_KEY=BRANCH_UPDATE_APP_PRIVATE_KEY
 ```
