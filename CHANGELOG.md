@@ -6,6 +6,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.5.0
+
+### Added
+
+- **terraform:** a `terraform` merge-gate commit status on every same-repository pull request head, so a pull request
+  merges only after its Terraform changes are applied: `success` "No Terraform root changed" when no root changed,
+  `pending` "Planning" while plans run, then (new `Terraform / gate plan` job) `failure` "Plan failed: <roots>",
+  `success` "No changes", or `pending` "Apply required: comment /apply"; after `/apply` (new `Terraform / gate apply`
+  job) `success` "Applied: <roots>" once every root with changes is applied after its latest plan, `failure` "Apply
+  failed: <roots>", or `pending` with the roots left. A new push starts over. The per-root `terraform/plan/<root>` and
+  `terraform/apply/<root>` statuses are unchanged. New `gate` command of `terraform-pr` computes it from the head's
+  statuses. See [Merge gate](docs/workflows/terraform.md#merge-gate).
+- **terraform:** `/apply` waits for the other checks of the head: it is refused, with the names (up to ten), while a
+  check run is queued, in progress, or concluded `failure`, `timed_out`, `cancelled`, `action_required`,
+  `startup_failure`, or `stale`, or while a commit status is `pending`, `failure`, or `error`. This workflow's own
+  checks and statuses never count. New inputs `require-green-checks` (default `"true"`; `"false"` turns the gate off)
+  and `ignored-checks` (regular expressions of check run names and status contexts to skip). Without read access to
+  check runs (private repositories; the workflow does not ask for `checks: read`), only statuses are checked and the
+  reply says so. `/plan` and `/unlock` are not gated. See [Checks gate](docs/workflows/terraform.md#checks-gate).
+
+### Changed
+
+- **terraform:** plan and "Plan to apply" comments show the output in a `diff` fence with Terraform's change markers
+  moved to column 0 (`~`, `-/+`, and `+/-` as `!`), so GitHub colors additions, deletions, and changes. Apply and
+  unlock output stays `text`. Redaction still runs first and the fence still cannot be closed by the output.
+
+### Migrating
+
+No caller change is needed: permissions are the same. To block merges until applied, require the `terraform` status
+in the branch ruleset (fork pull requests never get it). Set `require-green-checks: "false"` to keep the v3.4.0
+`/apply` behavior, or list checks that must not block it in `ignored-checks`.
+
 ## v3.4.0
 
 ### Security

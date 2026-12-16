@@ -12,6 +12,7 @@ in GitHub.
 | State lock | S3 native lock file (`use_lockfile`); `/unlock <root> <lock-id>` force-unlocks. |
 | Confirm & Apply | `/apply` comment, optionally behind environment reviewers. A check job first verifies the saved plan's SHA-256 against the hash the plan job published and posts `terraform show` of that file ("Plan to apply"), so reviewers approve the file itself; the apply verifies the hash again and Terraform refuses the plan if the state changed since. |
 | Run history | Apply comments and the `terraform/apply/<root>` status on the commit. |
+| Merge only after apply | The `terraform` commit status of the head: green only when nothing needs applying. Require it in the ruleset. |
 
 ## Caller
 
@@ -63,7 +64,7 @@ gets a reply with the reason.
 | Command | What it does |
 |---|---|
 | `/plan [root...]` | Plans the named roots, or the roots the pull request changes, on the current head. |
-| `/apply [root...]` | Applies the saved plans of the current head: the named roots (each needs a successful `terraform/plan/<root>` status on the head), or every root whose plan has changes and that was not applied on the head since its last plan (a successful apply deletes the saved plan). Needs `required-approvals` approvals of the head commit by people with write access, and a head that is not behind the base branch (otherwise the plan could revert what another pull request applied). Runs in the environment `<environment-prefix><root>`; the job checks again that the head did not move while it waited. |
+| `/apply [root...]` | Applies the saved plans of the current head: the named roots (each needs a successful `terraform/plan/<root>` status on the head), or every root whose plan has changes and that was not applied on the head since its last plan (a successful apply deletes the saved plan). Needs `required-approvals` approvals of the head commit by people with write access, a head that is not behind the base branch (otherwise the plan could revert what another pull request applied), and, with `require-green-checks` (default), the other checks of the head green (see [Checks gate](#checks-gate)). Runs in the environment `<environment-prefix><root>`; the job checks again that the head did not move while it waited. |
 | `/unlock <root> <lock-id>` | `terraform force-unlock` with the lock ID from the error, in the same environment as `/apply`. It skips the approval and head gates, so it runs the root of the default branch (never the pull request's code) without the apply secret; a root that exists only in the pull request is unlocked after the merge, or locally. |
 
 `/apply` of several roots waits for the check of every root: if one check fails, no root is applied and the others
@@ -72,7 +73,46 @@ keep the `Queued` apply status; fix the failing root (usually `/plan` again) and
 A push after a plan makes `/apply` fail until the new head is planned (the push plans it). An apply that ran while
 another pull request was planned makes that plan stale; Terraform refuses it and `/plan` refreshes it.
 
-Make `terraform/apply/<root>` a required status if pull requests must not merge before they are applied.
+## Merge gate
+
+Every same-repository pull request head gets one commit status, `terraform`, that says whether it may merge. Require
+`terraform` in the branch ruleset (Require status checks to pass) so a pull request merges only after its Terraform
+changes are applied:
+
+1. A push plans the changed roots: `terraform` is `pending` "Planning". A head that changes no root gets `success`
+   "No Terraform root changed" at once.
+2. After the plans: `failure` "Plan failed: <roots>" if a plan failed; `success` "No changes" if no plan has changes;
+   otherwise `pending` "Apply required: comment /apply", which blocks the merge.
+3. `/apply`, then after the applies: `success` "Applied: <roots>" once every root with changes on the head has a
+   successful `terraform/apply/<root>` newer than its `terraform/plan/<root>` (roots whose plan has no changes count as
+   done); `failure` "Apply failed: <roots>" if an apply failed; otherwise `pending` "Apply required: <roots left>".
+4. Merge. A new push plans again, so the new head starts over at step 1.
+
+The gate counts every root with a plan status on the head, so `/plan <root>` cannot hide another root's failed plan
+or missing apply. Fork pull requests are not planned and never get `terraform`, so a required `terraform` blocks them;
+merge those through a same-repository branch. The per-root `terraform/plan/<root>` and `terraform/apply/<root>`
+statuses stay as before.
+
+## Checks gate
+
+With `require-green-checks: "true"` (default), `/apply` is refused while another check of the head is not green, and
+the reply lists up to ten of them:
+
+- a check run that is not completed (queued or in progress), or that concluded `failure`, `timed_out`, `cancelled`,
+  `action_required`, `startup_failure`, or `stale` (`success`, `neutral`, and `skipped` pass);
+- a commit status whose latest state is `pending`, `failure`, or `error`.
+
+This workflow's own checks never count: the statuses `terraform`, `terraform/plan/<root>`, and
+`terraform/apply/<root>`, and the check runs of its jobs (`Terraform / context`, `Terraform / plan <root>`,
+`Terraform / check <root>`, `Terraform / apply <root>`, `Terraform / unlock <root>`, `Terraform / gate plan`,
+`Terraform / gate apply`, whatever the caller's job prefix). Add other checks to ignore to `ignored-checks`
+(regular expressions matched against check run names and status contexts, one per line or comma separated), or turn
+the gate off with `require-green-checks: "false"`. `/plan` and `/unlock` are not gated.
+
+The context job does not ask for `checks: read`: a reusable workflow cannot get a permission its caller does not
+grant, and asking for one the caller does not grant fails the whole run, so asking for it would break existing
+callers. Check runs of public repositories are readable without it. When the token cannot read check runs (a private
+repository), the gate checks commit statuses only and says so in the `/apply` reply and the job log.
 
 ## Inputs
 
@@ -89,6 +129,8 @@ Make `terraform/apply/<root>` a required status if pull requests must not merge 
 | `apply-env-secret-id` | `TF_APPLY_ENV_SECRET_ID` | Same, for applies and unlocks. |
 | `always-plan-pattern` | `^(\.github/workflows/\|\.terraform-version$)` | A changed file that matches plans every root. |
 | `required-approvals` | `0` | Approvals `/apply` needs: latest review per person, of the head commit, by people with write access (bots excluded). |
+| `require-green-checks` | `true` | `/apply` waits for the other checks of the head to be green ([Checks gate](#checks-gate)); `false` turns it off. |
+| `ignored-checks` | empty | Regular expressions, one per line or comma separated, of check run names and status contexts the checks gate ignores. |
 | `environment-prefix` | `terraform-` | Applies and unlocks run in `<prefix><root>`. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 
