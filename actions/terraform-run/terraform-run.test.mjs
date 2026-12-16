@@ -23,7 +23,7 @@ case "$cmd" in
     for arg in "$@"; do case "$arg" in -out=*) printf '%s' "$FAKE_PLAN_CONTENT" >"\${arg#-out=}" ;; esac; done
     echo "PLAN STDOUT"; exit "\${FAKE_PLAN_EXIT:-2}" ;;
   show)
-    if [ "$1" = -json ]; then echo "$FAKE_SHOW_JSON"; else echo "SHOW OF: $(cat "\${@: -1}")"; fi ;;
+    if [ "$1" = -json ]; then echo "$FAKE_SHOW_JSON"; else printf '\\033[32mSHOW OF:\\033[0m %s\\n' "$(cat "\${@: -1}")"; fi ;;
   apply) echo "APPLIED: $(cat "\${@: -1}")" ;;
   *) echo "$cmd ok" ;;
 esac
@@ -120,6 +120,9 @@ describe('terraform.sh plan', () => {
     assert.match(log(), /-backend-config=use_lockfile=true/);
     assert.match(result.text, /SHOW OF: PLAN-BYTES/);
     assert.doesNotMatch(result.text, /PLAN STDOUT/);
+    assert.doesNotMatch(result.text, /\u001b\[/, 'the comment text has no ANSI codes');
+    assert.match(result.stderr, /\u001b\[32mSHOW OF:/, 'the job log keeps Terraform colors');
+    assert.doesNotMatch(log(), /-no-color/);
     assert.deepEqual(JSON.parse(readFileSync(result.outputs['summary-file'], 'utf8')), { add: 2, change: 0, destroy: 0, replace: 1, imports: 1, forget: 1, outputs: 1 });
     assert.equal(existsSync(join(dir, 'temp/terraform-org.tfplan')), false);
   });
@@ -219,7 +222,7 @@ describe('terraform.sh guards', () => {
     assert.doesNotMatch(log(), /force-unlock/);
     const result = run('terraform.sh', { TF_RUN_MODE: 'unlock', TF_RUN_LOCK_ID: '1b2c-3d' });
     assert.equal(result.status, 0, result.stderr);
-    assert.match(log(), /terraform force-unlock -no-color -force 1b2c-3d/);
+    assert.match(log(), /terraform force-unlock -force 1b2c-3d/);
   });
 
   it('rejects an unknown mode', () => {
