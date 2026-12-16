@@ -10,7 +10,7 @@ import { createClient } from '../ai-delivery/github.mjs';
 const NAMES = [
   'command', 'roots', 'always-plan-pattern', 'required-approvals', 'pr-number', 'sha', 'root', 'kind', 'outcome',
   'text-file', 'summary-file', 'body-file', 'marker', 'state', 'description', 'context', 'output-file', 'max-chars',
-  'plan-sha256'
+  'plan-sha256', 'ignored-checks', 'require-green-checks'
 ];
 
 export const envName = (name) => `TERRAFORM_PR_${name.toUpperCase().replaceAll('-', '_')}`;
@@ -22,6 +22,10 @@ const COMMAND = /^\/(plan|apply|unlock)(?:[ \t]+(.*))?$/;
 export const PLAN_CONTEXT = (root) => `terraform/plan/${root}`;
 export const APPLY_CONTEXT = (root) => `terraform/apply/${root}`;
 export const NO_CHANGES = 'No changes';
+// The merge gate: one status per head that turns green only when no root changed, every plan has no changes, or every
+// root with changes was applied on the head. Repositories require it in their ruleset.
+export const GATE_CONTEXT = 'terraform';
+export const NO_ROOT_CHANGED = 'No Terraform root changed';
 const DEFAULT_MAX_CHARS = 60000;
 
 export function readContext(env = process.env) {
@@ -137,7 +141,7 @@ export async function context(ctx, api, event) {
     if (!['opened', 'synchronize', 'reopened', 'ready_for_review'].includes(event.action)) return skip(`pull_request ${event.action} does not plan.`);
     if (!sameRepo(pr)) return skip('Pull requests from forks are not planned.');
     const selected = changedRoots(roots, await prFiles(api, ctx.repo, pr.number), ctx['always-plan-pattern']);
-    if (selected.length === 0) return skip('No Terraform root changed.');
+    if (selected.length === 0) return { ...skip('No Terraform root changed.'), gate: { sha: pr.head.sha, state: 'success', description: NO_ROOT_CHANGED } };
     return { outputs: output('plan', selected, pr.number, pr.head.sha), queue: { kind: 'plan', roots: selected, sha: pr.head.sha }, summary: [`plan: ${selected.map((root) => root.name).join(', ')}`] };
   }
   if (ctx.eventName !== 'issue_comment') return skip(`${ctx.eventName} is not handled.`);
@@ -178,6 +182,8 @@ export async function context(ctx, api, event) {
   const behind = await behindBy(api, ctx.repo, pr);
   if (behind > 0) return reject(`the head is ${behind} commit(s) behind \`${pr.base.ref}\`; update the branch (the push plans it again) so the plan cannot revert what \`${pr.base.ref}\` already applied.`);
   const statuses = latestStatuses(await api.paginate(`/repos/${ctx.repo}/commits/${sha}/statuses`));
+  const checks = await checksGate(ctx, api, sha, statuses);
+  if (checks.reason) return reject(checks.reason);
   const planned = (root) => statuses.get(PLAN_CONTEXT(root.name));
   // An apply deletes its saved plan, so a root already applied on this head is never applied again from it.
   // A newer plan of the same head re-opens it.
@@ -199,7 +205,133 @@ export async function context(ctx, api, event) {
   const unhashed = selected.filter((root) => !planHash(planned(root)));
   if (unhashed.length) return reject(`the plan status of ${unhashed.map((root) => `\`${root.name}\``).join(', ')} has no plan hash; run \`/plan\` again.`);
   const withHash = selected.map((root) => ({ ...root, 'plan-sha256': planHash(planned(root)) }));
-  return { outputs: output('apply', withHash, pr.number, sha), queue: { kind: 'apply', roots: selected, sha }, reply: `Terraform: applying ${selected.map((root) => `\`${root.name}\``).join(', ')} from the plan of \`${sha.slice(0, 7)}\` (queued behind other runs of the same root). ${ctx.runUrl}` };
+  const note = checks.note ? ` ${checks.note}` : '';
+  return {
+    outputs: output('apply', withHash, pr.number, sha), queue: { kind: 'apply', roots: selected, sha },
+    reply: `Terraform: applying ${selected.map((root) => `\`${root.name}\``).join(', ')} from the plan of \`${sha.slice(0, 7)}\` (queued behind other runs of the same root).${note} ${ctx.runUrl}`,
+    summary: checks.note ? [checks.note] : undefined
+  };
+}
+
+// Check runs and statuses of this workflow: its jobs (callers prefix the names, and GitHub shows the
+// `${{ matrix.root.name }}` placeholder for skipped matrix jobs) and its commit statuses.
+const OWN_CHECK_RUN = /(?:^|\s\/\s)Terraform \/ (?:context|(?:plan|check|apply|unlock|gate) .+)$/;
+const OWN_STATUS = /^terraform(?:\/(?:plan|apply)\/.+)?$/;
+const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
+const MAX_LISTED = 10;
+
+export const enabled = (value) => !/^(?:false|0|no|off)$/i.test(String(value ?? '').trim());
+
+// `ignored-checks`: regular expressions separated by newlines or commas.
+export function parseIgnored(raw = '') {
+  return String(raw).split(/[\n,]/).map((item) => item.trim()).filter(Boolean).map((source) => {
+    try {
+      return new RegExp(source);
+    } catch (error) {
+      throw new Error(`ignored-checks has an invalid regular expression \`${source}\`: ${error.message}`);
+    }
+  });
+}
+
+// Check runs and latest statuses of the head that are not green, without this workflow's own.
+export function blockingChecks(checkRuns, statuses, ignored = []) {
+  const skipped = (name, own) => own.test(name) || ignored.some((pattern) => pattern.test(name));
+  const running = [];
+  const failed = [];
+  for (const run of checkRuns) {
+    if (skipped(run.name ?? '', OWN_CHECK_RUN)) continue;
+    if (run.status !== 'completed') running.push(run.name);
+    else if (FAILED_CONCLUSIONS.has(run.conclusion)) failed.push(run.name);
+  }
+  for (const status of statuses.values()) {
+    if (skipped(status.context ?? '', OWN_STATUS)) continue;
+    if (status.state === 'pending') running.push(status.context);
+    else if (['failure', 'error'].includes(status.state)) failed.push(status.context);
+  }
+  return { running, failed };
+}
+
+// Every check run of a commit (the endpoint returns an object, so the shared paginate does not apply).
+async function listCheckRuns(api, repo, sha) {
+  const runs = [];
+  for (let page = 1; ; page += 1) {
+    const { data } = await api.request('GET', `/repos/${repo}/commits/${sha}/check-runs?per_page=100&page=${page}`);
+    const items = Array.isArray(data?.check_runs) ? data.check_runs : [];
+    runs.push(...items);
+    if (items.length < 100 || runs.length >= Number(data?.total_count ?? 0)) return runs;
+  }
+}
+
+const listNames = (names) => {
+  const shown = names.slice(0, MAX_LISTED).map((name) => `\`${name}\``).join(', ');
+  return names.length > MAX_LISTED ? `${shown} and ${names.length - MAX_LISTED} more` : shown;
+};
+
+// `/apply` waits for the other checks of the head: a check run that is not completed or did not pass, or a
+// failing or pending status, refuses it. Without read access to check runs (403), only statuses are checked.
+async function checksGate(ctx, api, sha, statuses) {
+  if (!enabled(ctx['require-green-checks'])) return {};
+  let ignored;
+  try {
+    ignored = parseIgnored(ctx['ignored-checks']);
+  } catch (error) {
+    return { reason: error.message };
+  }
+  let checkRuns = [];
+  let note = '';
+  try {
+    checkRuns = await listCheckRuns(api, ctx.repo, sha);
+  } catch (error) {
+    if (error.status !== 403) throw error;
+    note = 'Check runs were not verified (the token cannot read checks); only commit statuses were.';
+  }
+  const { running, failed } = blockingChecks(checkRuns, statuses, ignored);
+  if (!running.length && !failed.length) return { note };
+  const parts = [];
+  if (failed.length) parts.push(`failed: ${listNames(failed)}`);
+  if (running.length) parts.push(`still running: ${listNames(running)}`);
+  return { reason: `\`/apply\` needs the other checks of \`${sha.slice(0, 7)}\` to pass first; ${parts.join('; ')}.${note ? ` ${note}` : ''}` };
+}
+
+const rootList = (roots) => roots.map((root) => root.name).join(', ');
+
+// The merge gate of a head from its statuses: every root with a plan status on the head counts, so a `/plan` of
+// one root cannot hide another root's failed plan or pending apply. A root is done when its plan has no changes or
+// its latest apply succeeded after its latest plan (the rule `/apply` uses).
+export function gateState(roots, statuses) {
+  const plan = (root) => statuses.get(PLAN_CONTEXT(root.name));
+  const apply = (root) => statuses.get(APPLY_CONTEXT(root.name));
+  const afterPlan = (root) => apply(root) && String(apply(root).created_at ?? '') >= String(plan(root)?.created_at ?? '');
+  const planned = roots.filter(plan);
+  if (planned.length === 0) return { state: 'success', description: NO_ROOT_CHANGED };
+  const planFailed = planned.filter((root) => ['failure', 'error'].includes(plan(root).state));
+  if (planFailed.length) return { state: 'failure', description: `Plan failed: ${rootList(planFailed)}` };
+  const planning = planned.filter((root) => plan(root).state !== 'success');
+  if (planning.length) return { state: 'pending', description: `Planning: ${rootList(planning)}` };
+  const changed = planned.filter((root) => !String(plan(root).description ?? '').startsWith(NO_CHANGES));
+  const applyFailed = changed.filter((root) => afterPlan(root) && ['failure', 'error'].includes(apply(root).state));
+  if (applyFailed.length) return { state: 'failure', description: `Apply failed: ${rootList(applyFailed)}` };
+  const applied = changed.filter((root) => afterPlan(root) && apply(root).state === 'success');
+  const left = changed.filter((root) => !applied.includes(root));
+  if (left.length) {
+    return { state: 'pending', description: applied.length ? `Apply required: ${rootList(left)}` : 'Apply required: comment /apply' };
+  }
+  return { state: 'success', description: applied.length ? `Applied: ${rootList(applied)}` : NO_CHANGES };
+}
+
+// Sets the `terraform` merge gate of the head from its statuses (after the plan and after the apply jobs).
+export async function gate(ctx, api) {
+  if (!SHA.test(ctx.sha)) throw new Error(`Invalid sha: ${ctx.sha}`);
+  const roots = parseRoots(ctx.roots);
+  const result = gateState(roots, latestStatuses(await api.paginate(`/repos/${ctx.repo}/commits/${ctx.sha}/statuses`)));
+  await postGate(ctx, api, { sha: ctx.sha, ...result });
+  return { outputs: { state: result.state, description: result.description }, summary: [`${GATE_CONTEXT}: ${result.state} (${result.description})`] };
+}
+
+async function postGate(ctx, api, { sha, state, description }) {
+  await api.request('POST', `/repos/${ctx.repo}/statuses/${sha}`, {
+    state, context: GATE_CONTEXT, description: description.slice(0, 140), target_url: ctx.runUrl || undefined
+  });
 }
 
 // Marks each selected root as queued, so a run that concurrency drops before it starts stays visible as pending.
@@ -210,6 +342,7 @@ async function markQueued(ctx, api, queue) {
       state: 'pending', context: context(root.name), description: 'Queued', target_url: ctx.runUrl || undefined
     });
   }
+  if (queue.kind === 'plan') await postGate(ctx, api, { sha: queue.sha, state: 'pending', description: 'Planning' });
 }
 
 // Fails unless the pull request is still open with `sha` as its head (an apply may wait long for reviewers).
@@ -273,6 +406,20 @@ export function fenceFor(text) {
   return '`'.repeat(longest + 1);
 }
 
+// Terraform's change markers (`+`, `-`, `~`, `-/+`, `+/-`) moved to column 0 so a ```diff fence colors them; `~` and
+// the replacements become `!` (changed). The content keeps its column; `#` comments, `<=` reads, and other lines stay.
+const MARKER = /^( *)(-\/\+|\+\/-|[+~-])(?= |$)/;
+const DIFF_MARKS = { '+': '+', '-': '-', '~': '!', '-/+': '!', '+/-': '!' };
+export function diffMarkers(text) {
+  return text.split('\n').map((line) => {
+    const match = MARKER.exec(line);
+    if (!match) return line;
+    const width = match[1].length + match[2].length;
+    return `${DIFF_MARKS[match[2]]}${' '.repeat(width - 1)}${line.slice(width)}`;
+  }).join('\n');
+}
+
+const DIFF_KINDS = new Set(['plan', 'check']);
 const TITLES = { plan: 'Plan', check: 'Plan to apply', apply: 'Apply', unlock: 'Unlock' };
 const ICONS = { changes: '🟡', 'no-changes': '🟢', success: '🟢', failure: '🔴' };
 
@@ -280,7 +427,10 @@ const ICONS = { changes: '🟡', 'no-changes': '🟢', success: '🟢', failure:
 export function renderBody({ kind, root, outcome, text, summary, sha, runUrl, maxChars = DEFAULT_MAX_CHARS, marker = '', secrets = [], planSha256 = '' }) {
   const title = `${ICONS[outcome] ?? '⚪'} Terraform ${TITLES[kind] ?? kind}: \`${root}\``;
   const line = kind === 'plan' && outcome !== 'failure' ? summaryLine(summary) : outcome === 'failure' ? 'Failed' : kind === 'check' ? 'Saved plan verified; this is what the apply will run' : 'Succeeded';
-  let body = redact(text ?? '', secrets).replace(/\u001b\[[0-9;]*m/g, '').trim();
+  let body = redact(text ?? '', secrets).replace(/\u001b\[[0-9;]*m/g, '');
+  const language = DIFF_KINDS.has(kind) ? 'diff' : 'text';
+  if (language === 'diff') body = diffMarkers(body);
+  body = body.trim();
   const hash = planSha256 ? ` · plan \`sha256:${planSha256}\`` : '';
   const header = `${marker ? `${marker}\n` : ''}### ${title}\n\n**${line}** on \`${sha.slice(0, 7)}\`${hash}${runUrl ? ` · [run](${runUrl})` : ''}`;
   const footer = kind === 'plan' && outcome === 'changes'
@@ -293,7 +443,7 @@ export function renderBody({ kind, root, outcome, text, summary, sha, runUrl, ma
     note = `\n\n_Output truncated; the full output is in the [run](${runUrl})._`;
   }
   const fence = fenceFor(body);
-  const details = body ? `\n\n<details${outcome === 'failure' ? ' open' : ''}><summary>Output</summary>\n\n${fence}text\n${body}\n${fence}${note}\n</details>` : '';
+  const details = body ? `\n\n<details${outcome === 'failure' ? ' open' : ''}><summary>Output</summary>\n\n${fence}${language}\n${body}\n${fence}${note}\n</details>` : '';
   return `${header}${details}\n${footer}`.trimEnd() + '\n';
 }
 
@@ -351,6 +501,7 @@ export async function run(ctx, api, event) {
     case 'context': {
       const result = await context(ctx, api, event);
       if (result.queue) await markQueued(ctx, api, result.queue);
+      if (result.gate) await postGate(ctx, api, result.gate);
       if (result.reply && event?.issue?.number) {
         await api.request('POST', `/repos/${ctx.repo}/issues/${event.issue.number}/comments`, { body: result.reply });
       }
@@ -360,6 +511,7 @@ export async function run(ctx, api, event) {
     case 'comment': return comment(ctx, api);
     case 'status': return status(ctx, api);
     case 'verify-head': return verifyHead(ctx, api);
+    case 'gate': return gate(ctx, api);
     default: throw new Error(`Unknown command: ${ctx.command}`);
   }
 }

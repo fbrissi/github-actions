@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
-  approvers, changedRoots, comment, context, fenceFor, knownSecrets, latestStatuses, markerFor, parseCommand, parseRoots,
-  planHash, redact, render, renderBody, run, status, summaryLine, verifyHead
+  approvers, blockingChecks, changedRoots, comment, context, diffMarkers, enabled, fenceFor, gate, gateState, knownSecrets,
+  latestStatuses, markerFor, parseCommand, parseIgnored, parseRoots, planHash, redact, render, renderBody, run, status,
+  summaryLine, verifyHead
 } from './main.mjs';
 
 const REPO = 'octo/infra';
@@ -38,7 +39,8 @@ const pr = (overrides = {}) => ({
 });
 const ctxFor = (eventName, overrides = {}) => ({ repo: REPO, eventName, roots: ROOTS, 'always-plan-pattern': '^\\.github/workflows/', 'required-approvals': '0', runUrl: 'https://run', ...overrides });
 const commentEvent = (body, user = { login: 'filipe', type: 'User' }) => ({ action: 'created', issue: { number: 7, pull_request: {} }, comment: { body, user } });
-const routes = ({ role = 'write', roles = {}, files = ['org/main.tf'], statuses = [], reviews = [], pull = pr(), behind = 0 } = {}) => [
+const routes = ({ role = 'write', roles = {}, files = ['org/main.tf'], statuses = [], reviews = [], pull = pr(), behind = 0, checkRuns = [] } = {}) => [
+  ['GET', /\/commits\/[0-9a-f]{40}\/check-runs/, { total_count: checkRuns.length, check_runs: checkRuns }],
   ['GET', /\/collaborators\/([^/]+)\/permission$/, (match) => ({ role_name: roles[match[1]] ?? role, permission: roles[match[1]] ?? role })],
   ['GET', /\/branches\/main$/, { commit: { sha: BASE } }],
   ['GET', /\/compare\/b{40}\.\.\.a{40}$/, { behind_by: behind }],
@@ -208,7 +210,7 @@ describe('context', () => {
     const api = fakeApi(routes());
     await run({ ...ctxFor('issue_comment'), command: 'context' }, api, commentEvent('/plan org'));
     const queued = api.calls.filter((call) => call.method === 'POST' && call.path.includes('/statuses/'));
-    assert.deepEqual(queued.map((call) => [call.body.context, call.body.state, call.body.description]), [['terraform/plan/org', 'pending', 'Queued']]);
+    assert.deepEqual(queued.map((call) => [call.body.context, call.body.state, call.body.description]), [['terraform/plan/org', 'pending', 'Queued'], ['terraform', 'pending', 'Planning']]);
   });
 
   it('validates /unlock arguments', async () => {
@@ -217,6 +219,156 @@ describe('context', () => {
     const result = await context(ctxFor('issue_comment'), fakeApi(routes()), commentEvent('/unlock org 1b2c-3d'));
     assert.equal(result.outputs.mode, 'unlock');
     assert.equal(result.outputs['lock-id'], '1b2c-3d');
+  });
+});
+
+describe('diffMarkers', () => {
+  it('moves Terraform markers to column 0 and keeps the content column', () => {
+    const plan = [
+      '  # a.b will be created', '  + resource "x" "y" {', '      ~ size = 1 -> 2', '      - old  = "z" -> null',
+      '-/+ resource "r" "s" {', '+/- resource "t" "u" {', ' <= data "d" "e" {', '  -1', '      + "item",', '  ~', 'Plan: 1 to add'
+    ].join('\n');
+    assert.deepEqual(diffMarkers(plan).split('\n'), [
+      '  # a.b will be created', '+   resource "x" "y" {', '!       size = 1 -> 2', '-       old  = "z" -> null',
+      '!   resource "r" "s" {', '!   resource "t" "u" {', ' <= data "d" "e" {', '  -1', '+       "item",', '!  ', 'Plan: 1 to add'
+    ]);
+  });
+});
+
+describe('/apply checks gate', () => {
+  const planned = [{ context: 'terraform/plan/org', state: 'success', description: `1 to add · sha256:${HASH}` }];
+  const apply = (options = {}, ctx = {}) => context(ctxFor('issue_comment', ctx), fakeApi(routes({ statuses: planned, ...options })), commentEvent('/apply'));
+
+  it('applies when every other check passed, was skipped, or is this workflow\'s own', async () => {
+    const checkRuns = [
+      { name: 'ci / test', status: 'completed', conclusion: 'success' },
+      { name: 'ci / lint', status: 'completed', conclusion: 'neutral' },
+      { name: 'ci / e2e', status: 'completed', conclusion: 'skipped' },
+      { name: 'terraform / Terraform / context', status: 'in_progress', conclusion: null },
+      { name: 'terraform / Terraform / plan ${{ matrix.root.name }}', status: 'completed', conclusion: 'cancelled' },
+      { name: 'Terraform / gate plan', status: 'completed', conclusion: 'failure' }
+    ];
+    const statuses = [
+      ...planned,
+      { context: 'terraform', state: 'pending', description: 'Apply required: comment /apply' },
+      { context: 'terraform/apply/stacks', state: 'failure' },
+      { context: 'ci/legacy', state: 'success' }
+    ];
+    const result = await apply({ checkRuns, statuses });
+    assert.equal(result.outputs.mode, 'apply');
+    assert.doesNotMatch(result.reply, /not verified/);
+  });
+
+  it('refuses while checks fail or still run, listing at most ten', async () => {
+    const checkRuns = [
+      { name: 'ci / test', status: 'completed', conclusion: 'failure' },
+      { name: 'ci / build', status: 'in_progress', conclusion: null },
+      { name: 'ci / timeout', status: 'completed', conclusion: 'timed_out' }
+    ];
+    const statuses = [...planned, { context: 'ext/scan', state: 'error' }, { context: 'ext/deploy', state: 'pending' }];
+    const result = await apply({ checkRuns, statuses });
+    assert.equal(result.outputs.mode, 'skip');
+    assert.match(result.reply, /failed: `ci \/ test`, `ci \/ timeout`, `ext\/scan`; still running: `ci \/ build`, `ext\/deploy`\./);
+    const many = Array.from({ length: 12 }, (_, index) => ({ name: `job ${index}`, status: 'queued' }));
+    assert.match((await apply({ checkRuns: many })).reply, /`job 9` and 2 more\./);
+  });
+
+  it('ignores checks that match ignored-checks and can be turned off', async () => {
+    const checkRuns = [{ name: 'ci / flaky', status: 'completed', conclusion: 'failure' }, { name: 'ci / slow', status: 'queued' }];
+    assert.equal((await apply({ checkRuns }, { 'ignored-checks': 'flaky$\n^ci / slow$' })).outputs.mode, 'apply');
+    assert.equal((await apply({ checkRuns }, { 'ignored-checks': 'flaky$' })).outputs.mode, 'skip');
+    assert.equal((await apply({ checkRuns }, { 'require-green-checks': 'false' })).outputs.mode, 'apply');
+    assert.match((await apply({}, { 'ignored-checks': '(' })).reply, /invalid regular expression/);
+  });
+
+  it('falls back to statuses when the token cannot read check runs', async () => {
+    const forbidden = ['GET', /\/check-runs/, () => { throw Object.assign(new Error('403'), { status: 403 }); }];
+    const ok = await context(ctxFor('issue_comment'), fakeApi([forbidden, ...routes({ statuses: planned })]), commentEvent('/apply'));
+    assert.equal(ok.outputs.mode, 'apply');
+    assert.match(ok.reply, /Check runs were not verified/);
+    const failing = [...planned, { context: 'ext/scan', state: 'failure' }];
+    const denied = await context(ctxFor('issue_comment'), fakeApi([forbidden, ...routes({ statuses: failing })]), commentEvent('/apply'));
+    assert.match(denied.reply, /failed: `ext\/scan`\. Check runs were not verified/);
+    const broken = ['GET', /\/check-runs/, () => { throw Object.assign(new Error('500'), { status: 500 }); }];
+    await assert.rejects(context(ctxFor('issue_comment'), fakeApi([broken, ...routes({ statuses: planned })]), commentEvent('/apply')), /500/);
+  });
+
+  it('reads every page of check runs', async () => {
+    const page = (n) => Array.from({ length: n }, (_, index) => ({ name: `ok ${index}`, status: 'completed', conclusion: 'success' }));
+    const pages = { 1: page(100), 2: [{ name: 'late', status: 'queued' }] };
+    const paged = ['GET', /\/check-runs\?per_page=100&page=(\d+)$/, (match) => ({ total_count: 101, check_runs: pages[match[1]] })];
+    const result = await context(ctxFor('issue_comment'), fakeApi([paged, ...routes({ statuses: planned })]), commentEvent('/apply'));
+    assert.match(result.reply, /still running: `late`/);
+  });
+
+  it('does not gate /plan', async () => {
+    const checkRuns = [{ name: 'ci / test', status: 'completed', conclusion: 'failure' }];
+    assert.equal((await context(ctxFor('issue_comment'), fakeApi(routes({ checkRuns })), commentEvent('/plan org'))).outputs.mode, 'plan');
+  });
+
+  it('parses its inputs', () => {
+    assert.equal(enabled(''), true);
+    assert.equal(enabled('true'), true);
+    assert.equal(enabled('FALSE'), false);
+    assert.equal(enabled('0'), false);
+    assert.deepEqual(parseIgnored(' a , b\n\nc ').map(String), ['/a/', '/b/', '/c/']);
+    assert.deepEqual(blockingChecks([], new Map(), []), { running: [], failed: [] });
+  });
+});
+
+describe('terraform merge gate', () => {
+  const roots = parseRoots(ROOTS);
+  const at = (minute) => `2026-01-01T10:${String(minute).padStart(2, '0')}:00Z`;
+  const plan = (root, state, description, minute = 0) => ({ context: `terraform/plan/${root}`, state, description, created_at: at(minute) });
+  const applied = (root, state, minute) => ({ context: `terraform/apply/${root}`, state, created_at: at(minute) });
+  const of = (...statuses) => gateState(roots, latestStatuses(statuses));
+
+  it('passes when no root was planned or every plan has no changes', () => {
+    assert.deepEqual(of(), { state: 'success', description: 'No Terraform root changed' });
+    assert.deepEqual(of(plan('org', 'success', `No changes · sha256:${HASH}`)), { state: 'success', description: 'No changes' });
+  });
+
+  it('fails on a failed plan and waits for running plans', () => {
+    assert.deepEqual(of(plan('org', 'failure', 'Plan failed'), plan('stacks', 'error', 'x'), plan('top', 'success', '1 to add')), { state: 'failure', description: 'Plan failed: org, stacks' });
+    assert.deepEqual(of(plan('org', 'pending', 'Queued'), plan('top', 'success', '1 to add')), { state: 'pending', description: 'Planning: org' });
+  });
+
+  it('stays pending until every root with changes is applied after its plan', () => {
+    const org = plan('org', 'success', '1 to add', 0);
+    const stacks = plan('stacks', 'success', '2 to add', 0);
+    assert.deepEqual(of(org, stacks), { state: 'pending', description: 'Apply required: comment /apply' });
+    assert.deepEqual(of(applied('org', 'success', 5), org, stacks), { state: 'pending', description: 'Apply required: stacks' });
+    assert.deepEqual(of(applied('org', 'success', 5), applied('stacks', 'success', 6), org, stacks, plan('top', 'success', 'No changes')), { state: 'success', description: 'Applied: org, stacks' });
+    assert.deepEqual(of(plan('org', 'success', '1 to add', 9), applied('org', 'success', 5)), { state: 'pending', description: 'Apply required: comment /apply' });
+  });
+
+  it('fails on a failed apply of the current plan only', () => {
+    const org = plan('org', 'success', '1 to add', 0);
+    assert.deepEqual(of(applied('org', 'failure', 5), org), { state: 'failure', description: 'Apply failed: org' });
+    assert.deepEqual(of(plan('org', 'success', '1 to add', 9), applied('org', 'failure', 5)).state, 'pending');
+    assert.deepEqual(of(applied('org', 'pending', 5), org), { state: 'pending', description: 'Apply required: comment /apply' });
+  });
+
+  it('posts the gate status from the head statuses', async () => {
+    const statuses = [plan('org', 'success', '1 to add')];
+    const api = fakeApi(routes({ statuses }));
+    const result = await run({ repo: REPO, command: 'gate', roots: ROOTS, sha: HEAD, runUrl: 'https://run' }, api, {});
+    assert.equal(result.outputs.state, 'pending');
+    const posted = api.calls.filter((call) => call.method === 'POST');
+    assert.deepEqual(posted.map((call) => [call.path, call.body.context, call.body.state, call.body.description]), [[`/repos/${REPO}/statuses/${HEAD}`, 'terraform', 'pending', 'Apply required: comment /apply']]);
+    await assert.rejects(gate({ repo: REPO, roots: ROOTS, sha: 'x' }, api), /Invalid sha/);
+  });
+
+  it('passes a pull request that changes no root and marks planning heads pending', async () => {
+    const none = fakeApi(routes({ files: ['docs/readme.md'] }));
+    await run({ ...ctxFor('pull_request'), command: 'context' }, none, { action: 'synchronize', pull_request: pr() });
+    assert.deepEqual(none.calls.filter((call) => call.method === 'POST').map((call) => [call.body.context, call.body.state, call.body.description]), [['terraform', 'success', 'No Terraform root changed']]);
+    const fork = fakeApi(routes({ files: ['docs/readme.md'] }));
+    await run({ ...ctxFor('pull_request'), command: 'context' }, fork, { action: 'opened', pull_request: pr({ head: { sha: HEAD, repo: { full_name: 'evil/infra' } } }) });
+    assert.equal(fork.calls.filter((call) => call.method === 'POST').length, 0);
+    const planning = fakeApi(routes());
+    await run({ ...ctxFor('pull_request'), command: 'context' }, planning, { action: 'synchronize', pull_request: pr() });
+    assert.deepEqual(planning.calls.filter((call) => call.method === 'POST').map((call) => [call.body.context, call.body.state]), [['terraform/plan/org', 'pending'], ['terraform', 'pending']]);
   });
 });
 
@@ -289,6 +441,22 @@ describe('render', () => {
     assert.ok(body.startsWith('<!-- terraform:plan:org -->\n### '));
     assert.match(body, /\/apply org/);
     assert.match(body, /aaaaaaa/);
+    assert.match(body, /```diff\nPlan: 1 to add\n```/);
+  });
+
+  it('colors plan and check output with a diff fence and keeps apply output as text', () => {
+    const text = '  # x will be updated\n  ~ resource "a" "b" {\n      + tag = "1"\n    }';
+    for (const kind of ['plan', 'check']) {
+      const body = renderBody({ kind, root: 'org', outcome: 'changes', text, summary: { change: 1 }, sha: HEAD });
+      assert.match(body, /```diff\n# x will be updated\n!   resource "a" "b" \{\n\+       tag = "1"\n    \}\n```/);
+    }
+    assert.match(renderBody({ kind: 'apply', root: 'org', outcome: 'success', text: '  + a', sha: HEAD }), /```text\n\+ a\n```/);
+  });
+
+  it('redacts before moving the markers and keeps the fence unclosable', () => {
+    const body = renderBody({ kind: 'plan', root: 'org', outcome: 'changes', text: '  + password = "hunter2hunter2"\n````', summary: { add: 1 }, sha: HEAD });
+    assert.doesNotMatch(body, /hunter2/);
+    assert.match(body, /`````diff\n\+   password = "\[redacted\]"/);
   });
 
   it('truncates long output', () => {
