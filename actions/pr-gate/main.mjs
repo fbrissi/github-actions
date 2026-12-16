@@ -1214,6 +1214,7 @@ const ACTIVE_RUN = new Set(['queued', 'in_progress', 'pending', 'requested', 'wa
 const NO_VERDICT = new Set(['cancelled', 'timed_out', 'stale', 'action_required']);
 const RECHECK_MARKER = '<!-- pr-recheck -->';
 const RECHECK_COMMAND = '/recheck';
+const dispatchMarker = (head, workflow) => `<!-- pr-recheck dispatch head=${head} workflow=${workflow} -->`;
 const RECHECK_SWEEP_LIMIT = 50;
 const RECHECK_GRACE_MS = 10 * 60 * 1000;
 
@@ -1257,7 +1258,8 @@ async function recheckPull(ctx, api, pr, options) {
   const short = head.slice(0, 7);
   const actions = [];
   const notes = [];
-  const result = () => ({ number, head, actions, notes });
+  const dispatched = [];
+  const result = () => ({ number, head, actions, notes, dispatched });
   if (pr.state !== 'open') return notes.push(`PR #${number} is not open.`), result();
   if (pr.draft) return notes.push(`PR #${number} is a draft; its checks run once it is ready for review.`), result();
   if (pr.head.repo?.full_name !== repo) return notes.push(`PR #${number} comes from a fork.`), result();
@@ -1292,9 +1294,9 @@ async function recheckPull(ctx, api, pr, options) {
       ...(await paginateKey(api, `/repos/${repo}/commits/${head}/check-runs`, 'check_runs')).map((check) => check.name),
       ...((await api.request('GET', `/repos/${repo}/commits/${head}/status`)).data?.statuses ?? []).map((status) => status.context)
     ]);
-    const dispatched = new Set(dispatchChecks.map((item) => item.check));
+    const dispatchable = new Set(dispatchChecks.map((item) => item.check));
     for (const context of required) {
-      if (reported.has(context) || dispatched.has(context) || context === qualityName) continue;
+      if (reported.has(context) || dispatchable.has(context) || context === qualityName) continue;
       notes.push(`${context} was never reported on ${short} and no run of it can be retried: its workflow may have reached ${pr.base.ref} after the last push. Update the branch or push a commit.`);
     }
   }
@@ -1332,6 +1334,14 @@ async function recheckPull(ctx, api, pr, options) {
     notes.push(`${qualityName} on ${short} just finished; its own dispatch of ${dispatchChecks.map((item) => item.check).join(' and ')} is left a few minutes.`);
     return result();
   }
+  // Each dispatch is recorded on the pull request, so a caller that never reaches a verdict is dispatched at most
+  // `max-attempts` times per head.
+  let comments;
+  const earlier = async (workflow) => {
+    comments ??= await api.paginate(`/repos/${repo}/issues/${number}/comments`);
+    const marker = dispatchMarker(head, workflow);
+    return comments.filter((comment) => comment.user?.type === 'Bot' && String(comment.body ?? '').includes(marker)).length;
+  };
   for (const { workflow, check } of dispatchChecks) {
     if (required && !required.has(check)) {
       notes.push(`${check} is not a required check of ${pr.base.ref}; left alone.`);
@@ -1365,9 +1375,15 @@ async function recheckPull(ctx, api, pr, options) {
     } else {
       continue;
     }
+    const count = await earlier(workflow);
+    if (count >= maxAttempts) {
+      notes.push(`${why}, but recheck already dispatched ${workflow} ${count} times on ${short}; dispatch it by hand.`);
+      continue;
+    }
     try {
       await api.request('POST', `/repos/${repo}/actions/workflows/${workflow}/dispatches`, { ref: defaultBranch, inputs: { pr_number: String(number) } });
       actions.push(`dispatched ${workflow} (${why})`);
+      dispatched.push(dispatchMarker(head, workflow));
     } catch (error) {
       if (error.status !== 404) throw error;
       notes.push(`${workflow} is not on ${defaultBranch}; ${check} cannot be dispatched.`);
@@ -1424,7 +1440,7 @@ export async function recheck(ctx, api) {
     try {
       results.push(await recheckPull(ctx, api, pr, options));
     } catch (error) {
-      results.push({ number: pr.number, head: pr.head?.sha ?? '', actions: [], notes: [`Recheck failed: ${error.message}`] });
+      results.push({ number: pr.number, head: pr.head?.sha ?? '', actions: [], notes: [`Recheck failed: ${error.message}`], dispatched: [] });
     }
   }
 
@@ -1434,14 +1450,16 @@ export async function recheck(ctx, api) {
   ]);
   if (summary.length === 0) summary.push(single ? 'Nothing to recheck.' : `No stuck checks on ${pulls.length} open pull requests.`);
   const rechecked = results.filter((item) => item.actions.length > 0).map((item) => item.number);
-  if (single && fromComment) {
-    const [{ number, head, actions, notes }] = results;
+  // A comment replies with what it did; a sweep records its dispatches, which bound the next ones.
+  for (const { number, head, actions, notes, dispatched } of results) {
+    if (!(single && fromComment) && dispatched.length === 0) continue;
     const lines = [
       ...actions.map((action) => `- ${action[0].toUpperCase()}${action.slice(1)}.`),
       ...notes.map((note) => `- ${note}`)
     ];
     const body = [
       RECHECK_MARKER,
+      ...dispatched,
       `Recheck of ${head ? head.slice(0, 7) : `PR #${number}`}${ctx.runUrl ? ` ([run](${ctx.runUrl}))` : ''}:`,
       '',
       ...(lines.length > 0 ? lines : ['- Every check is running or has a final state; nothing to do.'])

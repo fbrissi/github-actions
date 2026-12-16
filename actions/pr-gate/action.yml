@@ -185,7 +185,7 @@ inputs:
     required: false
     default: "false"
   max-attempts:
-    description: "`recheck`: a run is rerun only while its attempts are below this number."
+    description: "`recheck`: a run is rerun only while its attempts are below this number, and each `dispatch-checks` workflow is dispatched at most this many times per head (counted from its `<!-- pr-recheck dispatch head=<sha> workflow=<file> -->` bot comments)."
     required: false
     default: "3"
 

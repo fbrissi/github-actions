@@ -1477,7 +1477,7 @@ describe('recheck', () => {
     id, name, status: 'completed', conclusion: 'success', external_id: String(runId), started_at: '2026-01-01T00:06:00Z', ...overrides
   });
 
-  function recheckRepo({ pr = pull(), runs = [prRun()], jobs = [qualityJob()], checks = [], statuses = [], runById = {}, dispatched = [], required = ['Quality Checks', 'Code Review', 'AI QA'], pulls = [] } = {}) {
+  function recheckRepo({ pr = pull(), runs = [prRun()], jobs = [qualityJob()], checks = [], statuses = [], runById = {}, dispatched = [], required = ['Quality Checks', 'Code Review', 'AI QA'], pulls = [], comments = [] } = {}) {
     const byName = (path) => {
       const name = /check_name=([^&]+)/.exec(path)?.[1];
       return name ? checks.filter((item) => item.name === decodeURIComponent(name)) : checks;
@@ -1496,12 +1496,14 @@ describe('recheck', () => {
       ['GET', /^\/repos\/octo\/app\/rules\/branches\//, [{ type: 'required_status_checks', parameters: { required_status_checks: required.map((context) => ({ context })) } }]],
       ['GET', /^\/repos\/octo\/app\/commits\/[0-9a-f]{40}\/check-runs/, (match, body) => ({ check_runs: byName(match.input) })],
       ['GET', /^\/repos\/octo\/app\/commits\/[0-9a-f]{40}\/status$/, { statuses }],
+      ['GET', /^\/repos\/octo\/app\/issues\/\d+\/comments$/, comments],
       ['POST', /^\/repos\/octo\/app\/actions\/runs\/\d+\/rerun(-failed-jobs)?$/, {}],
       ['POST', /^\/repos\/octo\/app\/actions\/workflows\/[^/]+\/dispatches$/, {}],
       ['POST', /^\/repos\/octo\/app\/issues\/\d+\/comments$/, {}]
     ]);
   }
-  const posts = (api) => api.calls.filter((call) => call.method === 'POST').map((call) => call.path);
+  const posts = (api) => api.calls.filter((call) => call.method === 'POST' && !call.path.endsWith('/comments')).map((call) => call.path);
+  const commented = (api) => api.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/comments')).map((call) => call.body.body);
 
   it('reruns the quality run that skipped its check while the pull request was a draft', async () => {
     const api = recheckRepo({ jobs: [qualityJob('skipped')] });
@@ -1525,6 +1527,18 @@ describe('recheck', () => {
     assert.deepEqual(posts(api), ['/repos/octo/app/actions/workflows/code-review.yml/dispatches', '/repos/octo/app/actions/workflows/qa.yml/dispatches']);
     const dispatch = api.calls.find((call) => call.method === 'POST');
     assert.deepEqual(dispatch.body, { ref: 'main', inputs: { pr_number: '7' } });
+    const [body] = commented(api);
+    assert.match(body, new RegExp(`<!-- pr-recheck dispatch head=${HEAD} workflow=code-review\\.yml -->`));
+    assert.match(body, new RegExp(`<!-- pr-recheck dispatch head=${HEAD} workflow=qa\\.yml -->`));
+  });
+
+  it('dispatches a caller at most max-attempts times per head', async () => {
+    const marker = (workflow, head = HEAD) => ({ user: { type: 'Bot' }, body: `<!-- pr-recheck -->\n<!-- pr-recheck dispatch head=${head} workflow=${workflow} -->` });
+    const comments = [marker('code-review.yml'), marker('code-review.yml'), marker('code-review.yml'), marker('qa.yml', OLD), { user: { type: 'User' }, body: marker('qa.yml').body }];
+    const api = recheckRepo({ comments });
+    const result = await recheck(ctxFor(base), api);
+    assert.deepEqual(posts(api), ['/repos/octo/app/actions/workflows/qa.yml/dispatches']);
+    assert.match(result.summary.join('\n'), /already dispatched code-review\.yml 3 times on aaaaaaa; dispatch it by hand/);
   });
 
   it('waits for a dispatched run that has not reported its check yet', async () => {
@@ -1659,12 +1673,14 @@ describe('recheck', () => {
     const api = withPermission(recheckRepo({ jobs: [qualityJob('skipped')] }), 'read');
     const result = await recheck({ ...ctxFor(base), eventName: 'issue_comment', event: commentEvent() }, api);
     assert.equal(result.outputs.action, 'skip');
-    assert.deepEqual(posts(api), ['/repos/octo/app/issues/7/comments']);
+    assert.deepEqual(posts(api), []);
+    assert.equal(commented(api).length, 1);
     assert.match(api.calls.at(-1).body.body, /needs write, maintain, or admin permission; you have read/);
     for (const event of [commentEvent('/recheck please'), commentEvent('/recheck', { login: 'ci[bot]', type: 'Bot' }), { ...commentEvent(), action: 'edited' }]) {
       const quiet = withPermission(recheckRepo({ jobs: [qualityJob('skipped')] }), 'write');
       await recheck({ ...ctxFor(base), eventName: 'issue_comment', event }, quiet);
       assert.deepEqual(posts(quiet), []);
+      assert.deepEqual(commented(quiet), []);
     }
   });
 
@@ -1673,6 +1689,7 @@ describe('recheck', () => {
     const api = recheckRepo({ pulls, jobs: [qualityJob('skipped')] });
     const result = await recheck({ ...ctxFor({ ...base, 'pr-number': '' }), eventName: 'schedule' }, api);
     assert.deepEqual(posts(api), ['/repos/octo/app/actions/runs/500/rerun']);
+    assert.deepEqual(commented(api), []);
     assert.equal(result.outputs.rechecked, '7');
   });
 

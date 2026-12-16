@@ -17,6 +17,7 @@ merging a pull request that adds one tags the release and moves the major tag.
   the review and QA callers whose required check is missing, stuck `in_progress` behind a finished run, or ended
   without a verdict. They name what only a push can fix: a required check added after the last push, or a head with
   no run at all. `/recheck` also retries failed runs (failed jobs) and failed checks, and replies with what it did.
+  Reruns and dispatches are capped per head by `max-attempts`; each dispatch is recorded in a bot comment.
   This repository runs it from `recheck.yml`.
 - **pr-gate:** New command `pr-ready` outputs whether the pull request is a draft *now*. A rerun keeps the payload of
   its first attempt, so a quality workflow that gates its jobs on `github.event.pull_request.draft` never runs them on

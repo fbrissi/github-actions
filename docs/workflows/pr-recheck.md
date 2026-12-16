@@ -24,7 +24,10 @@ flaky job. A draft is left alone. Fork pull requests are not supported.
 
 A scheduled sweep leaves a quality job that finished in the last 10 minutes alone, so it never races the quality
 workflow's own dispatch. Runs are rerun only while their attempt is below `max-attempts`, and a draft-skipped quality
-run only once, so nothing loops.
+run only once. Each dispatch is recorded on the pull request with a `<!-- pr-recheck dispatch head=<sha>
+workflow=<file> -->` bot comment (a sweep comments only when it dispatched something), and a caller is dispatched at
+most `max-attempts` times per head, so a review or QA that never reaches a verdict is not dispatched again every
+hour.
 
 ## Caller
 
@@ -66,7 +69,7 @@ jobs:
 | `quality-workflow` | `quality-checks.yml` | File name of the quality workflow that runs on `pull_request`. |
 | `quality-check-name` | `Quality Checks` | Job of `quality-workflow` whose success lets `dispatch-checks` run. |
 | `dispatch-checks` | `code-review.yml=Code Review` and `qa.yml=AI QA` (one per line) | `workflow=check name` lines. Each workflow is dispatched with `pr_number` on the default branch when its check is missing, stuck, or ended without a verdict, and only when the check is required on the base (every line counts when the base has no readable required checks, for example classic branch protection). Empty dispatches nothing. |
-| `max-attempts` | `3` | A run is rerun only while its attempts are below this number. |
+| `max-attempts` | `3` | A run is rerun only while its attempts are below this number, and each `dispatch-checks` workflow is dispatched at most this many times per head. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 
 The job's `GITHUB_TOKEN` is enough: reruns and `workflow_dispatch` start runs even from `GITHUB_TOKEN`. `/recheck`
