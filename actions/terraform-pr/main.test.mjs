@@ -233,6 +233,13 @@ describe('diffMarkers', () => {
       '!   resource "r" "s" {', '!   resource "t" "u" {', ' <= data "d" "e" {', '  -1', '+       "item",', '!  ', 'Plan: 1 to add'
     ]);
   });
+
+  it('keeps column-0 output that is not a Terraform marker uncolored', () => {
+    const output = ['- Reusing version 6.73.0 of hashicorp/aws', '+ extra', '~ odd', '!bang', '@@ hunk', 'Initializing the backend...', '  + resource "x" "y" {'].join('\n');
+    assert.deepEqual(diffMarkers(output).split('\n'), [
+      ' - Reusing version 6.73.0 of hashicorp/aws', ' + extra', '~ odd', ' !bang', ' @@ hunk', 'Initializing the backend...', '+   resource "x" "y" {'
+    ]);
+  });
 });
 
 describe('/apply checks gate', () => {

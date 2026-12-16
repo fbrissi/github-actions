@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.5.1
+
+### Fixed
+
+- **terraform:** plan comments no longer color `terraform init` lines such as "- Reusing version ..." as removals: only
+  Terraform's indented `+`, `-`, and `~` markers (and `-/+`, `+/-` at column 0) are moved to column 0; any other line
+  that starts with a diff marker character is shifted one column so it stays uncolored.
+
 ## v3.5.0
 
 ### Added
