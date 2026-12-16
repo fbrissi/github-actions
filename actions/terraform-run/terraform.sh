@@ -46,11 +46,12 @@ sha256() {
   if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -c1-64
 }
 
-# Runs a Terraform command, appending its output to the comment text and the job log.
+# Runs a Terraform command: the job log gets Terraform's colors (as in a terminal), the comment text the same output
+# without ANSI codes.
 tf() {
   local status=0
   echo "\$ terraform $1" >>"$text_file"
-  terraform "$1" -no-color "${@:2}" 2>&1 | tee -a "$text_file" || status=${PIPESTATUS[0]}
+  terraform "$1" "${@:2}" 2>&1 | tee /dev/stderr | sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' >>"$text_file" || status=${PIPESTATUS[0]}
   echo >>"$text_file"
   return "$status"
 }

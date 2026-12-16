@@ -433,7 +433,7 @@ export function renderBody({ kind, root, outcome, text, summary, sha, runUrl, ma
   if (language === 'diff') body = diffMarkers(body);
   body = body.trim();
   const hash = planSha256 ? ` · plan \`sha256:${planSha256}\`` : '';
-  const header = `${marker ? `${marker}\n` : ''}### ${title}\n\n**${line}** on \`${sha.slice(0, 7)}\`${hash}${runUrl ? ` · [run](${runUrl})` : ''}`;
+  const header = `${marker ? `${marker}\n` : ''}### ${title}\n\n**${line}** on \`${sha.slice(0, 7)}\`${hash}${runUrl ? ` · [colored output in the run log](${runUrl})` : ''}`;
   const footer = kind === 'plan' && outcome === 'changes'
     ? `\nComment \`/apply ${root}\` (or \`/apply\` for every planned root) to apply this plan. A new push needs a new plan.`
     : '';
@@ -441,7 +441,7 @@ export function renderBody({ kind, root, outcome, text, summary, sha, runUrl, ma
   let note = '';
   if (body.length > budget) {
     body = body.slice(0, Math.max(0, budget));
-    note = `\n\n_Output truncated; the full output is in the [run](${runUrl})._`;
+    note = `\n\n_Output truncated; the full, colored output is in the [run log](${runUrl})._`;
   }
   const fence = fenceFor(body);
   const details = body ? `\n\n<details${outcome === 'failure' ? ' open' : ''}><summary>Output</summary>\n\n${fence}${language}\n${body}\n${fence}${note}\n</details>` : '';

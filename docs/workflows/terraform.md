@@ -12,6 +12,7 @@ in GitHub.
 | State lock | S3 native lock file (`use_lockfile`); `/unlock <root> <lock-id>` force-unlocks. |
 | Confirm & Apply | `/apply` comment, optionally behind environment reviewers. A check job first verifies the saved plan's SHA-256 against the hash the plan job published and posts `terraform show` of that file ("Plan to apply"), so reviewers approve the file itself; the apply verifies the hash again and Terraform refuses the plan if the state changed since. |
 | Run history | Apply comments and the `terraform/apply/<root>` status on the commit. |
+| Colored plan in the UI | The job log keeps Terraform's terminal colors (plan, check, and apply); comments show the output in a `diff` fence with a link to that colored log. |
 | Merge only after apply | The `terraform` commit status of the head: green only when nothing needs applying. Require it in the ruleset. |
 
 ## Caller

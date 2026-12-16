@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.6.0
+
+### Changed
+
+- **terraform:** Terraform runs without `-no-color`, so the job log shows the plan, check, and apply output with the
+  same colors as a terminal; the comment text still has no ANSI codes (they are stripped before the comment, and the
+  `diff` fence keeps coloring the change markers). Plan and apply comments link to the colored output in the run log.
+
 ## v3.5.0
 
 ### Added
