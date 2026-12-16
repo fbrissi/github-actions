@@ -60,6 +60,20 @@ on:
         required: false
         type: string
         default: "0"
+      require-green-checks:
+        description: >-
+          `true` refuses `/apply` while another check run or commit status of the head is running, pending, or failed
+          (this workflow's own are ignored). Off by default in v3; it becomes the default in the next major.
+        required: false
+        type: string
+        default: "false"
+      ignored-checks:
+        description: >-
+          Regular expressions, one per line or comma separated, matched against check run names and status contexts
+          that the `/apply` checks gate ignores.
+        required: false
+        type: string
+        default: ""
       environment-prefix:
         description: Applies and unlocks run in the environment `<prefix><root name>`.
         required: false
@@ -97,6 +111,8 @@ jobs:
           roots: ${{ inputs.roots }}
           always-plan-pattern: ${{ inputs.always-plan-pattern }}
           required-approvals: ${{ inputs.required-approvals }}
+          require-green-checks: ${{ inputs.require-green-checks }}
+          ignored-checks: ${{ inputs.ignored-checks }}
 
   plan:
     name: Terraform / plan ${{ matrix.root.name }}
@@ -176,6 +192,22 @@ jobs:
           context: terraform/plan/${{ matrix.root.name }}
           state: ${{ steps.run.outcome == 'success' && steps.render.outcome == 'success' && 'success' || 'failure' }}
           description: ${{ steps.run.outcome == 'success' && steps.render.outcome == 'success' && steps.render.outputs.description || 'Plan failed' }}
+
+  plan-gate:
+    # Sets the `terraform` merge gate of the head from its plan and apply statuses.
+    name: Terraform / gate plan
+    needs: [context, plan]
+    if: ${{ always() && needs.context.outputs.mode == 'plan' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - uses: fbrissi/github-actions/actions/terraform-pr@v3
+        with:
+          command: gate
+          roots: ${{ inputs.roots }}
+          sha: ${{ needs.context.outputs.sha }}
 
   apply-check:
     # Verifies and shows the saved plan of each root before the environment approval, with the plan role: reviewers
@@ -320,6 +352,22 @@ jobs:
           context: terraform/apply/${{ matrix.root.name }}
           state: ${{ steps.run.outcome == 'success' && 'success' || 'failure' }}
           description: ${{ steps.run.outcome == 'success' && 'Applied' || 'Apply failed' }}
+
+  apply-gate:
+    # Sets the `terraform` merge gate of the head from its plan and apply statuses.
+    name: Terraform / gate apply
+    needs: [context, apply]
+    if: ${{ always() && needs.context.outputs.mode == 'apply' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - uses: fbrissi/github-actions/actions/terraform-pr@v3
+        with:
+          command: gate
+          roots: ${{ inputs.roots }}
+          sha: ${{ needs.context.outputs.sha }}
 
   unlock:
     name: Terraform / unlock ${{ matrix.root.name }}

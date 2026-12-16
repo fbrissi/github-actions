@@ -6,14 +6,14 @@ author: Filipe Bojikian Rissi
 
 inputs:
   command:
-    description: "`context`, `render`, `comment`, `status`, or `verify-head`."
+    description: "`context`, `render`, `comment`, `status`, `verify-head`, or `gate`."
     required: true
   github-token:
     description: "Token for the GitHub API (`pull-requests: write` for replies and comments, `statuses: write` for statuses)."
     required: false
     default: ${{ github.token }}
   roots:
-    description: "`context`: JSON array of roots (`name`, `dir`, optional `paths`)."
+    description: "`context` and `gate`: JSON array of roots (`name`, `dir`, optional `paths`)."
     required: false
     default: ""
   always-plan-pattern:
@@ -24,12 +24,20 @@ inputs:
     description: "`context`: approvals `/apply` needs."
     required: false
     default: "0"
+  require-green-checks:
+    description: "`context`: `true` refuses `/apply` while other checks of the head are not green."
+    required: false
+    default: "false"
+  ignored-checks:
+    description: "`context`: regular expressions (one per line or comma separated) of check run names and status contexts the `/apply` checks gate ignores."
+    required: false
+    default: ""
   pr-number:
     description: "`comment` and `verify-head`: pull request number."
     required: false
     default: ""
   sha:
-    description: "`render`, `status`, and `verify-head`: head commit SHA."
+    description: "`render`, `status`, `verify-head`, and `gate`: head commit SHA."
     required: false
     default: ""
   root:
@@ -122,6 +130,8 @@ runs:
         TERRAFORM_PR_DESCRIPTION: ${{ inputs.description }}
         TERRAFORM_PR_CONTEXT: ${{ inputs.context }}
         TERRAFORM_PR_PLAN_SHA256: ${{ inputs.plan-sha256 }}
+        TERRAFORM_PR_REQUIRE_GREEN_CHECKS: ${{ inputs.require-green-checks }}
+        TERRAFORM_PR_IGNORED_CHECKS: ${{ inputs.ignored-checks }}
       run: node "$GITHUB_ACTION_PATH/main.mjs"
 
 branding:
