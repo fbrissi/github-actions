@@ -49,9 +49,12 @@ sha256() {
 # Runs a Terraform command: the job log gets Terraform's colors (as in a terminal), the comment text the same output
 # without ANSI codes.
 tf() {
-  local status=0
+  local raw status=0
   echo "\$ terraform $1" >>"$text_file"
-  terraform "$1" "${@:2}" 2>&1 | tee /dev/stderr | sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' >>"$text_file" || status=${PIPESTATUS[0]}
+  raw=$(mktemp "$RUNNER_TEMP/terraform-output.XXXXXX")
+  terraform "$1" "${@:2}" 2>&1 | tee "$raw" >&2 || status=${PIPESTATUS[0]}
+  sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' "$raw" >>"$text_file"
+  rm -f "$raw"
   echo >>"$text_file"
   return "$status"
 }
