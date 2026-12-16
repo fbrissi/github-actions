@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.8.0
+
+### Added
+
+- **branch-sync:** New optional `environment` input, the GitHub environment of the sync job. With
+  `environment: ai-publish` (or your `publish-environment`), the job's OIDC `sub` is the one the apps role trusts, so
+  `aws-role-to-assume` and `secrets-id` can point at the apps role and secret and the caller no longer needs the
+  `AGENT_APP_PRIVATE_KEY` GitHub secret, like `ai-resume`, `branch-update-suggest`, and `quality-failure`. A GitHub
+  secret, when passed, still wins. Empty keeps the job without an environment, as before. See
+  [Branch Sync](docs/workflows/branch-sync.md).
+
 ## v3.7.0
 
 ### Added
