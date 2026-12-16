@@ -4,6 +4,7 @@
 // injected client so the commands are testable.
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { canWrite } from '../ai-complement/main.mjs';
 import { createClient } from '../ai-delivery/github.mjs';
 
 const NAMES = [
@@ -12,7 +13,8 @@ const NAMES = [
   'head-sha', 'result', 'check-run-id', 'merge-workflow', 'fix-workflow', 'ignore-authors', 'ignore-reply-authors',
   'merge-check-name', 'output-file', 'qa-check-name', 'review-check-name', 'qa-workflow', 'review-workflow', 'base-ref',
   'infrastructure-steps', 'ignore-jobs', 'run-paths', 'skip-synced-from-default', 'human-approval-min-risk',
-  'max-conflict-rounds', 'kind', 'conflict-files', 'max-rounds-hard', 'mode'
+  'max-conflict-rounds', 'kind', 'conflict-files', 'max-rounds-hard', 'mode', 'quality-workflow', 'quality-check-name',
+  'dispatch-checks', 'retry-failed', 'max-attempts'
 ];
 
 export const envName = (name) => `PR_GATE_${name.toUpperCase().replaceAll('-', '_')}`;
@@ -691,6 +693,12 @@ const RUN_ID = /\/actions\/runs\/(\d+)/;
 // `details_url` of a check run created with the Actions token by the check's own page, so the creating run records its
 // id in `external_id`; a `details_url` that points at a run is the fallback.
 async function trustedCheck(api, repo, head, name, workflow, defaultBranch) {
+  return (await trustedCheckRun(api, repo, head, name, workflow, defaultBranch))?.check ?? null;
+}
+
+// The newest check run of `name` on the head that a `workflow` run dispatched on the default branch reported, with that
+// run.
+async function trustedCheckRun(api, repo, head, name, workflow, defaultBranch) {
   const checks = (await paginateKey(api, `/repos/${repo}/commits/${head}/check-runs?check_name=${encodeURIComponent(name)}`, 'check_runs'))
     .filter((check) => check.name === name)
     .sort((a, b) => (Date.parse(b.started_at ?? '') || 0) - (Date.parse(a.started_at ?? '') || 0) || b.id - a.id);
@@ -705,7 +713,7 @@ async function trustedCheck(api, repo, head, name, workflow, defaultBranch) {
       throw error;
     }
     if (String(run.path ?? '').split('@')[0] === `.github/workflows/${workflow}` && run.head_branch === defaultBranch
-      && run.event === 'workflow_dispatch' && run.repository?.full_name === repo) return check;
+      && run.event === 'workflow_dispatch' && run.repository?.full_name === repo) return { check, run };
   }
   return null;
 }
@@ -1183,7 +1191,273 @@ export async function qaScope(ctx, api) {
   return skipQa('no-runtime-changes', `none of the ${files.length} files PR #${number} changes matches \`run-paths\`, so it has no runtime change to test.`);
 }
 
+// Whether a pull request is ready for its checks right now. A rerun keeps the event payload of its first attempt, so a
+// run that started while the pull request was a draft still reads `draft: true` after it was marked ready; jobs gated
+// on this live state run on a rerun instead.
+export async function prReady(ctx, api) {
+  const { repo, event = {} } = ctx;
+  const fromEvent = event.pull_request?.number;
+  if (!ctx['pr-number'] && !fromEvent) {
+    return { outputs: { ready: 'true', draft: 'false' }, summary: ['Not a pull request: ready.'] };
+  }
+  const number = ctx['pr-number'] ? prNumber(ctx) : Number(fromEvent);
+  const { data: pr } = await api.request('GET', `/repos/${repo}/pulls/${number}`);
+  const ready = !pr.draft;
+  return {
+    outputs: { ready: String(ready), draft: String(Boolean(pr.draft)), pr_number: String(number), head_sha: pr.head?.sha ?? '' },
+    summary: [ready ? `PR #${number} is ready for review.` : `PR #${number} is a draft.`]
+  };
+}
+
+const ACTIVE_RUN = new Set(['queued', 'in_progress', 'pending', 'requested', 'waiting']);
+// Check conclusions that carry no verdict: the check is run again.
+const NO_VERDICT = new Set(['cancelled', 'timed_out', 'stale', 'action_required']);
+const RECHECK_MARKER = '<!-- pr-recheck -->';
+const RECHECK_COMMAND = '/recheck';
+const RECHECK_SWEEP_LIMIT = 50;
+const RECHECK_GRACE_MS = 10 * 60 * 1000;
+
+// `workflow=check name` lines: each workflow is dispatched with `pr_number` on the default branch and reports the
+// check of that name on the pull request head.
+export function parseDispatchChecks(value = '') {
+  return value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
+    const at = line.indexOf('=');
+    const workflow = at > 0 ? line.slice(0, at).trim() : '';
+    const check = at > 0 ? line.slice(at + 1).trim() : '';
+    if (!WORKFLOW_FILE.test(workflow) || !check) throw new Error(`'dispatch-checks' lines must be 'workflow.yml=Check name', got '${line}'.`);
+    return { workflow, check };
+  });
+}
+
+// Required status check contexts of the base branch from its rulesets; null when none are readable, so every
+// configured check counts.
+async function requiredChecks(api, repo, base) {
+  try {
+    const rules = await api.paginate(`/repos/${repo}/rules/branches/${encodeURIComponent(base)}`);
+    const contexts = rules.filter((rule) => rule.type === 'required_status_checks')
+      .flatMap((rule) => rule.parameters?.required_status_checks ?? []).map((item) => item.context);
+    return contexts.length > 0 ? new Set(contexts) : null;
+  } catch (error) {
+    if (error.status === 403 || error.status === 404) return null;
+    throw error;
+  }
+}
+
+const newer = (a, b) => (Date.parse(a.created_at ?? '') || 0) - (Date.parse(b.created_at ?? '') || 0) || Number(a.id) - Number(b.id);
+
+// Brings the checks of one pull request head to a final state: reruns its newest cancelled `pull_request` runs, reruns
+// the quality run that skipped its check while the pull request was a draft, and once the quality check passed,
+// dispatches each `dispatch-checks` workflow whose check is missing, stuck behind a finished run, or ended with no
+// verdict. A run in progress is left alone.
+async function recheckPull(ctx, api, pr, options) {
+  const { repo } = ctx;
+  const { defaultBranch, qualityWorkflow, qualityName, dispatchChecks, retryFailed, maxAttempts, graceMs, now } = options;
+  const number = pr.number;
+  const head = pr.head.sha;
+  const short = head.slice(0, 7);
+  const actions = [];
+  const notes = [];
+  const result = () => ({ number, head, actions, notes });
+  if (pr.state !== 'open') return notes.push(`PR #${number} is not open.`), result();
+  if (pr.draft) return notes.push(`PR #${number} is a draft; its checks run once it is ready for review.`), result();
+  if (pr.head.repo?.full_name !== repo) return notes.push(`PR #${number} comes from a fork.`), result();
+
+  const runs = (await paginateKey(api, `/repos/${repo}/actions/runs?head_sha=${head}`, 'workflow_runs'))
+    .filter((run) => run.head_sha === head && run.event === 'pull_request');
+  const newest = new Map();
+  for (const run of runs) {
+    const current = newest.get(run.workflow_id);
+    if (!current || newer(run, current) > 0) newest.set(run.workflow_id, run);
+  }
+  const attempts = (run) => Number(run.run_attempt) || 1;
+  const rerun = async (run, path, why) => {
+    if (attempts(run) >= maxAttempts) {
+      notes.push(`${run.name} on ${short} ${why}, but it already ran ${attempts(run)} times; rerun it by hand.`);
+      return false;
+    }
+    await api.request('POST', `/repos/${repo}/actions/runs/${run.id}/${path}`);
+    actions.push(`re-ran ${run.name} on ${short} (${why})`);
+    return true;
+  };
+  for (const run of newest.values()) {
+    if (run.status !== 'completed') continue;
+    if (run.conclusion === 'cancelled') await rerun(run, 'rerun', 'it was cancelled');
+    else if (retryFailed && ['failure', 'timed_out'].includes(run.conclusion)) await rerun(run, 'rerun-failed-jobs', `it ended ${run.conclusion}`);
+  }
+
+  // A required check whose workflow reached the base after the last pull request event has nothing to rerun.
+  const required = await requiredChecks(api, repo, pr.base.ref);
+  if (required) {
+    const reported = new Set([
+      ...(await paginateKey(api, `/repos/${repo}/commits/${head}/check-runs`, 'check_runs')).map((check) => check.name),
+      ...((await api.request('GET', `/repos/${repo}/commits/${head}/status`)).data?.statuses ?? []).map((status) => status.context)
+    ]);
+    const dispatched = new Set(dispatchChecks.map((item) => item.check));
+    for (const context of required) {
+      if (reported.has(context) || dispatched.has(context) || context === qualityName) continue;
+      notes.push(`${context} was never reported on ${short} and no run of it can be retried: its workflow may have reached ${pr.base.ref} after the last push. Update the branch or push a commit.`);
+    }
+  }
+
+  const qualityPath = `.github/workflows/${qualityWorkflow}`;
+  const quality = [...newest.values()].find((run) => String(run.path ?? '').split('@')[0] === qualityPath);
+  if (!quality) {
+    notes.push(`No ${qualityWorkflow} run on ${short}: GitHub started none for its pull request event (a push with the job's GITHUB_TOKEN starts no workflow). Push a commit, or convert PR #${number} to draft and mark it ready again.`);
+    return result();
+  }
+  if (quality.status !== 'completed') return notes.push(`${quality.name} is still running on ${short}.`), result();
+  if (actions.length > 0 && ['cancelled', 'failure', 'timed_out'].includes(quality.conclusion)) return result();
+  const jobs = await paginateKey(api, `/repos/${repo}/actions/runs/${quality.id}/jobs`, 'jobs');
+  const job = jobs.filter((item) => item.name === qualityName).sort(newer).at(-1);
+  if (!job) {
+    notes.push(`${quality.name} on ${short} has no '${qualityName}' job; check 'quality-check-name'.`);
+    return result();
+  }
+  if (job.conclusion === 'skipped') {
+    // A pull request event of a draft skips the quality job; marked ready, it needs a run that is not a draft.
+    if (attempts(quality) > 1) {
+      notes.push(`${qualityName} on ${short} was still skipped after a rerun: gate its jobs on the live draft state (pr-gate \`pr-ready\`), or convert PR #${number} to draft and mark it ready again.`);
+    } else {
+      await rerun(quality, 'rerun', `${qualityName} was skipped while PR #${number} was a draft`);
+    }
+    return result();
+  }
+  if (job.conclusion !== 'success') {
+    if (!actions.length) notes.push(`${qualityName} on ${short} ended ${job.conclusion}.`);
+    return result();
+  }
+
+  // The quality run dispatches the checks itself right after its job; a sweep leaves it that time.
+  if (dispatchChecks.length > 0 && now - (Date.parse(job.completed_at ?? '') || 0) < graceMs) {
+    notes.push(`${qualityName} on ${short} just finished; its own dispatch of ${dispatchChecks.map((item) => item.check).join(' and ')} is left a few minutes.`);
+    return result();
+  }
+  for (const { workflow, check } of dispatchChecks) {
+    if (required && !required.has(check)) {
+      notes.push(`${check} is not a required check of ${pr.base.ref}; left alone.`);
+      continue;
+    }
+    const found = await trustedCheckRun(api, repo, head, check, workflow, defaultBranch);
+    let why = '';
+    if (!found) {
+      const after = Date.parse(job.completed_at ?? '') || 0;
+      // Only runs created since the quality job ended can be for this head; one page of them is enough.
+      const since = new Date(after).toISOString();
+      const pending = await api.request('GET', `/repos/${repo}/actions/workflows/${workflow}/runs?event=workflow_dispatch&branch=${encodeURIComponent(defaultBranch)}&created=${encodeURIComponent(`>=${since}`)}&per_page=100`)
+        .then(({ data }) => data?.workflow_runs ?? [], (error) => { if (error.status === 404) return null; throw error; });
+      if (pending === null) {
+        notes.push(`${workflow} is not on ${defaultBranch}; ${check} cannot be dispatched.`);
+        continue;
+      }
+      if (pending.some((run) => ACTIVE_RUN.has(run.status) && (Date.parse(run.created_at ?? '') || 0) >= after)) {
+        notes.push(`A ${workflow} run is queued or running; waiting for it to report ${check}.`);
+        continue;
+      }
+      why = `${check} was never reported on ${short}`;
+    } else if (found.check.status !== 'completed') {
+      if (found.run.status !== 'completed') {
+        notes.push(`${check} is still running on ${short}.`);
+        continue;
+      }
+      why = `${check} stayed ${found.check.status} after its run ended ${found.run.conclusion}`;
+    } else if (NO_VERDICT.has(found.check.conclusion) || (retryFailed && found.check.conclusion === 'failure')) {
+      why = `${check} ended ${found.check.conclusion}`;
+    } else {
+      continue;
+    }
+    try {
+      await api.request('POST', `/repos/${repo}/actions/workflows/${workflow}/dispatches`, { ref: defaultBranch, inputs: { pr_number: String(number) } });
+      actions.push(`dispatched ${workflow} (${why})`);
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      notes.push(`${workflow} is not on ${defaultBranch}; ${check} cannot be dispatched.`);
+    }
+  }
+  return result();
+}
+
+// Rechecks `pr-number`, or each open pull request of the repository (newest first) when it is empty, so a required
+// check GitHub never started, a cancelled run, or a check left behind by a cancelled run ends in a final state without
+// an admin bypass. A `/recheck` comment also posts what it did on the pull request.
+export async function recheck(ctx, api) {
+  const { repo, event = {} } = ctx;
+  const fromComment = ctx.eventName === 'issue_comment';
+  if (fromComment) {
+    const comment = event.comment ?? {};
+    const sender = comment.user?.login ?? '';
+    if (event.action !== 'created' || !event.issue?.pull_request) return skip('not a new comment on a pull request');
+    if (String(comment.body ?? '').split(/\r?\n/)[0].trim() !== RECHECK_COMMAND) return skip(`not a ${RECHECK_COMMAND} command`);
+    if (comment.user?.type === 'Bot' || /\[bot\]$/i.test(sender)) return skip(`written by ${sender || 'unknown'}, not a person`);
+    const { data: permission } = await api.request('GET', `/repos/${repo}/collaborators/${encodeURIComponent(sender)}/permission`);
+    const { role, allowed } = canWrite(permission);
+    if (!allowed) {
+      await api.request('POST', `/repos/${repo}/issues/${event.issue.number}/comments`, {
+        body: `${RECHECK_MARKER}\n@${sender} \`${RECHECK_COMMAND}\` needs write, maintain, or admin permission; you have ${role}.`
+      });
+      return skip(`${sender} has ${role} permission`);
+    }
+    ctx = { ...ctx, 'pr-number': String(event.issue.number) };
+  }
+  const qualityWorkflow = ctx['quality-workflow'] || 'quality-checks.yml';
+  if (!WORKFLOW_FILE.test(qualityWorkflow)) throw new Error(`'quality-workflow' must be a workflow file name, got '${qualityWorkflow}'.`);
+  const maxAttempts = Number(ctx['max-attempts'] || 3);
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 1) throw new Error(`'max-attempts' must be a positive integer, got '${ctx['max-attempts']}'.`);
+  const options = {
+    qualityWorkflow,
+    qualityName: ctx['quality-check-name'] || 'Quality Checks',
+    dispatchChecks: parseDispatchChecks(ctx['dispatch-checks']),
+    retryFailed: ctx['retry-failed'] === 'true' || fromComment,
+    graceMs: fromComment ? 0 : RECHECK_GRACE_MS,
+    now: ctx.now ?? Date.now(),
+    maxAttempts
+  };
+  const { data: repository } = await api.request('GET', `/repos/${repo}`);
+  options.defaultBranch = repository.default_branch;
+
+  const single = Boolean(ctx['pr-number']);
+  const pulls = single
+    ? [(await api.request('GET', `/repos/${repo}/pulls/${prNumber(ctx)}`)).data]
+    : (await api.paginate(`/repos/${repo}/pulls?state=open&sort=updated&direction=desc`))
+      .filter((pr) => !pr.draft && pr.head?.repo?.full_name === repo).slice(0, RECHECK_SWEEP_LIMIT);
+  const results = [];
+  for (const pr of pulls) {
+    try {
+      results.push(await recheckPull(ctx, api, pr, options));
+    } catch (error) {
+      results.push({ number: pr.number, head: pr.head?.sha ?? '', actions: [], notes: [`Recheck failed: ${error.message}`] });
+    }
+  }
+
+  const summary = results.flatMap(({ number, actions, notes }) => [
+    ...actions.map((action) => `PR #${number}: ${action}.`),
+    ...notes.map((note) => `PR #${number}: ${note}`)
+  ]);
+  if (summary.length === 0) summary.push(single ? 'Nothing to recheck.' : `No stuck checks on ${pulls.length} open pull requests.`);
+  const rechecked = results.filter((item) => item.actions.length > 0).map((item) => item.number);
+  if (single && fromComment) {
+    const [{ number, head, actions, notes }] = results;
+    const lines = [
+      ...actions.map((action) => `- ${action[0].toUpperCase()}${action.slice(1)}.`),
+      ...notes.map((note) => `- ${note}`)
+    ];
+    const body = [
+      RECHECK_MARKER,
+      `Recheck of ${head ? head.slice(0, 7) : `PR #${number}`}${ctx.runUrl ? ` ([run](${ctx.runUrl}))` : ''}:`,
+      '',
+      ...(lines.length > 0 ? lines : ['- Every check is running or has a final state; nothing to do.'])
+    ].join('\n');
+    await api.request('POST', `/repos/${repo}/issues/${number}/comments`, { body });
+  }
+  return {
+    outputs: { action: rechecked.length > 0 ? 'recheck' : 'skip', rechecked: rechecked.join(',') },
+    summary,
+    notice: rechecked.length > 0 ? `Rechecked PR ${rechecked.map((item) => `#${item}`).join(', ')}.` : undefined
+  };
+}
+
 const COMMANDS = {
+  'pr-ready': prReady,
+  recheck,
   'qa-scope': qaScope,
   'quality-failure': qualityFailure,
   'sibling-conflicts': siblingConflicts,
@@ -1205,6 +1479,7 @@ export async function main(env = process.env, api = null) {
   if (!command) throw new Error(`Unsupported command '${ctx.command}'. Use ${Object.keys(COMMANDS).join(', ')}.`);
   const client = api ?? createClient({ token: env.GITHUB_TOKEN ?? '', apiUrl: env.GITHUB_API_URL || undefined, graphqlUrl: env.GITHUB_GRAPHQL_URL || '' });
   if (ctx.command === 'feedback-dispatch' || ctx.command === 'quality-failure') ctx.event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
+  if ((ctx.command === 'pr-ready' || ctx.command === 'recheck') && env.GITHUB_EVENT_PATH) ctx.event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
   const result = await command(ctx, client);
   if (result.notice) console.log(`::notice::${result.notice.replace(/\r?\n/g, ' ')}`);
   for (const line of result.summary) console.log(line);

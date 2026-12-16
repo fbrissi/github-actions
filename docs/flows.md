@@ -182,6 +182,9 @@ flowchart TD
 - QA screenshots and recordings in `$QA_EVIDENCE_DIR` leave the QA job as an artifact; a separate job on a fresh runner
   validates them, uploads them as their own artifact, and links it on the pull request and the issues it closes;
   nothing is committed.
+- A head whose required checks never started, were cancelled, or were left behind by a cancelled run (for example a
+  draft push marked ready seconds later) is brought to a final state by `pr-recheck.yml`: `/recheck` on the pull
+  request, or its scheduled sweep. See [PR Recheck](workflows/pr-recheck.md).
 - `/ai-resume merge-decision` posts `<!-- merge-decision redecide -->`, so the current head is decided again.
 - `/ai-resume pr-fix` posts `<!-- pr-fix resumed -->`, so the fix rounds start again even when the last round ended
   without an escalation.

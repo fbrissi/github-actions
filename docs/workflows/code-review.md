@@ -68,6 +68,10 @@ Trigger it after the quality checks pass, on the default branch:
             });
 ```
 
+A quality workflow that skips its jobs on drafts should gate them, and this dispatch, on the live draft state
+(`pr-gate` `pr-ready`), and a [PR Recheck](pr-recheck.md) caller should be added, so a check the dispatch never started
+is recovered with `/recheck` or by the sweep instead of an admin bypass.
+
 Harness and model settings come from the [variables](../configuration.md#variables) of the calling repository (or of the review
 `environment`) unless the matching input is set. The dispatching job needs `actions: write`. Do not add a `concurrency` group to the caller: the reusable workflow
 already cancels an older review of the same pull request.
