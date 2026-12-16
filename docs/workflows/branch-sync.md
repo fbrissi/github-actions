@@ -52,6 +52,22 @@ With a GitHub App (`AGENT_APP_CLIENT_ID` and `AGENT_APP_PRIVATE_KEY`, with `Cont
 allowed to push to `target`), the update triggers the workflows of `target`, such as its deploy; without one it
 falls back to `GITHUB_TOKEN`, whose pushes trigger no workflows.
 
+To read the App key from AWS Secrets Manager instead of a GitHub secret, point `aws-role-to-assume` and `secrets-id`
+at the apps role and secret and run the job in the publish environment, the only `sub` the apps role trusts (see
+[Keep the App keys away from the agent](../configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume)).
+Branch Sync never runs the agent or pull request code. Give the environment a deployment branch rule that allows
+`source`. A GitHub secret `AGENT_APP_PRIVATE_KEY`, when passed, still wins:
+
+```yaml
+    with:
+      source: main
+      target: develop
+      aws-role-to-assume: ${{ vars.AI_APPS_ROLE_ARN }}
+      secrets-id: ${{ vars.AI_APPS_SECRET_ID }}
+      secrets-map: AGENT_APP_PRIVATE_KEY=AUTO_MERGE_APP_PRIVATE_KEY
+      environment: ai-publish
+```
+
 | Input | Default | Description |
 |---|---|---|
 | `source` | `main` | Branch the target follows. |
@@ -59,6 +75,7 @@ falls back to `GITHUB_TOKEN`, whose pushes trigger no workflows.
 | `mention` | `""` | Logins also mentioned on divergence (bots are never mentioned). |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the App that updates the target. |
 | `apply-client-id` | `APPLY_APP_CLIENT_ID` | Client ID of a dedicated App used only by `apply` (with `APPLY_APP_PRIVATE_KEY`), for example the bypass actor of the `release/*` rulesets; empty uses the agent App. |
+| `environment` | `""` | GitHub environment of the job, when the App key lives in one, or `ai-publish` to read it with the apps role. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 | `app-token-permission-workflows` | `""` | Set to `write` when the App has `Workflows: Read and write`, so commits that change `.github/workflows/**` are fast-forwarded. Empty does not request it. |
 | `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC to read `secrets-id`; the caller job needs `id-token: write`. See [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager). |

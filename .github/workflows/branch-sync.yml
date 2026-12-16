@@ -28,6 +28,11 @@ on:
         required: false
         type: string
         default: ""
+      environment:
+        description: GitHub environment of the job; its secrets and variables (the App key) are available to it. Empty runs without one.
+        required: false
+        type: string
+        default: ""
       runs-on:
         description: Runner label, or a JSON runs-on value such as {"group":"name"}. Empty uses the `CI_RUNNER` variable (same forms), then `ubuntu-latest`.
         required: false
@@ -84,6 +89,8 @@ jobs:
       id-token: write
       issues: write
     timeout-minutes: 5
+    environment:
+      name: ${{ inputs.environment }}
     outputs:
       result: ${{ steps.sync.outputs.result }}
     steps:
