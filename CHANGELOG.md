@@ -14,6 +14,14 @@ merging a pull request that adds one tags the release and moves the major tag.
   same colors as a terminal; the comment text still has no ANSI codes (they are stripped before the comment, and the
   `diff` fence keeps coloring the change markers). Plan and apply comments link to the colored output in the run log.
 
+## v3.5.1
+
+### Fixed
+
+- **terraform:** plan comments no longer color `terraform init` lines such as "- Reusing version ..." as removals: only
+  Terraform's indented `+`, `-`, and `~` markers (and `-/+`, `+/-` at column 0) are moved to column 0; any other line
+  that starts with a diff marker character is shifted one column so it stays uncolored.
+
 ## v3.5.0
 
 ### Added
