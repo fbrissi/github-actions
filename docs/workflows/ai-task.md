@@ -62,6 +62,8 @@ Task parameters are the [`ai-task` action inputs](../../actions/ai-task/README.m
 | `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
 | `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
 | `secrets-map` | `""` | `TARGET=SOURCE` lines: which key of the JSON secret feeds each workflow secret; unmapped secrets use their own name. See [Secrets from AWS Secrets Manager](../configuration.md#one-secret-per-organization-and-secrets-map). |
+| `repo-secrets-id` | `""` | Secrets Manager secret with only this repository's keys, read in the agent's job with `aws-role-to-assume`: `SENTRY_AUTH_TOKEN` for the issue tasks (over `secrets-id`) and the `runtime-env-keys`. With it, `secrets-id` is no longer read for `RUNTIME_ENV`. See [Repository secrets](../configuration.md#repository-secrets-repo-secrets-id-runtime-env-keys). |
+| `runtime-env-keys` | `""` | Comma-, space-, or newline-separated keys of `repo-secrets-id` composed into the [runtime environment](../delivery/runtime-environment.md) (`KEY=value` lines); a non-empty `RUNTIME_ENV` secret wins. Missing keys are skipped; never for `dependency-update`. Pass `''` when the run must not get them. |
 | `app-role-to-assume` | `""` | IAM role ARN that reads `app-secrets-id`, the GitHub App private keys. With it, only jobs in `publish-environment` that never run the agent or pull request code assume it, and the agent's jobs read only `secrets-id`. Empty keeps one role (deprecated, warned). See [Keep the App keys away from the agent](../configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume). |
 | `app-secrets-id` | `""` | Secrets Manager secret with the App private keys, read with `app-role-to-assume`. |
 | `app-secrets-map` | `""` | `TARGET=SOURCE` lines for `app-secrets-id`, like `secrets-map`. |
@@ -81,7 +83,8 @@ Task parameters are the [`ai-task` action inputs](../../actions/ai-task/README.m
 | `ANTHROPIC_API_KEY` | `claude`: this or the next | Anthropic API key. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | `claude`: this or the previous | Claude Code OAuth token (claude.ai plan), tried first; `ANTHROPIC_API_KEY` is the [fallback](../../actions/ai-harness/README.md#plan-first-api-key-fallback) when the plan limit is reached. |
 | `JIRA_EMAIL`, `JIRA_API_TOKEN` | Jira sources | Jira credentials, masked and exported to the agent as `JIRA_EMAIL` and `JIRA_API_TOKEN`. |
-| `SENTRY_AUTH_TOKEN` | Sentry sources | Sentry auth token, masked and exported to the agent as `SENTRY_AUTH_TOKEN` (with `SENTRY_ORG` and `SENTRY_BASE_URL`). |
+| `SENTRY_AUTH_TOKEN` | Sentry sources | Sentry auth token, masked and exported to the agent as `SENTRY_AUTH_TOKEN` (with `SENTRY_ORG` and `SENTRY_BASE_URL`). Without it, the key of `repo-secrets-id`, then of `secrets-id`. |
+| `RUNTIME_ENV` | no | Optional [runtime environment](../delivery/runtime-environment.md) dotenv blob; wins over `runtime-env-keys`. |
 
 With `opencode`, the task's agents are the OpenCode agents of the same names from `fbrissi/ai-skills`
 (`plugins/ai-skills/opencode/agent`). Outputs: `agent`, the agent that ran the task, and `milestone`, the milestone the agent reported it created or

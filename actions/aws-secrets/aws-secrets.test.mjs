@@ -173,13 +173,19 @@ describe('aws-secrets.sh rejection', () => {
   }
 
   it('refuses key names outside ^[A-Z][A-Z0-9_]*$ before reading the secret', () => {
-    for (const key of ['lower_case', '_LEADING', '1DIGIT', 'HAS-DASH', 'HAS SPACE', 'A$(id)', 'A.B']) {
+    for (const key of ['lower_case', '_LEADING', '1DIGIT', 'HAS-DASH', 'A$(id)', 'A.B']) {
       const result = run({ A_KEY: 'x' }, `A_KEY,${key}`);
       assert.equal(result.status, 1, key);
       assert.equal(result.env, '', key);
       assert.match(result.stdout, /invalid key name\(s\); nothing was exported/, key);
     }
     assert.equal(awsLog(), '');
+  });
+
+  it('splits keys on spaces and tabs too', () => {
+    const result = run({ A_KEY: 'a', B_KEY: 'b', C_KEY: 'c' }, 'A_KEY B_KEY\tC_KEY');
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(parseEnv(result.env).vars, { A_KEY: 'a', B_KEY: 'b', C_KEY: 'c' });
   });
 
   it('refuses an empty key list', () => {
@@ -267,5 +273,86 @@ describe('aws-secrets.sh map', () => {
     assert.equal(result.status, 1);
     assert.match(result.stdout, /Map line 2 is not a TARGET=SOURCE line/);
     assertNoLeak(result, ['sk-pasted-secret-555']);
+  });
+});
+
+// dotenv mode composes the keys into one KEY='value' blob for the runtime-env action (runtime-env-keys).
+describe('aws-secrets.sh dotenv', () => {
+  const SECRET = {
+    DIGITALSIGN_CREDENTIALS: '{"client_id":"abc","secret":"s3cr=t"}',
+    QUOTED_VALUE: "'already quoted'",
+    EMPTY_VALUE: '',
+    NUMBER_VALUE: 7,
+    UNLISTED_TOKEN: 'never-exported-789'
+  };
+
+  function loadEnv(blob) {
+    const envFile = join(dir, 'runtime-env');
+    writeFileSync(envFile, '');
+    const result = spawnSync('bash', [join(HERE, '..', 'runtime-env', 'load-env.sh')], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, GITHUB_ENV: envFile, RUNTIME_ENV: blob }
+    });
+    return { ...result, env: readFileSync(envFile, 'utf8') };
+  }
+
+  it('exports only the found keys as one variable, masked, that runtime-env reads back exactly', () => {
+    const result = run(SECRET, 'DIGITALSIGN_CREDENTIALS QUOTED_VALUE,EMPTY_VALUE\nNUMBER_VALUE MISSING_KEY', { AWS_SECRETS_DOTENV: 'RUNTIME_ENV' });
+    assert.equal(result.status, 0, result.stderr);
+    const { vars } = parseEnv(result.env);
+    assert.deepEqual(Object.keys(vars), ['RUNTIME_ENV']);
+    assert.deepEqual(masks(result.stdout).sort(), [SECRET.DIGITALSIGN_CREDENTIALS, SECRET.QUOTED_VALUE, '7'].sort());
+    assert.match(result.stdout, /^Exported from AWS Secrets Manager as RUNTIME_ENV: DIGITALSIGN_CREDENTIALS QUOTED_VALUE EMPTY_VALUE NUMBER_VALUE$/m);
+    assert.match(result.stdout, /^Not in the secret \(skipped\): MISSING_KEY$/m);
+    assertNoLeak(result, Object.values(SECRET).filter((value) => value !== ''));
+    const loaded = loadEnv(vars.RUNTIME_ENV);
+    assert.equal(loaded.status, 0, loaded.stdout + loaded.stderr);
+    assert.deepEqual(parseEnv(loaded.env).vars, {
+      DIGITALSIGN_CREDENTIALS: SECRET.DIGITALSIGN_CREDENTIALS,
+      QUOTED_VALUE: SECRET.QUOTED_VALUE,
+      EMPTY_VALUE: '',
+      NUMBER_VALUE: '7'
+    });
+  });
+
+  it('keeps the runtime-env reserved-name rejection for keys read from the secret', () => {
+    const result = run({ SENTRY_AUTH_TOKEN: 'sntrys-leak-1' }, 'SENTRY_AUTH_TOKEN', { AWS_SECRETS_DOTENV: 'RUNTIME_ENV' });
+    assert.equal(result.status, 0, result.stderr);
+    const loaded = loadEnv(parseEnv(result.env).vars.RUNTIME_ENV);
+    assert.notEqual(loaded.status, 0);
+    assert.match(loaded.stdout, /sets the reserved variable SENTRY_AUTH_TOKEN/);
+    assert.equal(loaded.env, '');
+    assertNoLeak(loaded, ['sntrys-leak-1']);
+  });
+
+  it('exports nothing when no listed key is in the secret', () => {
+    const result = run(SECRET, 'MISSING_KEY', { AWS_SECRETS_DOTENV: 'RUNTIME_ENV' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.env, '');
+  });
+
+  it('succeeds without reading the secret when the key list is empty', () => {
+    for (const keys of ['', ' \n ', ',']) {
+      const result = run(SECRET, keys, { AWS_SECRETS_DOTENV: 'RUNTIME_ENV' });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.equal(result.env, '');
+    }
+    assert.equal(awsLog(), '');
+  });
+
+  it('refuses a multi-line value and exports nothing', () => {
+    const result = run({ A_KEY: 'a', PEM_KEY: 'line-1\nline-2', CR_KEY: 'x\ry' }, 'A_KEY,PEM_KEY', { AWS_SECRETS_DOTENV: 'RUNTIME_ENV' });
+    assert.equal(result.status, 1);
+    assert.equal(result.env, '');
+    assert.match(result.stdout, /::error::Key PEM_KEY has a multi-line value/);
+    assertNoLeak(result, ['line-1', 'line-2']);
+    assert.equal(run({ CR_KEY: 'x\ry' }, 'CR_KEY', { AWS_SECRETS_DOTENV: 'RUNTIME_ENV' }).status, 1);
+  });
+
+  it('refuses an invalid variable name before reading the secret', () => {
+    const result = run(SECRET, 'DIGITALSIGN_CREDENTIALS', { AWS_SECRETS_DOTENV: 'runtime-env' });
+    assert.equal(result.status, 1);
+    assert.equal(result.env, '');
+    assert.equal(awsLog(), '');
   });
 });

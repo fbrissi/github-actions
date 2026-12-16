@@ -294,6 +294,23 @@ on:
         required: false
         type: string
         default: ""
+      repo-secrets-id:
+        description: >-
+          AWS Secrets Manager secret ID or ARN of a JSON secret with only this repository's keys, read in the agent's job
+          with `aws-role-to-assume` (which then needs `secretsmanager:GetSecretValue` on it too). The job exports from it
+          only `SENTRY_AUTH_TOKEN` (issue tasks, over `secrets-id`) and the `runtime-env-keys`; a GitHub secret of the
+          same name still wins. With it, `secrets-id` is no longer read for `RUNTIME_ENV`. Empty changes nothing.
+        required: false
+        type: string
+        default: ""
+      runtime-env-keys:
+        description: >-
+          Comma-, space-, or newline-separated keys of `repo-secrets-id` (each `^[A-Z][A-Z0-9_]*$`) composed into the
+          runtime environment as `KEY=value` lines, used like the `RUNTIME_ENV` secret, which wins when non-empty. Keys
+          missing from the secret are skipped. Gate it with an expression that yields '' when the run must not get them.
+        required: false
+        type: string
+        default: ""
       app-role-to-assume:
         description: >-
           AWS IAM role ARN that reads `app-secrets-id`, the secret with the GitHub App private keys. With it, only the
@@ -646,7 +663,7 @@ jobs:
           key: ${{ steps.dependency-cache.outputs.cache-primary-key }}
 
       - name: Load secrets from AWS
-        if: ${{ inputs.task != 'dependency-update' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ inputs.task != 'dependency-update' && inputs.repo-secrets-id == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         uses: fbrissi/github-actions/actions/aws-secrets@v3
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
@@ -655,6 +672,16 @@ jobs:
           map: ${{ inputs.secrets-map }}
           keys: RUNTIME_ENV
 
+      - name: Load repository secrets from AWS
+        if: ${{ inputs.task != 'dependency-update' && inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != '' && inputs.runtime-env-keys != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.repo-secrets-id }}
+          keys: ${{ inputs.runtime-env-keys }}
+          dotenv: RUNTIME_ENV
+
       - name: Load runtime environment
         uses: fbrissi/github-actions/actions/runtime-env@v3
         with:
@@ -662,7 +689,7 @@ jobs:
           env: ${{ inputs.task != 'dependency-update' && (secrets.RUNTIME_ENV || env.RUNTIME_ENV) || '' }}
 
       - name: Clear secrets from AWS
-        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ always() && inputs.aws-role-to-assume != '' && (inputs.secrets-id != '' || inputs.repo-secrets-id != '') }}
         run: echo 'RUNTIME_ENV=' >> "$GITHUB_ENV"
 
       - name: Set up test environment
@@ -688,6 +715,15 @@ jobs:
           map: ${{ inputs.secrets-map }}
           keys: >-
             ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN${{ inputs.task != 'dependency-update' && ',JIRA_API_TOKEN,JIRA_EMAIL' || '' }}${{ startsWith(inputs.task, 'issue-') && ',SENTRY_AUTH_TOKEN' || '' }}
+
+      - name: Load repository secrets from AWS
+        if: ${{ startsWith(inputs.task, 'issue-') && inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.repo-secrets-id }}
+          keys: SENTRY_AUTH_TOKEN
 
       - name: Run AI task
         id: task
@@ -741,7 +777,7 @@ jobs:
           sentry-base-url: ${{ startsWith(inputs.task, 'issue-') && (inputs.sentry-base-url || vars.SENTRY_BASE_URL) || '' }}
 
       - name: Clear secrets from AWS
-        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ always() && inputs.aws-role-to-assume != '' && (inputs.secrets-id != '' || inputs.repo-secrets-id != '') }}
         run: |
           {
             echo 'ANTHROPIC_API_KEY='

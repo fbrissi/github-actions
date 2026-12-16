@@ -221,6 +221,53 @@ caller, since the GitHub secret wins; a rotated X token kept only in AWS stops w
 `release.yml` keeps `TFC_API_TOKEN` as a GitHub secret, and `terraform.yml` already reads provider credentials from
 its own Secrets Manager secrets.
 
+### Repository secrets (`repo-secrets-id`, `runtime-env-keys`)
+
+`secrets-id` is often one secret per organization, read by every repository of it. A credential that belongs to one
+repository, such as its Sentry token or a provider sandbox credential, should not go there. `ai-task.yml`, `pr-fix.yml`,
+and `qa.yml` read it from a second JSON secret instead, in the agent's job and with the same `aws-role-to-assume`:
+
+| Input | Default | Description |
+|---|---|---|
+| `repo-secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) with only this repository's keys. |
+| `runtime-env-keys` | `""` | Comma-, space-, or newline-separated keys of `repo-secrets-id` (each `^[A-Z][A-Z0-9_]*$`) composed into the [runtime environment](delivery/runtime-environment.md). |
+
+From `repo-secrets-id` the job exports only:
+
+- `SENTRY_AUTH_TOKEN`, for the `ai-task.yml` issue tasks (`issue-*`), loaded right after the keys of `secrets-id` so it
+  wins over a `SENTRY_AUTH_TOKEN` there, and cleared after the agent step.
+- The `runtime-env-keys`, as one `KEY=value` line each of the runtime environment, used exactly where the `RUNTIME_ENV`
+  secret is: masked, checked by [`runtime-env`](../actions/runtime-env/README.md) (reserved names refused), exported
+  right before `setup-command` or the agent, never to `install-command` or the `dependency-update` task. Keys missing
+  from the secret are skipped; a multi-line value fails the step. Empty `runtime-env-keys` reads nothing, so gate it in
+  the caller with an expression that yields `''` when the run must not get them.
+
+A GitHub secret of the same name still wins: a non-empty `RUNTIME_ENV` secret replaces the `runtime-env-keys`, and a
+`SENTRY_AUTH_TOKEN` secret the key of either secret. With `repo-secrets-id` set, `secrets-id` is no longer read for
+`RUNTIME_ENV`, so a stray `RUNTIME_ENV` key in the organization secret never reaches the job; with it empty, nothing
+changes. The role needs `secretsmanager:GetSecretValue` on the repository secret too (and `kms:Decrypt` on its key, as
+in [IAM role](#iam-role)). Put only that repository's keys in it: the agent's job of every workflow that reads it can
+read all of it through the role.
+
+```yaml
+jobs:
+  qa:
+    uses: fbrissi/github-actions/.github/workflows/qa.yml@v3
+    needs: runtime-env
+    permissions:
+      actions: write
+      checks: write
+      contents: read
+      id-token: write
+      pull-requests: write
+    with:
+      pr-number: ${{ inputs.pr_number }}
+      aws-role-to-assume: ${{ vars.AI_MODELS_ROLE_ARN }}
+      secrets-id: ci/<organization>/models
+      repo-secrets-id: ci/<organization>/<repository>
+      runtime-env-keys: ${{ needs.runtime-env.outputs.allowed == 'true' && 'DIGITALSIGN_CREDENTIALS DIGITALSIGN_SCHEDULING_CREDENTIALS' || '' }}
+```
+
 ### IAM role
 
 Trust the GitHub OIDC provider (`token.actions.githubusercontent.com`, audience `sts.amazonaws.com`) and limit `sub` to

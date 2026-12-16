@@ -42,8 +42,9 @@ it (`echo 'NAME=' >> "$GITHUB_ENV"`, with `always()`) right after, as the workfl
 | `role-to-assume` | required | AWS IAM role ARN assumed through GitHub OIDC. The job needs `id-token: write`. |
 | `aws-region` | `us-east-1` | Region of the role session and the secret. |
 | `secret-id` | required | Secrets Manager secret ID or ARN. Its value must be a JSON object. |
-| `keys` | required | Comma- or newline-separated keys this job may export. |
+| `keys` | required | Comma-, space-, or newline-separated keys this job may export. |
 | `map` | `""` | Newline-separated `TARGET=SOURCE` lines: exporting key TARGET reads the JSON key SOURCE. Keys without a line read their own name; lines for keys this step does not export are ignored. |
+| `dotenv` | `""` | Variable name. With it, the keys are exported as `KEY='value'` lines of this one variable (a dotenv blob for [`runtime-env`](../runtime-env/README.md)) instead of one variable per key. |
 
 ## Rules
 
@@ -57,6 +58,11 @@ it (`echo 'NAME=' >> "$GITHUB_ENV"`, with `always()`) right after, as the workfl
   is read, and the error names the line number, never its text. A SOURCE missing from the secret is skipped like a
   missing key.
 - String values are exported as they are; other JSON values as compact JSON.
+- With `dotenv`, each found key becomes one `KEY='value'` line of that variable (the `runtime-env` action drops the
+  outer quotes, so the value comes back exactly); every value is masked first and the log names the keys only. A
+  multi-line value fails the step and nothing is exported. An empty `keys` list then exports nothing and succeeds, so a
+  caller can gate the blob by passing no keys. The workflows use it for `runtime-env-keys` (see
+  [Runtime environment](../../docs/delivery/runtime-environment.md)).
 - The runner needs `aws` (AWS CLI v2) and `jq`; GitHub-hosted runners and the
   [actions-runner image](../../images/actions-runner/README.md) have both.
 
