@@ -411,12 +411,17 @@ export function fenceFor(text) {
 // the replacements become `!` (changed). The content keeps its column; `#` comments, `<=` reads, and other lines stay.
 const MARKER = /^( *)(-\/\+|\+\/-|[+~-])(?= |$)/;
 const DIFF_MARKS = { '+': '+', '-': '-', '~': '!', '-/+': '!', '+/-': '!' };
+// Terraform indents `+`, `-`, and `~` (only `-/+` and `+/-` start at column 0), so any other line that starts with a
+// diff marker character (for example `terraform init`'s "- Reusing version ...") is shifted one column to stay
+// uncolored.
 export function diffMarkers(text) {
   return text.split('\n').map((line) => {
     const match = MARKER.exec(line);
-    if (!match) return line;
-    const width = match[1].length + match[2].length;
-    return `${DIFF_MARKS[match[2]]}${' '.repeat(width - 1)}${line.slice(width)}`;
+    if (match && (match[1] || match[2].length > 1)) {
+      const width = match[1].length + match[2].length;
+      return `${DIFF_MARKS[match[2]]}${' '.repeat(width - 1)}${line.slice(width)}`;
+    }
+    return /^[-+!@<>]/.test(line) ? ` ${line}` : line;
   }).join('\n');
 }
 
