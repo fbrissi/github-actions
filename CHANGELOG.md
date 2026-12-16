@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.9.0
+
+### Added
+
+- **ai-task, pr-fix, qa:** New optional `repo-secrets-id` and `runtime-env-keys` inputs, for credentials of one
+  repository that must not go into the organization-wide `secrets-id`. `repo-secrets-id` is a second Secrets Manager
+  JSON secret, read in the agent's job with the same `aws-role-to-assume`; the job exports from it only
+  `SENTRY_AUTH_TOKEN` (ai-task issue tasks, over `secrets-id`) and the `runtime-env-keys`, composed into the runtime
+  environment (`KEY=value` lines) and used exactly where the `RUNTIME_ENV` secret is: masked, reserved names refused,
+  never for `install-command` or `dependency-update`, cleared after use. Gate the keys in the caller with an expression
+  that yields `''`. A GitHub secret of the same name still wins (a non-empty `RUNTIME_ENV` replaces the keys). With
+  `repo-secrets-id` set, `secrets-id` is no longer read for `RUNTIME_ENV`. Empty inputs change nothing. The role needs
+  `secretsmanager:GetSecretValue` on the repository secret too. See
+  [Repository secrets](docs/configuration.md#repository-secrets-repo-secrets-id-runtime-env-keys).
+- **aws-secrets:** New optional `dotenv` input: export the keys as `KEY='value'` lines of one variable (a dotenv blob
+  for `runtime-env`) instead of one variable per key; an empty key list then exports nothing. `keys` now also accepts
+  spaces as separators.
+
 ## v3.8.0
 
 ### Added

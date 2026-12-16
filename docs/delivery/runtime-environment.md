@@ -21,6 +21,22 @@ match `^[A-Z_][A-Z0-9_]*$`, and names the runner or the harness owns are refused
 `STATE_`, `LD_`, `AI_`, `OPENCODE_`, `CLAUDE_`, `ANTHROPIC_`, `OPENAI_`, `GH_`, `JIRA_`, or `SENTRY_`. Any invalid line
 fails the step and exports nothing; errors name the line number, never a value.
 
+### From a repository secret in AWS (`runtime-env-keys`)
+
+With `aws-role-to-assume`, the caller can keep the values in a JSON secret of that repository instead
+(`repo-secrets-id`) and name the keys to compose in `runtime-env-keys`; each found key becomes one `KEY=value` line,
+handled exactly like the secret above. Gate it in the caller the same way, with an expression that yields `''` when the
+run must not get them. A non-empty `RUNTIME_ENV` secret still wins, and values must be single-line. See
+[Repository secrets](../configuration.md#repository-secrets-repo-secrets-id-runtime-env-keys).
+
+```yaml
+    with:
+      aws-role-to-assume: ${{ vars.AI_MODELS_ROLE_ARN }}
+      secrets-id: ci/<organization>/models
+      repo-secrets-id: ci/<organization>/<repository>
+      runtime-env-keys: ${{ needs.runtime-env.outputs.allowed == 'true' && 'DIGITALSIGN_CREDENTIALS DIGITALSIGN_SCHEDULING_CREDENTIALS' || '' }}
+```
+
 Pass it only from development callers (implement, issue resolve, PR fix) and the QA of one task, never from full test
 suites or other mass, automated runs: provider sandboxes are for development use and may block an account that floods
 them. Those pipelines should use a mock instead. Build it explicitly in the caller as above rather than storing a

@@ -235,6 +235,22 @@ on:
         required: false
         type: string
         default: ""
+      repo-secrets-id:
+        description: >-
+          AWS Secrets Manager secret ID or ARN of a JSON secret with only this repository's keys, read in the agent's job
+          with `aws-role-to-assume` (which then needs `secretsmanager:GetSecretValue` on it too). The job exports from it
+          only the `runtime-env-keys`, and `secrets-id` is no longer read for `RUNTIME_ENV`. Empty changes nothing.
+        required: false
+        type: string
+        default: ""
+      runtime-env-keys:
+        description: >-
+          Comma-, space-, or newline-separated keys of `repo-secrets-id` (each `^[A-Z][A-Z0-9_]*$`) composed into the
+          runtime environment as `KEY=value` lines, used like the `RUNTIME_ENV` secret, which wins when non-empty. Keys
+          missing from the secret are skipped. Gate it with an expression that yields '' when the run must not get them.
+        required: false
+        type: string
+        default: ""
       app-role-to-assume:
         description: >-
           AWS IAM role ARN that reads `app-secrets-id`, the secret with the GitHub App private keys. With it, only the
@@ -865,7 +881,7 @@ jobs:
           key: ${{ steps.dependency-cache.outputs.cache-primary-key }}
 
       - name: Load secrets from AWS
-        if: ${{ success() && (needs.gate.outputs.action == 'fix') && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ success() && (needs.gate.outputs.action == 'fix') && inputs.repo-secrets-id == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         uses: fbrissi/github-actions/actions/aws-secrets@v3
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
@@ -874,6 +890,16 @@ jobs:
           map: ${{ inputs.secrets-map }}
           keys: RUNTIME_ENV
 
+      - name: Load repository secrets from AWS
+        if: ${{ success() && (needs.gate.outputs.action == 'fix') && inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != '' && inputs.runtime-env-keys != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.repo-secrets-id }}
+          keys: ${{ inputs.runtime-env-keys }}
+          dotenv: RUNTIME_ENV
+
       - name: Load runtime environment
         if: ${{ needs.gate.outputs.action == 'fix' }}
         uses: fbrissi/github-actions/actions/runtime-env@v3
@@ -881,7 +907,7 @@ jobs:
           env: ${{ secrets.RUNTIME_ENV || env.RUNTIME_ENV }}
 
       - name: Clear secrets from AWS
-        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ always() && inputs.aws-role-to-assume != '' && (inputs.secrets-id != '' || inputs.repo-secrets-id != '') }}
         run: echo 'RUNTIME_ENV=' >> "$GITHUB_ENV"
 
       - name: Load secrets from AWS

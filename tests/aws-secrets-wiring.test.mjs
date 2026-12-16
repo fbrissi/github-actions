@@ -13,6 +13,10 @@
 // task-environment and mint their App token from the key of a secret that holds only the task App key, loaded for the
 // check and token steps and cleared right after; that job never reads the apps secret, and refuses a task-environment
 // that is empty or the publish environment.
+//
+// With repo-secrets-id, the agent's job of ai-task, pr-fix, and qa also reads a secret with only that repository's keys,
+// with the same role: SENTRY_AUTH_TOKEN for the issue tasks and runtime-env-keys as the RUNTIME_ENV blob, which then
+// never comes from secrets-id.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -43,6 +47,15 @@ const TASK_CHECK = "name: Check the task environment\n        if: ${{ inputs.tas
 const OIDC_UNSET = 'env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN bash';
 // Secrets passed on as they are: TFC_API_TOKEN reaches HCP Terraform only (out of scope), GITHUB_TOKEN is not a secret.
 const UNTOUCHED = new Set(['TFC_API_TOKEN', 'GITHUB_TOKEN']);
+const REPO = ['ai-task.yml', 'pr-fix.yml', 'qa.yml'];
+const REPO_COND = "inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != ''";
+const REPO_CLEAR = "always() && inputs.aws-role-to-assume != '' && (inputs.secrets-id != '' || inputs.repo-secrets-id != '')";
+// The repository secret, with the agent's role and no map: SENTRY_AUTH_TOKEN, or runtime-env-keys as the RUNTIME_ENV blob.
+export const isRepoLoad = (step) => step.includes('secret-id: ${{ inputs.repo-secrets-id }}')
+  && step.includes('role-to-assume: ${{ inputs.aws-role-to-assume }}') && !/\n {10}map:/.test(step)
+  && (/\n {10}keys: SENTRY_AUTH_TOKEN(\n|$)/.test(step) && step.includes(`startsWith(inputs.task, 'issue-') && ${REPO_COND} }}`)
+    || /\n {10}keys: \$\{\{ inputs\.runtime-env-keys \}\}\n {10}dotenv: RUNTIME_ENV(\n|$)/.test(step)
+      && step.includes(`${REPO_COND} && inputs.runtime-env-keys != '' }}`));
 
 const workflows = readdirSync(dir).filter((name) => name.endsWith('.yml')).map((name) => ({ name, text: readFileSync(join(dir, name), 'utf8') }));
 const callable = workflows.filter(({ text }) => /\n {2}workflow_call:\n/.test(text) && /\n {4}secrets:\n/.test(text.slice(0, text.indexOf('\njobs:'))) && !/^\s+TFC_API_TOKEN:/m.test(text.slice(0, text.indexOf('\njobs:'))));
@@ -54,7 +67,9 @@ export function liveViolations(steps) {
   const live = new Set();
   for (const step of steps) {
     if (step.includes('actions/aws-secrets@')) {
-      for (const key of /keys: (?:>-\n\s+)?(.+)/.exec(step)[1].match(/[A-Z][A-Z0-9_]+/g)) live.add(key);
+      // With dotenv, the keys reach the environment only inside that one variable.
+      const dotenv = /\n\s+dotenv: ([A-Z][A-Z0-9_]*)/.exec(step)?.[1];
+      for (const key of dotenv ? [dotenv] : /keys: (?:>-\n\s+)?(.+)/.exec(step)[1].match(/[A-Z][A-Z0-9_]+/g) ?? []) live.add(key);
       continue;
     }
     const cleared = [...step.matchAll(/echo '([A-Z0-9_]+)='/g)].map((match) => match[1]);
@@ -210,6 +225,11 @@ describe('aws-secrets wiring', () => {
           for (const step of loads) {
             assert.match(step, /uses: fbrissi\/github-actions\/actions\/aws-secrets@v3/);
             if (isTaskLoad(step)) continue;
+            if (REPO.includes(name) && step.includes('inputs.repo-secrets-id }}')) {
+              assert.ok(isRepoLoad(step), `reads only SENTRY_AUTH_TOKEN or the runtime-env-keys blob: ${step.split('\n')[1]}`);
+              assert.equal(isPublishJob(job.text), false);
+              continue;
+            }
             if (isPublishJob(job.text)) {
               // The App keys secret with app-role-to-assume, the single secret without it.
               assert.ok(step.includes(`${APP_COND} }}`) || step.includes(`(${APP_COND}) }}`), `runs only with both inputs of a role: ${step.split('\n')[1]}`);
@@ -235,6 +255,67 @@ describe('aws-secrets wiring', () => {
         // cleared before any later step that does not use it (or the job ends).
         it(`${job.name} keeps each key in the environment only for the steps that use it`, () => {
           assert.deepEqual(liveViolations(steps), []);
+        });
+      }
+    });
+  }
+});
+
+describe('repository secrets', () => {
+  for (const { name, text } of workflows) {
+    if (!REPO.includes(name)) {
+      it(`${name} does not read repo-secrets-id`, () => assert.doesNotMatch(text, /repo-secrets-id|runtime-env-keys/));
+      continue;
+    }
+    describe(name, () => {
+      const agent = jobs(text).filter((job) => job.text.includes('inputs.repo-secrets-id }}'));
+      const steps = agent.length === 1 ? stepsOf(agent[0].text) : [];
+      const index = (test) => steps.findIndex(test);
+
+      it('declares repo-secrets-id and runtime-env-keys with empty defaults that change nothing', () => {
+        for (const input of ['repo-secrets-id', 'runtime-env-keys']) {
+          assert.match(text, new RegExp(`\\n {6}${input}:\\n(?: {8}.*\\n)*? {8}type: string\\n {8}default: ""\\n`));
+        }
+      });
+
+      it('reads the repository secret only in the agent job, with the agent role', () => {
+        assert.equal(agent.length, 1);
+        assert.ok(runsUntrusted(agent[0].text));
+        assert.equal(isPublishJob(agent[0].text), false);
+        for (const step of steps.filter((item) => item.includes('inputs.repo-secrets-id }}'))) assert.ok(isRepoLoad(step), label(step));
+      });
+
+      it('reads RUNTIME_ENV from secrets-id only without repo-secrets-id', () => {
+        const orgLoads = steps.filter((step) => step.includes('secret-id: ${{ inputs.secrets-id }}') && /\n {10}keys: RUNTIME_ENV(\n|$)/.test(step));
+        assert.equal(orgLoads.length, 1);
+        assert.ok(orgLoads[0].includes(`inputs.repo-secrets-id == '' && ${COND} }}`));
+      });
+
+      it('composes runtime-env-keys into RUNTIME_ENV right before the runtime environment, after the install command', () => {
+        const load = index((step) => step.includes('dotenv: RUNTIME_ENV'));
+        const runtime = index((step) => step.includes('actions/runtime-env@'));
+        const install = index((step) => /\$INSTALL_COMMAND"/.test(step));
+        assert.ok(load > 0 && runtime === load + 1, 'the blob load is right before the runtime-env step');
+        assert.ok(install >= 0 && install < load, 'install-command never sees it');
+        assert.match(steps[runtime], /env: \$\{\{ .*secrets\.RUNTIME_ENV \|\| env\.RUNTIME_ENV/, 'a GitHub RUNTIME_ENV secret wins');
+        assert.ok(steps[runtime + 1].startsWith('name: Clear ') && steps[runtime + 1].includes(`if: \${{ ${REPO_CLEAR} }}`), 'cleared right after, with either secret');
+        if (name === 'ai-task.yml') assert.ok(steps[load].includes("if: ${{ inputs.task != 'dependency-update' && "), 'never for dependency-update');
+      });
+
+      it('clears every key loaded from the repository secret, also without secrets-id', () => {
+        for (const [position, step] of steps.entries()) {
+          if (!isRepoLoad(step)) continue;
+          const clear = steps.slice(position).find((item) => item.startsWith('name: Clear '));
+          assert.ok(clear?.includes(`if: \${{ ${REPO_CLEAR} }}`), label(step));
+        }
+      });
+
+      if (name === 'ai-task.yml') {
+        it('loads SENTRY_AUTH_TOKEN from the repository secret for the issue tasks only, after secrets-id so it wins', () => {
+          const repo = index((step) => /\n {10}keys: SENTRY_AUTH_TOKEN(\n|$)/.test(step));
+          const org = index((step) => step.includes(",SENTRY_AUTH_TOKEN' || '' }}"));
+          assert.ok(org >= 0 && repo === org + 1);
+          assert.match(steps[repo + 1], /sentry-auth-token: \$\{\{ startsWith\(inputs\.task, 'issue-'\) && \(secrets\.SENTRY_AUTH_TOKEN \|\| env\.SENTRY_AUTH_TOKEN\) \|\| '' \}\}/);
         });
       }
     });

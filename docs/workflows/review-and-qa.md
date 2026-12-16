@@ -126,7 +126,9 @@ and the last matching pattern decides; QA runs only when a changed file, either 
 `review-workflow` (`code-review.yml`); `prompt` (it must keep the `qa-result:` last line) and `instructions`;
 `environment`, `timeout-minutes` (`40`), and `job-timeout-minutes` (`55`); and `harness`, the model inputs,
 `agent-client-id`, `runs-on`, the dependency inputs, and `aws-role-to-assume`, `aws-region`, `secrets-id`, and `secrets-map`
-([Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager)), and `app-role-to-assume`,
+([Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager)), `repo-secrets-id` and
+`runtime-env-keys` (`""`: the runtime environment from this repository's own secret, see
+[Repository secrets](../configuration.md#repository-secrets-repo-secrets-id-runtime-env-keys)), and `app-role-to-assume`,
 `app-secrets-id`, `app-secrets-map`, and `publish-environment`
 ([Keep the App keys away from the agent](../configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume)) as in
 [Code Review](code-review.md#inputs). Secrets are those of

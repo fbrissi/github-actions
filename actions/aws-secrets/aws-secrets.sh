@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
 # Exports the listed keys of one AWS Secrets Manager JSON secret to the following steps through GITHUB_ENV, masking
 # every value line first. Keys missing from the secret are skipped. Values are never printed; logs name keys only.
+# With AWS_SECRETS_DOTENV, the keys are exported instead as KEY='value' lines of that one variable (a dotenv blob).
 set -euo pipefail
 
 : "${AWS_SECRETS_ID:?AWS_SECRETS_ID is required}"
 : "${AWS_SECRETS_REGION:?AWS_SECRETS_REGION is required}"
 : "${GITHUB_ENV:?GITHUB_ENV is required}"
+
+dotenv="${AWS_SECRETS_DOTENV:-}"
+dotenv="${dotenv#"${dotenv%%[![:space:]]*}"}"
+dotenv="${dotenv%"${dotenv##*[![:space:]]}"}"
+if [ -n "$dotenv" ] && ! [[ "$dotenv" =~ ^[A-Z][A-Z0-9_]*$ ]]; then
+  echo '::error::The dotenv variable name must match ^[A-Z][A-Z0-9_]*$.'
+  exit 1
+fi
 
 for tool in aws jq; do
   if ! command -v "$tool" >/dev/null 2>&1; then
@@ -26,13 +35,18 @@ while IFS= read -r key; do
     continue
   fi
   keys+=("$key")
-done < <(printf '%s\n' "${AWS_SECRETS_KEYS:-}" | tr ',' '\n')
+done < <(printf '%s\n' "${AWS_SECRETS_KEYS:-}" | tr ',[:space:]' '\n')
 
 if [ "$invalid" -gt 0 ]; then
   echo "::error::$invalid invalid key name(s); nothing was exported."
   exit 1
 fi
 if [ "${#keys[@]}" -eq 0 ]; then
+  # A dotenv blob is optional by design: the caller gates it by passing no keys.
+  if [ -n "$dotenv" ]; then
+    echo "No keys for $dotenv; nothing was read."
+    exit 0
+  fi
   echo '::error::No keys to export; set the keys input.'
   exit 1
 fi
@@ -114,16 +128,35 @@ for key in "${keys[@]}"; do
   value=$(jq -r --arg key "$source" '(.[$key] | if type == "string" then . else tojson end) + "\n."' <<<"$secret")
   value="${value%.}"
   value="${value%$'\n'}"
+  if [ -n "$dotenv" ] && [[ "$value" == *[$'\n\r']* ]]; then
+    echo "::error::Key $key has a multi-line value; $dotenv takes one line per variable. Nothing was exported."
+    exit 1
+  fi
   names+=("$key")
   values+=("$value")
 done
+
+# One KEY='value' line per key. The runtime-env action drops one pair of matching outer quotes, so single quotes give
+# back every value exactly, quotes and all.
+if [ -n "$dotenv" ] && [ "${#names[@]}" -gt 0 ]; then
+  blob=''
+  for index in "${!names[@]}"; do
+    blob+="${names[$index]}='${values[$index]}'"$'\n'
+  done
+  dotenv_names=("${names[@]}")
+  dotenv_values=("${values[@]}")
+  names=("$dotenv")
+  values=("${blob%$'\n'}")
+fi
 
 if [ "${#names[@]}" -eq 0 ]; then
   echo 'Exported from AWS Secrets Manager: none'
 else
   # Mask every value line before any value reaches GITHUB_ENV. Workflow command data is percent-decoded, so `%` and
   # carriage returns are encoded to mask the literal text.
-  for value in "${values[@]}"; do
+  masked=("${values[@]}")
+  if [ -n "$dotenv" ]; then masked=("${dotenv_values[@]}"); fi
+  for value in "${masked[@]}"; do
     while IFS= read -r line || [ -n "$line" ]; do
       line="${line%$'\r'}"
       if [ -n "${line//[[:space:]]/}" ]; then
@@ -143,7 +176,11 @@ else
     fi
     printf '%s<<%s\n%s\n%s\n' "${names[$index]}" "$delimiter" "$value" "$delimiter" >>"$GITHUB_ENV"
   done
-  echo "Exported from AWS Secrets Manager: ${names[*]}"
+  if [ -n "$dotenv" ]; then
+    echo "Exported from AWS Secrets Manager as $dotenv: ${dotenv_names[*]}"
+  else
+    echo "Exported from AWS Secrets Manager: ${names[*]}"
+  fi
 fi
 if [ "${#mapped[@]}" -gt 0 ]; then
   echo "Mapped (target<-source): ${mapped[*]}"

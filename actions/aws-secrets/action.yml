@@ -16,13 +16,22 @@ inputs:
     description: Secrets Manager secret ID or ARN. Its value must be a JSON object.
     required: true
   keys:
-    description: Comma- or newline-separated keys this job may export (each `^[A-Z][A-Z0-9_]*$`). Keys missing from the secret are skipped.
+    description: >-
+      Comma-, space-, or newline-separated keys this job may export (each `^[A-Z][A-Z0-9_]*$`). Keys missing from the
+      secret are skipped.
     required: true
   map:
     description: >-
       Optional newline-separated `TARGET=SOURCE` lines: exporting key TARGET reads the JSON key SOURCE (each name
       `^[A-Z][A-Z0-9_]*$`, one line per TARGET). Keys without a line read their own name; lines for keys this step does
       not export are ignored.
+    required: false
+    default: ""
+  dotenv:
+    description: >-
+      Optional variable name (`^[A-Z][A-Z0-9_]*$`). With it, the keys are exported as `KEY='value'` lines of this one
+      variable, a dotenv blob for the `runtime-env` action, instead of one variable per key; values must be single-line,
+      and an empty key list exports nothing instead of failing.
     required: false
     default: ""
 
@@ -50,6 +59,7 @@ runs:
         AWS_SECRETS_REGION: ${{ inputs.aws-region }}
         AWS_SECRETS_KEYS: ${{ inputs.keys }}
         AWS_SECRETS_MAP: ${{ inputs.map }}
+        AWS_SECRETS_DOTENV: ${{ inputs.dotenv }}
       run: bash "$GITHUB_ACTION_PATH/aws-secrets.sh"
 
 branding:
