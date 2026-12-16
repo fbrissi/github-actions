@@ -1,0 +1,31 @@
+name: Recheck
+
+# `/recheck` on a pull request, and an hourly sweep of the open ones, bring Quality Checks and Code Review of each head
+# to a final state (PR Recheck).
+on:
+  issue_comment:
+    types: [created]
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request to recheck; empty rechecks every open pull request.
+        required: false
+        type: string
+
+permissions: {}
+
+jobs:
+  recheck:
+    name: PR Recheck
+    uses: ./.github/workflows/pr-recheck.yml
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+      pull-requests: write
+      statuses: read
+    with:
+      pr-number: ${{ inputs.pr_number }}
+      dispatch-checks: pr-code-review.yml=Code Review

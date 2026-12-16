@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createClient } from '../ai-delivery/github.mjs';
-import { envName, feedbackDispatch, globToRegExp, pathMatcher, qaScope, qualityJoinCommand, reviewOutcome, fixFinish, fixGate, fixRecord, isCleanGrade, mergeDispatch, mergeGate, mergeOutcome, mergeRecord, parseMergeOutcome, parseHumanApproval, parseAgentReport, fixNoChange, qualityFailure, readContext, siblingConflicts } from './main.mjs';
+import { envName, feedbackDispatch, globToRegExp, pathMatcher, qaScope, qualityJoinCommand, reviewOutcome, fixFinish, fixGate, fixRecord, isCleanGrade, mergeDispatch, mergeGate, mergeOutcome, mergeRecord, parseMergeOutcome, parseHumanApproval, parseAgentReport, fixNoChange, qualityFailure, readContext, siblingConflicts, recheck, prReady, parseDispatchChecks } from './main.mjs';
 
 const REPO = 'octo/app';
 const HEAD = 'a'.repeat(40);
@@ -1459,5 +1459,266 @@ describe('rounds with a progress budget', () => {
   it('parses ids with or without a colon', () => {
     const report = parseAgentReport('pr-fix-unfixed: defect: QA-3: still failing\npr-fix-unfixed: environment: the lambda is missing\n');
     assert.deepEqual(report.unfixed.map((item) => item.id), ['QA-3', 'the-lambda-is-missing']);
+  });
+});
+
+describe('recheck', () => {
+  const base = { 'pr-number': '7', 'dispatch-checks': 'code-review.yml=Code Review\nqa.yml=AI QA' };
+  const prRun = (overrides = {}) => ({
+    id: 500, name: 'Quality Checks', workflow_id: 1, path: '.github/workflows/quality-checks.yml', event: 'pull_request',
+    head_sha: HEAD, status: 'completed', conclusion: 'success', run_attempt: 1, created_at: '2026-01-01T00:00:00Z', ...overrides
+  });
+  const qualityJob = (conclusion = 'success') => ({ id: 1, name: 'Quality Checks', conclusion, completed_at: '2026-01-01T00:05:00Z' });
+  const dispatchedRun = (id, workflow, overrides = {}) => ({
+    id, path: `.github/workflows/${workflow}`, head_branch: 'main', event: 'workflow_dispatch', status: 'completed',
+    conclusion: 'success', repository: { full_name: REPO }, created_at: '2026-01-01T00:06:00Z', ...overrides
+  });
+  const check = (id, name, runId, overrides = {}) => ({
+    id, name, status: 'completed', conclusion: 'success', external_id: String(runId), started_at: '2026-01-01T00:06:00Z', ...overrides
+  });
+
+  function recheckRepo({ pr = pull(), runs = [prRun()], jobs = [qualityJob()], checks = [], statuses = [], runById = {}, dispatched = [], required = ['Quality Checks', 'Code Review', 'AI QA'], pulls = [], comments = [] } = {}) {
+    const byName = (path) => {
+      const name = /check_name=([^&]+)/.exec(path)?.[1];
+      return name ? checks.filter((item) => item.name === decodeURIComponent(name)) : checks;
+    };
+    return fakeApi([
+      ['GET', /^\/repos\/octo\/app$/, { default_branch: 'main' }],
+      ['GET', /^\/repos\/octo\/app\/pulls\?state=open/, pulls],
+      ['GET', /^\/repos\/octo\/app\/pulls\/(\d+)$/, (match) => ({ ...pr, number: Number(match[1]) })],
+      ['GET', /^\/repos\/octo\/app\/actions\/runs\?head_sha=/, { workflow_runs: runs }],
+      ['GET', /^\/repos\/octo\/app\/actions\/runs\/\d+\/jobs/, { jobs }],
+      ['GET', /^\/repos\/octo\/app\/actions\/runs\/(\d+)$/, (match) => {
+        if (!runById[match[1]]) throw Object.assign(new Error('Not Found'), { status: 404 });
+        return runById[match[1]];
+      }],
+      ['GET', /^\/repos\/octo\/app\/actions\/workflows\/([^/]+)\/runs\?/, (match) => ({ workflow_runs: dispatched.filter((run) => run.path.endsWith(match[1])) })],
+      ['GET', /^\/repos\/octo\/app\/rules\/branches\//, [{ type: 'required_status_checks', parameters: { required_status_checks: required.map((context) => ({ context })) } }]],
+      ['GET', /^\/repos\/octo\/app\/commits\/[0-9a-f]{40}\/check-runs/, (match, body) => ({ check_runs: byName(match.input) })],
+      ['GET', /^\/repos\/octo\/app\/commits\/[0-9a-f]{40}\/status$/, { statuses }],
+      ['GET', /^\/repos\/octo\/app\/issues\/\d+\/comments$/, comments],
+      ['POST', /^\/repos\/octo\/app\/actions\/runs\/\d+\/rerun(-failed-jobs)?$/, {}],
+      ['POST', /^\/repos\/octo\/app\/actions\/workflows\/[^/]+\/dispatches$/, {}],
+      ['POST', /^\/repos\/octo\/app\/issues\/\d+\/comments$/, {}]
+    ]);
+  }
+  const posts = (api) => api.calls.filter((call) => call.method === 'POST' && !call.path.endsWith('/comments')).map((call) => call.path);
+  const commented = (api) => api.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/comments')).map((call) => call.body.body);
+
+  it('reruns the quality run that skipped its check while the pull request was a draft', async () => {
+    const api = recheckRepo({ jobs: [qualityJob('skipped')] });
+    const result = await recheck(ctxFor(base), api);
+    assert.deepEqual(posts(api), ['/repos/octo/app/actions/runs/500/rerun']);
+    assert.equal(result.outputs.action, 'recheck');
+    assert.equal(result.outputs.rechecked, '7');
+  });
+
+  it('does not rerun a draft-skipped quality run twice', async () => {
+    const api = recheckRepo({ runs: [prRun({ run_attempt: 2 })], jobs: [qualityJob('skipped')] });
+    const result = await recheck(ctxFor(base), api);
+    assert.deepEqual(posts(api), []);
+    assert.match(result.summary.join('\n'), /pr-ready/);
+    assert.equal(result.outputs.action, 'skip');
+  });
+
+  it('dispatches the review and QA checks that were never reported once quality passed', async () => {
+    const api = recheckRepo();
+    await recheck(ctxFor(base), api);
+    assert.deepEqual(posts(api), ['/repos/octo/app/actions/workflows/code-review.yml/dispatches', '/repos/octo/app/actions/workflows/qa.yml/dispatches']);
+    const dispatch = api.calls.find((call) => call.method === 'POST');
+    assert.deepEqual(dispatch.body, { ref: 'main', inputs: { pr_number: '7' } });
+    const [body] = commented(api);
+    assert.match(body, new RegExp(`<!-- pr-recheck dispatch head=${HEAD} workflow=code-review\\.yml -->`));
+    assert.match(body, new RegExp(`<!-- pr-recheck dispatch head=${HEAD} workflow=qa\\.yml -->`));
+  });
+
+  it('dispatches a caller at most max-attempts times per head', async () => {
+    const marker = (workflow, head = HEAD) => ({ user: { type: 'Bot' }, body: `<!-- pr-recheck -->\n<!-- pr-recheck dispatch head=${head} workflow=${workflow} -->` });
+    const comments = [marker('code-review.yml'), marker('code-review.yml'), marker('code-review.yml'), marker('qa.yml', OLD), { user: { type: 'User' }, body: marker('qa.yml').body }];
+    const api = recheckRepo({ comments });
+    const result = await recheck(ctxFor(base), api);
+    assert.deepEqual(posts(api), ['/repos/octo/app/actions/workflows/qa.yml/dispatches']);
+    assert.match(result.summary.join('\n'), /already dispatched code-review\.yml 3 times on aaaaaaa; dispatch it by hand/);
+  });
+
+  it('waits for a dispatched run that has not reported its check yet', async () => {
+    const api = recheckRepo({ dispatched: [dispatchedRun(800, 'code-review.yml', { status: 'queued' })] });
+    const result = await recheck(ctxFor(base), api);
+    assert.deepEqual(posts(api), ['/repos/octo/app/actions/workflows/qa.yml/dispatches']);
+    assert.match(result.summary.join('\n'), /code-review\.yml run is queued or running/);
+  });
+
+  it('redispatches a check left in progress by a cancelled run and leaves final checks alone', async () => {
+    const api = recheckRepo({
+      checks: [check(1, 'Code Review', 801, { status: 'in_progress', conclusion: null }), check(2, 'AI QA', 802)],
+      runById: { 801: dispatchedRun(801, 'code-review.yml', { conclusion: 'cancelled' }), 802: dispatchedRun(802, 'qa.yml') }
+    });
+    const result = await recheck(ctxFor(base), api);
+    assert.deepEqual(posts(api), ['/repos/octo/app/actions/workflows/code-review.yml/dispatches']);
+    assert.match(result.summary.join('\n'), /Code Review stayed in_progress after its run ended cancelled/);
+  });
+
+  it('leaves a check whose run is still going', async () => {
+    const api = recheckRepo({
+      checks: [check(1, 'Code Review', 801, { status: 'in_progress', conclusion: null }), check(2, 'AI QA', 802)],
+      runById: { 801: dispatchedRun(801, 'code-review.yml', { status: 'in_progress', conclusion: null }), 802: dispatchedRun(802, 'qa.yml') }
+    });
+    await recheck(ctxFor(base), api);
+    assert.deepEqual(posts(api), []);
+  });
+
+  it('redispatches a failed check only with retry-failed', async () => {
+    const options = {
+      checks: [check(1, 'Code Review', 801, { conclusion: 'failure' }), check(2, 'AI QA', 802)],
+      runById: { 801: dispatchedRun(801, 'code-review.yml', { conclusion: 'failure' }), 802: dispatchedRun(802, 'qa.yml') }
+    };
+    const quiet = recheckRepo(options);
+    await recheck(ctxFor(base), quiet);
+    assert.deepEqual(posts(quiet), []);
+    const retried = recheckRepo(options);
+    await recheck(ctxFor({ ...base, 'retry-failed': 'true' }), retried);
+    assert.deepEqual(posts(retried), ['/repos/octo/app/actions/workflows/code-review.yml/dispatches']);
+  });
+
+  it('reruns the newest cancelled pull request run of each workflow', async () => {
+    const api = recheckRepo({
+      runs: [
+        prRun(),
+        prRun({ id: 600, name: 'Terraform', workflow_id: 2, path: '.github/workflows/terraform.yml', conclusion: 'cancelled', created_at: '2026-01-01T00:00:00Z' }),
+        prRun({ id: 601, name: 'Lint', workflow_id: 3, path: '.github/workflows/lint.yml', conclusion: 'cancelled', created_at: '2026-01-01T00:00:00Z' }),
+        prRun({ id: 602, name: 'Lint', workflow_id: 3, path: '.github/workflows/lint.yml', conclusion: 'success', created_at: '2026-01-01T00:01:00Z' })
+      ],
+      checks: [check(1, 'Code Review', 801), check(2, 'AI QA', 802)],
+      runById: { 801: dispatchedRun(801, 'code-review.yml'), 802: dispatchedRun(802, 'qa.yml') }
+    });
+    await recheck(ctxFor(base), api);
+    assert.deepEqual(posts(api), ['/repos/octo/app/actions/runs/600/rerun']);
+  });
+
+  it('reruns a cancelled quality run and dispatches nothing yet', async () => {
+    const api = recheckRepo({ runs: [prRun({ conclusion: 'cancelled' })], jobs: [qualityJob('cancelled')] });
+    await recheck(ctxFor(base), api);
+    assert.deepEqual(posts(api), ['/repos/octo/app/actions/runs/500/rerun']);
+  });
+
+  it('stops rerunning after max-attempts', async () => {
+    const api = recheckRepo({ runs: [prRun({ conclusion: 'cancelled', run_attempt: 3 })], jobs: [qualityJob('cancelled')] });
+    const result = await recheck(ctxFor(base), api);
+    assert.deepEqual(posts(api), []);
+    assert.match(result.summary.join('\n'), /already ran 3 times/);
+  });
+
+  it('explains a head with no quality run', async () => {
+    const api = recheckRepo({ runs: [] });
+    const result = await recheck(ctxFor(base), api);
+    assert.deepEqual(posts(api), []);
+    assert.match(result.summary.join('\n'), /No quality-checks\.yml run on aaaaaaa/);
+  });
+
+  it('leaves a quality run that just finished time to dispatch the checks itself, except on a comment', async () => {
+    const now = Date.parse('2026-01-01T00:08:00Z');
+    const api = recheckRepo();
+    const result = await recheck({ ...ctxFor(base), now }, api);
+    assert.deepEqual(posts(api), []);
+    assert.match(result.summary.join('\n'), /just finished/);
+  });
+
+  it('dispatches only required checks', async () => {
+    const api = recheckRepo({ required: ['Quality Checks', 'Code Review'] });
+    const result = await recheck(ctxFor(base), api);
+    assert.deepEqual(posts(api), ['/repos/octo/app/actions/workflows/code-review.yml/dispatches']);
+    assert.match(result.summary.join('\n'), /AI QA is not a required check/);
+  });
+
+  it('names a required check that was never reported and cannot be retried', async () => {
+    const api = recheckRepo({
+      required: ['Quality Checks', 'Code Review', 'AI QA', 'terraform', 'Lint'],
+      checks: [check(1, 'Code Review', 801), check(2, 'AI QA', 802), check(3, 'Lint', 0)],
+      runById: { 801: dispatchedRun(801, 'code-review.yml'), 802: dispatchedRun(802, 'qa.yml') }
+    });
+    const result = await recheck(ctxFor(base), api);
+    assert.deepEqual(posts(api), []);
+    assert.match(result.summary.join('\n'), /terraform was never reported on aaaaaaa/);
+    assert.doesNotMatch(result.summary.join('\n'), /Lint was never/);
+  });
+
+  it('leaves drafts and forks alone', async () => {
+    for (const pr of [pull({ draft: true }), pull({ head: { ref: 'x', sha: HEAD, repo: { full_name: 'fork/app' } } })]) {
+      const api = recheckRepo({ pr, jobs: [qualityJob('skipped')] });
+      await recheck(ctxFor(base), api);
+      assert.deepEqual(posts(api), []);
+    }
+  });
+
+  const commentEvent = (body = '/recheck', user = { login: 'dev', type: 'User' }) => ({
+    action: 'created', issue: { number: 7, pull_request: {} }, comment: { id: 5, body, user }
+  });
+  const withPermission = (api, permission) => {
+    const request = api.request;
+    api.request = (method, path, body) => (path.endsWith('/collaborators/dev/permission')
+      ? (api.calls.push({ method, path }), Promise.resolve({ data: { permission, role_name: permission } }))
+      : request(method, path, body));
+    return api;
+  };
+
+  it('posts what it did on a /recheck comment and retries failed checks', async () => {
+    const api = withPermission(recheckRepo({ jobs: [qualityJob('skipped')] }), 'write');
+    await recheck({ ...ctxFor({ ...base, 'pr-number': '' }), eventName: 'issue_comment', event: commentEvent() }, api);
+    const comment = api.calls.find((call) => call.path === '/repos/octo/app/issues/7/comments');
+    assert.match(comment.body.body, /^<!-- pr-recheck -->\nRecheck of aaaaaaa \(\[run\]\(https:\/\/github\.com\/octo\/app\/actions\/runs\/42\)\):/);
+    assert.match(comment.body.body, /- Re-ran Quality Checks on aaaaaaa/);
+  });
+
+  it('refuses /recheck without write permission and ignores other comments', async () => {
+    const api = withPermission(recheckRepo({ jobs: [qualityJob('skipped')] }), 'read');
+    const result = await recheck({ ...ctxFor(base), eventName: 'issue_comment', event: commentEvent() }, api);
+    assert.equal(result.outputs.action, 'skip');
+    assert.deepEqual(posts(api), []);
+    assert.equal(commented(api).length, 1);
+    assert.match(api.calls.at(-1).body.body, /needs write, maintain, or admin permission; you have read/);
+    for (const event of [commentEvent('/recheck please'), commentEvent('/recheck', { login: 'ci[bot]', type: 'Bot' }), { ...commentEvent(), action: 'edited' }]) {
+      const quiet = withPermission(recheckRepo({ jobs: [qualityJob('skipped')] }), 'write');
+      await recheck({ ...ctxFor(base), eventName: 'issue_comment', event }, quiet);
+      assert.deepEqual(posts(quiet), []);
+      assert.deepEqual(commented(quiet), []);
+    }
+  });
+
+  it('sweeps the open ready pull requests of this repository without commenting', async () => {
+    const pulls = [pull({ number: 7 }), pull({ number: 8, draft: true }), pull({ number: 9, head: { ref: 'x', sha: HEAD, repo: { full_name: 'fork/app' } } })];
+    const api = recheckRepo({ pulls, jobs: [qualityJob('skipped')] });
+    const result = await recheck({ ...ctxFor({ ...base, 'pr-number': '' }), eventName: 'schedule' }, api);
+    assert.deepEqual(posts(api), ['/repos/octo/app/actions/runs/500/rerun']);
+    assert.deepEqual(commented(api), []);
+    assert.equal(result.outputs.rechecked, '7');
+  });
+
+  it('rejects malformed dispatch-checks', () => {
+    assert.deepEqual(parseDispatchChecks('a.yml = A b\n\n'), [{ workflow: 'a.yml', check: 'A b' }]);
+    assert.throws(() => parseDispatchChecks('Code Review'), /dispatch-checks/);
+    assert.throws(() => parseDispatchChecks('a b.yml=X'), /dispatch-checks/);
+  });
+});
+
+describe('pr-ready', () => {
+  it('reads the live draft state, not the event payload', async () => {
+    const api = fakeApi([['GET', /^\/repos\/octo\/app\/pulls\/7$/, pull({ draft: false })]]);
+    const result = await prReady({ ...ctxFor({}), event: { pull_request: { number: 7, draft: true } } }, api);
+    assert.equal(result.outputs.ready, 'true');
+    assert.equal(result.outputs.draft, 'false');
+    assert.equal(result.outputs.head_sha, HEAD);
+  });
+
+  it('is not ready for a draft', async () => {
+    const api = fakeApi([['GET', /^\/repos\/octo\/app\/pulls\/7$/, pull({ draft: true })]]);
+    const result = await prReady(ctxFor({ 'pr-number': '7' }), api);
+    assert.equal(result.outputs.ready, 'false');
+  });
+
+  it('is ready outside a pull request', async () => {
+    const api = fakeApi([]);
+    const result = await prReady({ ...ctxFor({}), event: {} }, api);
+    assert.equal(result.outputs.ready, 'true');
+    assert.equal(api.calls.length, 0);
   });
 });

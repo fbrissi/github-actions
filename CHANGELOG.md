@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.7.0
+
+### Added
+
+- **pr-recheck:** New reusable workflow `pr-recheck.yml` and `pr-gate` command `recheck`, run by a `/recheck` comment,
+  a schedule, or a dispatch. They bring every required check of a same-repository pull request head to a final state
+  without an admin bypass. They rerun the newest cancelled `pull_request` run of each workflow on the head, and rerun
+  a quality run that skipped while the pull request was a draft, once. After the quality check passes, they dispatch
+  the review and QA callers whose required check is missing, stuck `in_progress` behind a finished run, or ended
+  without a verdict. They name what only a push can fix: a required check added after the last push, or a head with
+  no run at all. `/recheck` also retries failed runs (failed jobs) and failed checks, and replies with what it did.
+  Reruns and dispatches are capped per head by `max-attempts`; each dispatch is recorded in a bot comment.
+  This repository runs it from `recheck.yml`.
+- **pr-gate:** New command `pr-ready` outputs whether the pull request is a draft *now*. A rerun keeps the payload of
+  its first attempt, so a quality workflow that gates its jobs on `github.event.pull_request.draft` never runs them on
+  a rerun of a draft-time run; gating on `pr-ready` does. GitHub can start one run with the draft payload for a draft
+  push and a `ready_for_review` seconds later, with no run for the second event. That run skips the quality job,
+  which counts as passing, and never dispatches the review and QA. See
+  [PR Recheck](docs/workflows/pr-recheck.md#gate-on-the-live-draft-state).
+
 ## v3.6.0
 
 ### Changed

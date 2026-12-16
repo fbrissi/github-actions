@@ -20,6 +20,8 @@ from a secret store instead of GitHub secrets (a reusable workflow only accepts 
 | `merge-outcome` | none | Reads the harness output (`output-file`, default the ai-harness file) and the harness `outcome`, and outputs `result`: `merged`, `held`, or `not-evaluated` from the last `merge-risk-result:` line, and `human_approval` (`required` when a held decision's `merge-risk-human-approval: required` line says its risk needs a person's approval) (older skills: the `PR #<n>: MERGE / HOLD` line; a failed harness without a result is `not-evaluated`). |
 | `merge-record` | GitHub App token with `pull-requests: write` | Posts the `<!-- merge-decision head=<sha> -->` comment, so each head commit is decided once. |
 | `qa-scope` | `contents: read`, `pull-requests: read` (the job's `GITHUB_TOKEN` is enough) | Decides whether [QA](../../docs/workflows/review-and-qa.md) runs on `pr-number`: output `action` `run` or `skip`, `result` `run`, `no-runtime-changes`, or `synced`, and `reason`. With `skip-synced-from-default`, a pull request whose commits are all on the default branch is `synced`. With `run-paths`, it is `no-runtime-changes` when no file it changes (either name of a rename; the files API is paginated) matches. A comparison, a files list it cannot read, or a list cut at the API's 3000 files runs QA. Neither input set always runs QA. |
+| `recheck` | `actions: write`, `checks`, `contents`, and `statuses` read, `pull-requests: write` (the job's `GITHUB_TOKEN` is enough) | Brings the required checks of `pr-number` (or of each open, ready, same-repository pull request, up to 50) to a final state with the rules of [PR Recheck](../../docs/workflows/pr-recheck.md): reruns the newest cancelled `pull_request` run of each workflow on the head, and once the `quality-check-name` job of `quality-workflow` skipped (a draft-time run), once; when that job passed, dispatches each `dispatch-checks` workflow whose required check is missing, stuck behind a finished run, or ended without a verdict. With `retry-failed`, also failed runs (failed jobs) and failed checks. Each dispatch is recorded in a `<!-- pr-recheck dispatch head=<sha> workflow=<file> -->` bot comment, and a workflow is dispatched at most `max-attempts` times per head. On an `issue_comment` event it handles the `/recheck` command (first line exact, write permission) and replies with what it did. Output `action` `recheck` or `skip`, and `rechecked`. |
+| `pr-ready` | `pull-requests: read` (the job's `GITHUB_TOKEN` is enough) | Outputs `ready` (`true` unless the pull request of `pr-number` or of the event is a draft now) and `draft`, read live: a rerun keeps the draft flag of its first attempt's payload. Outside a pull request, `ready` is `true`. Gate quality jobs on it so a rerun of a draft-time run runs them. |
 | `sibling-conflicts` | `actions: write`, `pull-requests: read` (the job's `GITHUB_TOKEN` is enough) | Lists the open, non-draft pull requests of this repository into `base-ref` (all but `pr-number`, the one that just merged; head branches limited by `branch-prefixes`), waits for GitHub to compute whether each merges, and dispatches `merge-workflow` with `pr_number` for each conflicting one, and for each GitHub has not computed yet (the decision reads it again and skips unless it conflicts). Output `conflicting`: their numbers. Run it after a merge into a release branch: GitHub runs no checks on a conflicting head, so nothing else would move those pull requests. |
 
 Only comments by bots count as markers, so the record commands need an App token, not a personal one.
@@ -50,7 +52,7 @@ jobs:
 
 | Input | Default | Description |
 |---|---|---|
-| `command` | – (required) | `feedback-dispatch`, `quality-join`, `quality-failure`, `fix-gate`, `fix-record`, `fix-finish`, `merge-dispatch`, `merge-gate`, `merge-outcome`, `merge-record`, `qa-scope`, or `sibling-conflicts`. |
+| `command` | – (required) | `feedback-dispatch`, `quality-join`, `quality-failure`, `fix-gate`, `fix-record`, `fix-finish`, `merge-dispatch`, `merge-gate`, `merge-outcome`, `merge-record`, `qa-scope`, `sibling-conflicts`, `recheck`, or `pr-ready`. |
 | `github-token` | `github.token` | Token for the GitHub API (see the table above). |
 | `pr-number` | `""` | Pull request number. |
 | `opt-in-label` | `ai:auto-fix` | `fix-gate`: opt-in label. |
@@ -76,8 +78,13 @@ jobs:
 | `ignore-jobs` | `""` | `quality-failure`: regular expression of job names that never count, such as an aggregate job. |
 | `run-paths` | `""` | `qa-scope`: whitespace-separated globs of the runtime paths (`**` crosses directories, `*` and `?` do not, `{a,b}`, `[...]`; a leading `!` takes matches out again, and the last matching pattern decides). |
 | `skip-synced-from-default` | `false` | `qa-scope`: `true` skips a pull request whose commits are all on the default branch. |
+| `quality-workflow` | `quality-checks.yml` | `recheck`: quality workflow file that runs on `pull_request`. |
+| `quality-check-name` | `Quality Checks` | `recheck`: job of `quality-workflow` whose success lets `dispatch-checks` run. |
+| `dispatch-checks` | `""` | `recheck`: `workflow=check name` lines dispatched with `pr_number` on the default branch. |
+| `retry-failed` | `false` | `recheck`: `true` also retries failed runs and failed checks (always on `/recheck`). |
+| `max-attempts` | `3` | `recheck`: a run is rerun only while its attempts are below this number; each `dispatch-checks` workflow is dispatched at most this many times per head. |
 
-Outputs (`quality-failure`: `action`, `pr_number`, `head_sha`, `round`, `handoff`, `repair_reason`; `qa-scope`: `action`, `pr_number`, `result`, `reason`): `action`, `pr_number`, `round`, `head_ref`, `head_sha`, `base_ref`, `base_sha`, `check_run_id`,
+Outputs (`quality-failure`: `action`, `pr_number`, `head_sha`, `round`, `handoff`, `repair_reason`; `qa-scope`: `action`, `pr_number`, `result`, `reason`; `recheck`: `action`, `rechecked`; `pr-ready`: `ready`, `draft`, `pr_number`, `head_sha`): `action`, `pr_number`, `round`, `head_ref`, `head_sha`, `base_ref`, `base_sha`, `check_run_id`,
 `required_approvals`, `request_review`, `handoff`, `repair`, `repair_reason`, `result`, and `reason`.
 
 The script uses Node.js (installed with actions/setup-node when the runner has none) and no dependencies. Run the
