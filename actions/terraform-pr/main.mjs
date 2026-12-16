@@ -220,7 +220,8 @@ const OWN_STATUS = /^terraform(?:\/(?:plan|apply)\/.+)?$/;
 const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
 const MAX_LISTED = 10;
 
-export const enabled = (value) => !/^(?:false|0|no|off)$/i.test(String(value ?? '').trim());
+// Opt-in flag: only `true`, `1`, `yes`, or `on` turn it on (empty is off).
+export const enabled = (value) => /^(?:true|1|yes|on)$/i.test(String(value ?? '').trim());
 
 // `ignored-checks`: regular expressions separated by newlines or commas.
 export function parseIgnored(raw = '') {

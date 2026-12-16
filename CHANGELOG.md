@@ -21,8 +21,9 @@ merging a pull request that adds one tags the release and moves the major tag.
 - **terraform:** `/apply` waits for the other checks of the head: it is refused, with the names (up to ten), while a
   check run is queued, in progress, or concluded `failure`, `timed_out`, `cancelled`, `action_required`,
   `startup_failure`, or `stale`, or while a commit status is `pending`, `failure`, or `error`. This workflow's own
-  checks and statuses never count. New inputs `require-green-checks` (default `"true"`; `"false"` turns the gate off)
-  and `ignored-checks` (regular expressions of check run names and status contexts to skip). Without read access to
+  checks and statuses never count. Opt-in: new input `require-green-checks: "true"` (default `"false"` in v3, so
+  callers keep the v3.4.0 behavior until they turn it on; it becomes the default in the next major), and
+  `ignored-checks` (regular expressions of check run names and status contexts to skip). Without read access to
   check runs (private repositories; the workflow does not ask for `checks: read`), only statuses are checked and the
   reply says so. `/plan` and `/unlock` are not gated. See [Checks gate](docs/workflows/terraform.md#checks-gate).
 
@@ -35,8 +36,8 @@ merging a pull request that adds one tags the release and moves the major tag.
 ### Migrating
 
 No caller change is needed: permissions are the same. To block merges until applied, require the `terraform` status
-in the branch ruleset (fork pull requests never get it). Set `require-green-checks: "false"` to keep the v3.4.0
-`/apply` behavior, or list checks that must not block it in `ignored-checks`.
+in the branch ruleset (fork pull requests never get it). Set `require-green-checks: "true"` to make
+`/apply` wait for green checks, and list checks that must not block it in `ignored-checks`.
 
 ## v3.4.0
 

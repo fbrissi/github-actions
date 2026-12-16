@@ -237,7 +237,7 @@ describe('diffMarkers', () => {
 
 describe('/apply checks gate', () => {
   const planned = [{ context: 'terraform/plan/org', state: 'success', description: `1 to add · sha256:${HASH}` }];
-  const apply = (options = {}, ctx = {}) => context(ctxFor('issue_comment', ctx), fakeApi(routes({ statuses: planned, ...options })), commentEvent('/apply'));
+  const apply = (options = {}, ctx = {}) => context(ctxFor('issue_comment', { 'require-green-checks': 'true', ...ctx }), fakeApi(routes({ statuses: planned, ...options })), commentEvent('/apply'));
 
   it('applies when every other check passed, was skipped, or is this workflow\'s own', async () => {
     const checkRuns = [
@@ -282,22 +282,24 @@ describe('/apply checks gate', () => {
   });
 
   it('falls back to statuses when the token cannot read check runs', async () => {
+    const gated = ctxFor('issue_comment', { 'require-green-checks': 'true' });
     const forbidden = ['GET', /\/check-runs/, () => { throw Object.assign(new Error('403'), { status: 403 }); }];
-    const ok = await context(ctxFor('issue_comment'), fakeApi([forbidden, ...routes({ statuses: planned })]), commentEvent('/apply'));
+    const ok = await context(gated, fakeApi([forbidden, ...routes({ statuses: planned })]), commentEvent('/apply'));
     assert.equal(ok.outputs.mode, 'apply');
     assert.match(ok.reply, /Check runs were not verified/);
     const failing = [...planned, { context: 'ext/scan', state: 'failure' }];
-    const denied = await context(ctxFor('issue_comment'), fakeApi([forbidden, ...routes({ statuses: failing })]), commentEvent('/apply'));
+    const denied = await context(gated, fakeApi([forbidden, ...routes({ statuses: failing })]), commentEvent('/apply'));
     assert.match(denied.reply, /failed: `ext\/scan`\. Check runs were not verified/);
     const broken = ['GET', /\/check-runs/, () => { throw Object.assign(new Error('500'), { status: 500 }); }];
-    await assert.rejects(context(ctxFor('issue_comment'), fakeApi([broken, ...routes({ statuses: planned })]), commentEvent('/apply')), /500/);
+    await assert.rejects(context(gated, fakeApi([broken, ...routes({ statuses: planned })]), commentEvent('/apply')), /500/);
   });
 
   it('reads every page of check runs', async () => {
+    const gated = ctxFor('issue_comment', { 'require-green-checks': 'true' });
     const page = (n) => Array.from({ length: n }, (_, index) => ({ name: `ok ${index}`, status: 'completed', conclusion: 'success' }));
     const pages = { 1: page(100), 2: [{ name: 'late', status: 'queued' }] };
     const paged = ['GET', /\/check-runs\?per_page=100&page=(\d+)$/, (match) => ({ total_count: 101, check_runs: pages[match[1]] })];
-    const result = await context(ctxFor('issue_comment'), fakeApi([paged, ...routes({ statuses: planned })]), commentEvent('/apply'));
+    const result = await context(gated, fakeApi([paged, ...routes({ statuses: planned })]), commentEvent('/apply'));
     assert.match(result.reply, /still running: `late`/);
   });
 
@@ -307,7 +309,8 @@ describe('/apply checks gate', () => {
   });
 
   it('parses its inputs', () => {
-    assert.equal(enabled(''), true);
+    assert.equal(enabled(''), false);
+    assert.equal(enabled('off'), false);
     assert.equal(enabled('true'), true);
     assert.equal(enabled('FALSE'), false);
     assert.equal(enabled('0'), false);

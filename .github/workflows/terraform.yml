@@ -63,10 +63,10 @@ on:
       require-green-checks:
         description: >-
           `true` refuses `/apply` while another check run or commit status of the head is running, pending, or failed
-          (this workflow's own are ignored); `false` turns that gate off.
+          (this workflow's own are ignored). Off by default in v3; it becomes the default in the next major.
         required: false
         type: string
-        default: "true"
+        default: "false"
       ignored-checks:
         description: >-
           Regular expressions, one per line or comma separated, matched against check run names and status contexts

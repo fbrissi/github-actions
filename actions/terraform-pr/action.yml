@@ -25,9 +25,9 @@ inputs:
     required: false
     default: "0"
   require-green-checks:
-    description: "`context`: `false` lets `/apply` run while other checks of the head are not green."
+    description: "`context`: `true` refuses `/apply` while other checks of the head are not green."
     required: false
-    default: "true"
+    default: "false"
   ignored-checks:
     description: "`context`: regular expressions (one per line or comma separated) of check run names and status contexts the `/apply` checks gate ignores."
     required: false
