@@ -6,7 +6,7 @@ scale sets: the official `ghcr.io/actions/actions-runner` plus the tools that jo
 so self-hosted jobs fail with errors such as `ruby: command not found` or `tar (child): xz: Cannot exec`.
 
 ```text
-ghcr.io/fbrissi/actions-runner:<runner version>   # for example 2.338.2
+ghcr.io/fbrissi/actions-runner:<runner version>   # for example 2.339.1
 ghcr.io/fbrissi/actions-runner:sha-<commit>
 ghcr.io/fbrissi/actions-runner:latest
 ```
