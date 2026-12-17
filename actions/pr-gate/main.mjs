@@ -115,7 +115,15 @@ async function headIsClean(ctx, api, pr) {
   const { repo } = ctx;
   const sha = pr.head.sha;
   const fixName = ctx['check-name'] || 'PR Fix';
-  const runs = await paginateKey(api, `/repos/${repo}/actions/runs?head_sha=${sha}`, 'workflow_runs');
+  let runs;
+  try {
+    runs = await paginateKey(api, `/repos/${repo}/actions/runs?head_sha=${sha}`, 'workflow_runs');
+  } catch (error) {
+    // The gate job's token has no `actions: read` (callers do not grant it), so the head cannot be shown clean: the
+    // round limit then decides (an extra round or an escalation) instead of the job failing with no handoff.
+    if (error.status === 403) return false;
+    throw error;
+  }
   const ignoredSuites = new Set(runs.filter((run) => DISPATCHER_EVENTS.has(run.event)).map((run) => run.check_suite_id));
   const checks = newestPerWorkflow((await paginateKey(api, `/repos/${repo}/commits/${sha}/check-runs?filter=latest`, 'check_runs'))
     .filter((check) => !ignoredSuites.has(check.check_suite?.id) && check.name !== fixName), runs);

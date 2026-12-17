@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.10.1
+
+### Fixed
+
+- **pr-fix:** Past `max-rounds`, `fix-gate` no longer fails when its token cannot list the Actions runs of the head
+  (`403 Resource not accessible by integration`; the gate job has no `actions: read`). The head is then not treated as
+  clean, so the round limit decides: an extra round or an escalation with its handoff, instead of a failed job that
+  left the pull request with no fix, no merge decision, and no human notified.
+
 ## v3.10.0
 
 ### Added
