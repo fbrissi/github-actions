@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
-## v3.10.1
+## v3.10.2
 
 ### Fixed
 
@@ -14,6 +14,16 @@ merging a pull request that adds one tags the release and moves the major tag.
   (`403 Resource not accessible by integration`; the gate job has no `actions: read`). The head is then not treated as
   clean, so the round limit decides: an extra round or an escalation with its handoff, instead of a failed job that
   left the pull request with no fix, no merge decision, and no human notified.
+
+## v3.10.1
+
+### Changed
+
+- **actions-runner image:** The runner base moves to `ghcr.io/actions/actions-runner:2.339.1`, so the published tag is
+  `ghcr.io/fbrissi/actions-runner:2.339.1`. Node.js LTS 26.15.1, AWS CLI 2.44.2, yq 4.55.1, GitHub CLI 2.108.0, and
+  Kool 3.11.0, each with its SHA-256 per architecture from the vendor's published checksums (the AWS CLI ones from the
+  PGP-verified downloads); the Docker Compose plugin stays at 5.8.1, its latest release. Pin the new digest from the
+  **Actions Runner Image** run summary.
 
 ## v3.10.0
 
