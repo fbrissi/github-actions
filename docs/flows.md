@@ -312,7 +312,7 @@ flowchart LR
 
 The review issue body is the batch's durable state; adjust and approve runs of one issue share a concurrency group, and
 an approved or partly published batch can no longer be adjusted. Optional Slack messages follow the flow (review,
-published, and manual channels), and X runs save the rotated refresh token through a secrets-only GitHub App. Details: [Social Content](workflows/social-content.md).
+published, and manual channels), and X runs save the rotated refresh token through a secrets-only GitHub App, or to its own AWS secret with `x-token-secret-id`. Details: [Social Content](workflows/social-content.md).
 
 ## Release
 

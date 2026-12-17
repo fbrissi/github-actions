@@ -120,6 +120,7 @@ jobs:
 | `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
 | `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
 | `secrets-map` | `""` | `TARGET=SOURCE` lines: which key of the JSON secret feeds each workflow secret; unmapped secrets use their own name. See [Secrets from AWS Secrets Manager](../configuration.md#one-secret-per-organization-and-secrets-map). |
+| `repo-secrets-id` | `""` | Secrets Manager secret with only this repository's keys (`GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN`, `GOOGLE_API_KEY`, `AZURE_SPEECH_KEY`, `SLACK_BOT_TOKEN`), read with `aws-role-to-assume` right after the same keys of `secrets-id`: a key in either secret works, this one wins, and a GitHub secret still wins over both. The model tokens stay in `secrets-id`. See [All credentials in AWS](#all-credentials-in-aws). |
 | `app-role-to-assume` | `""` | Set it when the App keys live in their own secret: the agent's job then never loads an App key from AWS and opens the review issue with `GITHUB_TOKEN` (or a GitHub secret `AGENT_APP_PRIVATE_KEY`). Empty keeps loading the App key from `secrets-id` (deprecated, warned). See [Keep the App keys away from the agent](../configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume). |
 
 Secrets: `GOOGLE_DRIVE_CLIENT_SECRET` and `GOOGLE_DRIVE_REFRESH_TOKEN` (scope `drive.file`, required, as GitHub secrets
@@ -167,7 +168,7 @@ jobs:
 Inputs: `command` (default `/adjust`, keep it equal to `review.commands.adjust`), and `profile`, `label`, `drive-root`,
 `instructions`, `video`, `extra-skills`, `skills-ref`, the harness and model inputs, `timeout-minutes` (60),
 `job-timeout-minutes` (90), `agent-client-id`, `google-drive-client-id`, `slack-approval-channel`, `slack-media-max-mb`, `environment`,
-`runs-on`, and `aws-role-to-assume`, `aws-region`, `secrets-id`, and `secrets-map`, as in Generate. Secrets: the same as Generate. A new revision gets its own Slack review message.
+`runs-on`, and `aws-role-to-assume`, `aws-region`, `secrets-id`, `secrets-map`, `repo-secrets-id`, and `app-role-to-assume`, as in Generate. Secrets: the same as Generate. A new revision gets its own Slack review message.
 
 ## Publish
 
@@ -315,6 +316,12 @@ jobs:
 | `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
 | `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
 | `secrets-map` | `""` | `TARGET=SOURCE` lines: which key of the JSON secret feeds each workflow secret; unmapped secrets use their own name. See [Secrets from AWS Secrets Manager](../configuration.md#one-secret-per-organization-and-secrets-map). |
+| `repo-secrets-id` | `""` | Secrets Manager secret with the keys shared with Generate and Adjust (`GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN`, `SLACK_BOT_TOKEN`), read with `aws-role-to-assume` right after the same keys of `secrets-id`: a key in either secret works, this one wins, and a GitHub secret still wins over both. |
+| `app-role-to-assume` | `""` | IAM role ARN that reads `app-secrets-id`. With it, `AGENT_APP_PRIVATE_KEY` and `SECRETS_APP_PRIVATE_KEY` come from `app-secrets-id` through this role, never from `secrets-id`; both roles are assumed in the publish job, which runs in `environment` (no agent runs here). Empty reads them from `secrets-id`. |
+| `app-secrets-id` | `""` | Secrets Manager secret with the GitHub App private keys, read with `app-role-to-assume`. |
+| `app-secrets-map` | `""` | `TARGET=SOURCE` lines for `app-secrets-id`, like `secrets-map`. |
+| `x-token-secret-id` | `""` | Secrets Manager secret `{"X_REFRESH_TOKEN": "..."}` read and written with `aws-role-to-assume`: X runs read the token from it and save the rotated one to it (`put-secret-value`), with no secrets App. See [Tokens in AWS](#tokens-in-aws). |
+| `threads-token-secret-id` | `""` | Secrets Manager secret `{"THREADS_ACCESS_TOKEN": "..."}` read and written with `aws-role-to-assume`: Threads runs read the token from it, take its age from the secret's `LastChangedDate`, and save the refreshed one to it, with no secrets App. See [Tokens in AWS](#tokens-in-aws). |
 
 Secrets, all optional so a caller passes only its platforms': `GOOGLE_DRIVE_CLIENT_SECRET`,
 `GOOGLE_DRIVE_REFRESH_TOKEN` (and `GOOGLE_DRIVE_CLIENT_ID`); `FACEBOOK_PAGE_ACCESS_TOKEN` (Facebook:
@@ -329,8 +336,10 @@ name); `X_CLIENT_ID`, `X_CLIENT_SECRET`, `X_REFRESH_TOKEN`, and `SECRETS_APP_PRI
 `AGENT_APP_PRIVATE_KEY`.
 
 Any of them can also be a key of the `secrets-id` secret ([Secrets from AWS Secrets
-Manager](../configuration.md#secrets-from-aws-secrets-manager)), except that the rotating `X_REFRESH_TOKEN` and
-`THREADS_ACCESS_TOKEN` should stay GitHub secrets: the rotated value is saved back to the GitHub secret, never to AWS.
+Manager](../configuration.md#secrets-from-aws-secrets-manager)), the shared Drive and Slack keys of `repo-secrets-id`,
+and the App keys of `app-secrets-id`. The rotating `X_REFRESH_TOKEN` and `THREADS_ACCESS_TOKEN` stay GitHub secrets
+unless they have their own AWS secret ([Tokens in AWS](#tokens-in-aws)): without one, the rotated value is saved back
+to the GitHub secret, never to `secrets-id`.
 
 A rejected OAuth refresh token (`invalid_grant`: expired or revoked; Google tokens from a consent screen in Testing
 mode expire after 7 days) fails the run with an error that says to authorize again and update the secret, and the
@@ -434,6 +443,58 @@ jobs:
 
 Pass the X and Threads secrets (and `SECRETS_APP_PRIVATE_KEY`) to the approval comment caller too when it should
 handle manual runs, `/publicar`, or `/republicar` of those batches; an approval itself only records the batch.
+
+### Tokens in AWS
+
+With `x-token-secret-id` or `threads-token-secret-id`, the rotating token lives in its own Secrets Manager JSON secret
+(`{"X_REFRESH_TOKEN": "..."}`, `{"THREADS_ACCESS_TOKEN": "..."}`), read and written with `aws-role-to-assume`, and the
+secrets GitHub App is not needed for that platform (`secrets-writer` is on):
+
+- The publish job loads the token from that secret right before **Publish**, over `secrets-id` and over a GitHub
+  secret of the same name, because that is where the rotated value goes. When the key is missing (a new, empty `{}`
+  secret), the GitHub secret, then `secrets-id`, is used once and the rotated token lands in AWS, so a migration needs
+  no manual copy.
+- **Save rotated X refresh token** and **Save refreshed Threads token** write the new value with `aws secretsmanager
+  put-secret-value` (the other keys of the secret are kept), from the publisher's temporary file through private
+  temporary files, masked and never on a command line or in the log. The rules are unchanged: X saves even after a
+  failed publisher and fails loudly when it cannot; Threads only warns.
+- Threads judges the 24-hour refresh rule and the 7-day reminder by the secret's `LastChangedDate` (`describe-secret`,
+  metadata only) instead of the GitHub secret's `updated_at`.
+- The X concurrency group is the same, so two runs never spend the same refresh token. The AWS credentials stay inside
+  the steps that use them, as in [`aws-secrets`](../../actions/aws-secrets/README.md).
+
+The role needs `secretsmanager:GetSecretValue` and `secretsmanager:PutSecretValue` on each token secret, plus
+`secretsmanager:DescribeSecret` on the Threads one (and `kms:Decrypt` and `kms:GenerateDataKey` on a customer managed
+key). Empty inputs keep the GitHub secrets and the secrets App.
+
+### All credentials in AWS
+
+A caller can keep every credential in AWS and pass no GitHub secret: the organization keys in `secrets-id`, the keys
+this repository shares across the three workflows in `repo-secrets-id`, the App keys in `app-secrets-id`, and the
+rotating tokens in their own secrets. Each step loads only the keys it uses, from whichever secret has them.
+
+```yaml
+# Generate (Adjust takes the same inputs): the review issue is opened with GITHUB_TOKEN.
+    with:
+      aws-role-to-assume: ${{ vars.AI_MODELS_ROLE_ARN }}
+      secrets-id: ci/<organization>/models
+      repo-secrets-id: ci/<organization>/<repository>
+      app-role-to-assume: ${{ vars.AI_APPS_ROLE_ARN }}
+
+# Publish, for example the X caller; Threads uses threads-token-secret-id instead.
+    with:
+      scheduled-platform: x
+      aws-role-to-assume: ${{ vars.SOCIAL_PUBLISH_ROLE_ARN }}
+      secrets-id: ci/<organization>/<repository>/publish
+      repo-secrets-id: ci/<organization>/<repository>
+      app-role-to-assume: ${{ vars.AI_APPS_ROLE_ARN }}
+      app-secrets-id: ci/<organization>/apps
+      x-token-secret-id: ci/<organization>/<repository>/x-token
+```
+
+In Generate and Adjust, `app-role-to-assume` only keeps the App key out of the agent's job: the agent opens and updates
+the review issue itself, so these workflows use `GITHUB_TOKEN` there and read no App key from AWS. Publish runs no
+agent, so it loads `AGENT_APP_PRIVATE_KEY` from `app-secrets-id` with the App role, in the caller's `environment`.
 
 ## Manual publishing mode
 

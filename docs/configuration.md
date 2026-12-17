@@ -215,8 +215,13 @@ JSON. Non-secret configuration (App client IDs, models, harness, URLs) stays in 
 | `terraform-permissions.yml` | `CLOUDFLARE_API_TOKEN` |
 
 `X_REFRESH_TOKEN` and `THREADS_ACCESS_TOKEN` rotate: `social-content-publish.yml` saves the new value back to the
-GitHub secret of the same name (through the secrets App), never to AWS. Keep those two as GitHub secrets passed by the
-caller, since the GitHub secret wins; a rotated X token kept only in AWS stops working after the next refresh.
+GitHub secret of the same name (through the secrets App), never to `secrets-id`. Keep those two as GitHub secrets passed
+by the caller, or give each its own AWS secret with `x-token-secret-id` and `threads-token-secret-id`, which the
+workflow reads and writes with `aws-role-to-assume` ([Tokens in AWS](workflows/social-content.md#tokens-in-aws)); a
+rotated X token kept only in `secrets-id` stops working after the next refresh. The social-content workflows also take
+`repo-secrets-id` for the keys of one repository (Drive, Google API, Azure Speech, Slack), and Publish takes
+`app-role-to-assume`, `app-secrets-id`, and `app-secrets-map` for its App keys
+([All credentials in AWS](workflows/social-content.md#all-credentials-in-aws)).
 
 `release.yml` keeps `TFC_API_TOKEN` as a GitHub secret, and `terraform.yml` already reads provider credentials from
 its own Secrets Manager secrets.

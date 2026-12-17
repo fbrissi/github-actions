@@ -145,6 +145,17 @@ on:
         required: false
         type: string
         default: ""
+      repo-secrets-id:
+        description: >-
+          AWS Secrets Manager secret ID or ARN of a JSON secret with only this repository's keys, read with
+          `aws-role-to-assume` (which then needs `secretsmanager:GetSecretValue` on it too): `GOOGLE_DRIVE_CLIENT_ID`,
+          `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN`, `GOOGLE_API_KEY`, `AZURE_SPEECH_KEY`, and
+          `SLACK_BOT_TOKEN`. Each step loads them from `secrets-id` and then from this secret, so a key in either one
+          works and this one wins; a GitHub secret of the same name still wins over both. The model tokens still come
+          from `secrets-id`. Empty changes nothing.
+        required: false
+        type: string
+        default: ""
       app-role-to-assume:
         description: >-
           Set it (to the role that reads the GitHub App keys in the other workflows) when the App keys live in a separate
@@ -248,6 +259,15 @@ jobs:
           map: ${{ inputs.secrets-map }}
           keys: ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,GOOGLE_DRIVE_CLIENT_ID
 
+      - name: Load repository secrets from AWS
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.repo-secrets-id }}
+          keys: GOOGLE_DRIVE_CLIENT_ID
+
       - name: Check settings
         id: settings
         env:
@@ -305,7 +325,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Clear secrets from AWS
-        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ always() && inputs.aws-role-to-assume != '' && (inputs.secrets-id != '' || inputs.repo-secrets-id != '') }}
         run: |
           {
             echo 'AGENT_APP_PRIVATE_KEY='
@@ -335,7 +355,7 @@ jobs:
           permission-issues: write
 
       - name: Clear secrets from AWS
-        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ always() && inputs.aws-role-to-assume != '' && (inputs.secrets-id != '' || inputs.repo-secrets-id != '') }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v7
@@ -390,6 +410,15 @@ jobs:
           keys: >-
             ANTHROPIC_API_KEY,AZURE_SPEECH_KEY,CLAUDE_CODE_OAUTH_TOKEN,GOOGLE_API_KEY,GOOGLE_DRIVE_CLIENT_ID,GOOGLE_DRIVE_CLIENT_SECRET,GOOGLE_DRIVE_REFRESH_TOKEN,OPEN_AI_TOKEN
 
+      - name: Load repository secrets from AWS
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.repo-secrets-id }}
+          keys: AZURE_SPEECH_KEY,GOOGLE_API_KEY,GOOGLE_DRIVE_CLIENT_ID,GOOGLE_DRIVE_CLIENT_SECRET,GOOGLE_DRIVE_REFRESH_TOKEN
+
       # The agent opens the review issue itself; when it fails, the next step opens it from the batch it left.
       - name: Run ${{ matrix.platform }}-content agent
         id: agent
@@ -422,7 +451,7 @@ jobs:
           github-token: ${{ steps.app-token.outputs.token || github.token }}
 
       - name: Clear secrets from AWS
-        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ always() && inputs.aws-role-to-assume != '' && (inputs.secrets-id != '' || inputs.repo-secrets-id != '') }}
         run: |
           {
             echo 'ANTHROPIC_API_KEY='
@@ -463,6 +492,15 @@ jobs:
           map: ${{ inputs.secrets-map }}
           keys: GOOGLE_DRIVE_CLIENT_ID,GOOGLE_DRIVE_CLIENT_SECRET,GOOGLE_DRIVE_REFRESH_TOKEN
 
+      - name: Load repository secrets from AWS
+        if: ${{ !cancelled() && steps.skills.outcome == 'success' && inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.repo-secrets-id }}
+          keys: GOOGLE_DRIVE_CLIENT_ID,GOOGLE_DRIVE_CLIENT_SECRET,GOOGLE_DRIVE_REFRESH_TOKEN
+
       - name: Open missing review issue
         id: open
         if: ${{ !cancelled() && steps.skills.outcome == 'success' }}
@@ -483,7 +521,7 @@ jobs:
           agent-outcome: ${{ steps.agent.outcome || 'failure' }}
 
       - name: Clear secrets from AWS
-        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ always() && inputs.aws-role-to-assume != '' && (inputs.secrets-id != '' || inputs.repo-secrets-id != '') }}
         run: |
           {
             echo 'GOOGLE_DRIVE_CLIENT_ID='
@@ -501,6 +539,15 @@ jobs:
           map: ${{ inputs.secrets-map }}
           keys: SLACK_BOT_TOKEN
 
+      - name: Load repository secrets from AWS
+        if: ${{ !cancelled() && steps.open.outcome == 'success' && (inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL) != '' && inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.repo-secrets-id }}
+          keys: SLACK_BOT_TOKEN
+
       # Opt-in: one Slack message per review issue of this run; without SLACK_BOT_TOKEN it only logs that it is off.
       - name: Notify Slack
         if: ${{ !cancelled() && steps.open.outcome == 'success' && (inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL) != '' }}
@@ -516,5 +563,5 @@ jobs:
           slack-media-max-mb: ${{ inputs.slack-media-max-mb || vars.SLACK_MEDIA_MAX_MB }}
 
       - name: Clear secrets from AWS
-        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ always() && inputs.aws-role-to-assume != '' && (inputs.secrets-id != '' || inputs.repo-secrets-id != '') }}
         run: echo 'SLACK_BOT_TOKEN=' >> "$GITHUB_ENV"
