@@ -17,6 +17,11 @@
 // With repo-secrets-id, the agent's job of ai-task, pr-fix, and qa also reads a secret with only that repository's keys,
 // with the same role: SENTRY_AUTH_TOKEN for the issue tasks and runtime-env-keys as the RUNTIME_ENV blob, which then
 // never comes from secrets-id.
+//
+// The social-content workflows read their repository keys (Drive, Google API, Azure Speech, Slack) from repo-secrets-id
+// right after the same keys of secrets-id, so either secret works and the repository one wins. social-content-publish
+// also reads its App keys with app-role-to-assume from app-secrets-id, and the rotating X and Threads tokens from (and
+// saves them to) their own secrets with aws-role-to-assume.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -56,6 +61,28 @@ export const isRepoLoad = (step) => step.includes('secret-id: ${{ inputs.repo-se
   && (/\n {10}keys: SENTRY_AUTH_TOKEN(\n|$)/.test(step) && step.includes(`startsWith(inputs.task, 'issue-') && ${REPO_COND} }}`)
     || /\n {10}keys: \$\{\{ inputs\.runtime-env-keys \}\}\n {10}dotenv: RUNTIME_ENV(\n|$)/.test(step)
       && step.includes(`${REPO_COND} && inputs.runtime-env-keys != '' }}`));
+const SOCIAL = ['social-content-adjust.yml', 'social-content-generate.yml', 'social-content-publish.yml'];
+const SOCIAL_REPO_KEYS = ['AZURE_SPEECH_KEY', 'GOOGLE_API_KEY', 'GOOGLE_DRIVE_CLIENT_ID', 'GOOGLE_DRIVE_CLIENT_SECRET', 'GOOGLE_DRIVE_REFRESH_TOKEN', 'SLACK_BOT_TOKEN'];
+const TOKENS = { X_REFRESH_TOKEN: 'x-token-secret-id', THREADS_ACCESS_TOKEN: 'threads-token-secret-id' };
+const keysOf = (step) => /keys: (?:>-\n\s+)?(.+)/.exec(step)?.[1].match(/[A-Z][A-Z0-9_]+/g) ?? [];
+const conditionOf = (step) => /\n {8}if: \$\{\{ (.*) \}\}/.exec(step)?.[1] ?? '';
+// A social-content repository load: the agent's role, no map, only repository keys.
+export const isSocialRepoLoad = (step) => step.includes('secret-id: ${{ inputs.repo-secrets-id }}')
+  && /\n {10}role-to-assume: \$\{\{ inputs\.aws-role-to-assume \}\}\n/.test(step) && !/\n {10}map:/.test(step)
+  && conditionOf(step).endsWith(REPO_COND) && keysOf(step).length > 0 && keysOf(step).every((key) => SOCIAL_REPO_KEYS.includes(key));
+// A rotating token from its own secret, read with the agent's role and no map.
+export const isTokenLoad = (step) => {
+  const keys = keysOf(step);
+  const input = keys.length === 1 && TOKENS[keys[0]];
+  return Boolean(input) && step.includes(`secret-id: \${{ inputs.${input} }}`) && !/\n {10}map:/.test(step)
+    && /\n {10}role-to-assume: \$\{\{ inputs\.aws-role-to-assume \}\}\n/.test(step)
+    && conditionOf(step).endsWith(`inputs.aws-role-to-assume != '' && inputs.${input} != ''`);
+};
+// The App keys with the App role and secret, or from secrets-id without the App role.
+const isAppForm = (step) => (step.includes(`${APP_COND} }}`) || step.includes(`(${APP_COND}) }}`))
+  && /\n {10}role-to-assume: \$\{\{ inputs\.app-role-to-assume \|\| inputs\.aws-role-to-assume \}\}\n/.test(step)
+  && /\n {10}secret-id: \$\{\{ inputs\.app-role-to-assume == '' && inputs\.secrets-id \|\| inputs\.app-secrets-id \}\}\n/.test(step)
+  && /\n {10}map: \$\{\{ inputs\.app-role-to-assume == '' && inputs\.secrets-map \|\| inputs\.app-secrets-map \}\}\n/.test(step);
 
 const workflows = readdirSync(dir).filter((name) => name.endsWith('.yml')).map((name) => ({ name, text: readFileSync(join(dir, name), 'utf8') }));
 const callable = workflows.filter(({ text }) => /\n {2}workflow_call:\n/.test(text) && /\n {4}secrets:\n/.test(text.slice(0, text.indexOf('\njobs:'))) && !/^\s+TFC_API_TOKEN:/m.test(text.slice(0, text.indexOf('\njobs:'))));
@@ -230,6 +257,18 @@ describe('aws-secrets wiring', () => {
               assert.equal(isPublishJob(job.text), false);
               continue;
             }
+            if (SOCIAL.includes(name) && step.includes('inputs.repo-secrets-id }}')) {
+              assert.ok(isSocialRepoLoad(step), `reads only repository keys with the agent role: ${step.split('\n')[1]}`);
+              continue;
+            }
+            if (name === 'social-content-publish.yml' && /inputs\.(?:x|threads)-token-secret-id }}/.test(step)) {
+              assert.ok(isTokenLoad(step), `reads only its token with the agent role: ${step.split('\n')[1]}`);
+              continue;
+            }
+            if (name === 'social-content-publish.yml' && keysOf(step).every((key) => key.endsWith('_APP_PRIVATE_KEY'))) {
+              assert.ok(isAppForm(step), `reads the App keys with the App role, or from secrets-id without it: ${step.split('\n')[1]}`);
+              continue;
+            }
             if (isPublishJob(job.text)) {
               // The App keys secret with app-role-to-assume, the single secret without it.
               assert.ok(step.includes(`${APP_COND} }}`) || step.includes(`(${APP_COND}) }}`), `runs only with both inputs of a role: ${step.split('\n')[1]}`);
@@ -263,6 +302,7 @@ describe('aws-secrets wiring', () => {
 
 describe('repository secrets', () => {
   for (const { name, text } of workflows) {
+    if (SOCIAL.includes(name)) continue;
     if (!REPO.includes(name)) {
       it(`${name} does not read repo-secrets-id`, () => assert.doesNotMatch(text, /repo-secrets-id|runtime-env-keys/));
       continue;
@@ -318,6 +358,81 @@ describe('repository secrets', () => {
           assert.match(steps[repo + 1], /sentry-auth-token: \$\{\{ startsWith\(inputs\.task, 'issue-'\) && \(secrets\.SENTRY_AUTH_TOKEN \|\| env\.SENTRY_AUTH_TOKEN\) \|\| '' \}\}/);
         });
       }
+    });
+  }
+});
+
+describe('social content secrets', () => {
+  for (const name of SOCIAL) {
+    const text = workflows.find((item) => item.name === name).text;
+    describe(name, () => {
+      const inputs = ['repo-secrets-id', ...(name === 'social-content-publish.yml' ? ['app-role-to-assume', 'app-secrets-id', 'app-secrets-map', 'x-token-secret-id', 'threads-token-secret-id'] : [])];
+
+      it('declares the new inputs with empty defaults that change nothing', () => {
+        for (const input of inputs) assert.match(text, new RegExp(`\\n {6}${input}:\\n(?: {8}.*\\n)*? {8}type: string\\n {8}default: ""\\n`), input);
+      });
+
+      it('reads each repository key of secrets-id from repo-secrets-id right after, under the same condition, so it wins', () => {
+        let repoLoads = 0;
+        for (const job of jobs(text)) {
+          const steps = stepsOf(job.text);
+          for (const [index, step] of steps.entries()) {
+            if (!step.includes('actions/aws-secrets@') || !step.includes('secret-id: ${{ inputs.secrets-id }}')) continue;
+            const wanted = keysOf(step).filter((key) => SOCIAL_REPO_KEYS.includes(key));
+            const next = steps[index + 1] ?? '';
+            if (!wanted.length) {
+              assert.ok(!next.includes('inputs.repo-secrets-id }}'), label(step));
+              continue;
+            }
+            assert.ok(isSocialRepoLoad(next), `${label(step)} is followed by its repository load`);
+            assert.deepEqual(keysOf(next), wanted);
+            assert.equal(conditionOf(next).slice(0, -REPO_COND.length), conditionOf(step).slice(0, -COND.length));
+            repoLoads += 1;
+          }
+          for (const step of steps.filter((item) => item.includes('name: Clear '))) {
+            assert.ok(step.includes('always()') && step.includes('inputs.repo-secrets-id != \'\'') || step.includes("inputs.app-role-to-assume != ''"), `clears also with only repo-secrets-id: ${label(step)}`);
+          }
+        }
+        assert.ok(repoLoads >= 2);
+      });
+
+      if (name !== 'social-content-publish.yml') {
+        it('never reads the App keys secret in the agent job', () => assert.doesNotMatch(text, /app-secrets-(?:id|map)|token-secret-id/));
+        return;
+      }
+
+      const steps = stepsOf(jobs(text).find((job) => job.name === 'publish').text);
+      const find = (test) => steps.findIndex(test);
+
+      it('loads every App key with the App role when it is set, never from secrets-id', () => {
+        const appLoads = steps.filter((step) => step.includes('actions/aws-secrets@') && keysOf(step).some((key) => key.endsWith('_APP_PRIVATE_KEY')));
+        assert.equal(appLoads.length, 4);
+        for (const step of appLoads) assert.ok(isAppForm(step) && keysOf(step).every((key) => key.endsWith('_APP_PRIVATE_KEY')), label(step));
+        for (const step of steps.filter((item) => item.includes('actions/aws-secrets@') && !appLoads.includes(item))) assert.doesNotMatch(step, /app-role-to-assume|app-secrets/);
+      });
+
+      it('reads the rotating tokens from their own secrets, over secrets-id and the GitHub secret, right before Publish', () => {
+        const publish = find((step) => step.startsWith('name: Publish\n'));
+        for (const [key, input] of Object.entries(TOKENS)) {
+          const load = find((step) => isTokenLoad(step) && keysOf(step)[0] === key);
+          assert.ok(load > find((step) => step.includes('secret-id: ${{ inputs.secrets-id }}') && keysOf(step).includes(key)), `${key} after secrets-id`);
+          assert.ok(load < publish && steps.slice(load + 1, publish).every((step) => step.includes('actions/aws-secrets@')), key);
+          assert.ok(steps[publish].includes(`${key}: \${{ inputs.${input} != '' && env.${key} || secrets.${key} || env.${key} }}`), key);
+        }
+        assert.match(steps[publish], /secrets-writer: \$\{\{ \(steps\.resolved\.outputs\.platform == 'x' && inputs\.x-token-secret-id != '' \|\| steps\.resolved\.outputs\.platform == 'threads' && inputs\.threads-token-secret-id != ''\) && 'true' \|\| steps\.settings\.outputs\.secrets-app \}\}/);
+      });
+
+      it('saves and ages a token kept in AWS with the agent role instead of the secrets App', () => {
+        for (const [name, input] of [['Generate Threads secrets App token', 'threads-token-secret-id'], ['Generate secrets App token', 'x-token-secret-id']]) {
+          assert.ok(steps[find((step) => step.startsWith(`name: ${name}\n`))].includes(`&& inputs.${input} == '' }}`), name);
+        }
+        for (const [name, input] of [['Read Threads token age', 'threads-token-secret-id'], ['Save rotated X refresh token', 'x-token-secret-id'], ['Save refreshed Threads token', 'threads-token-secret-id']]) {
+          const step = steps[find((item) => item.startsWith(`name: ${name}\n`))];
+          assert.ok(step.includes(`aws-secret-id: \${{ inputs.${input} }}`) && step.includes('aws-role-to-assume: ${{ inputs.aws-role-to-assume }}'), name);
+        }
+        assert.ok(steps[find((step) => step.startsWith('name: Read Threads token age\n'))].includes("inputs.threads-token-secret-id != '') }}"));
+        for (const step of steps.filter((item) => item.includes('keys: SECRETS_APP_PRIVATE_KEY'))) assert.match(step, /inputs\.(?:x|threads)-token-secret-id == ''/, label(step));
+      });
     });
   }
 });

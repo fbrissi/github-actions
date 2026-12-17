@@ -368,3 +368,110 @@ describe('secret-age.sh', () => {
     }
   });
 });
+
+// A token kept in AWS Secrets Manager (x-token-secret-id, threads-token-secret-id): the stub aws records its arguments,
+// answers get-secret-value with AWS_STUB_SECRET and describe-secret with AWS_STUB_CHANGED, and copies the
+// put-secret-value file so the test can read what was written.
+function setupAws() {
+  const dir = mkdtempSync(join(tmpdir(), 'social-aws-'));
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'aws'), `#!/usr/bin/env bash
+echo "$*" >> "${dir}/aws.args"
+case "$2" in
+  get-secret-value) [ -n "\${AWS_STUB_SECRET:-}" ] || exit 254; printf '%s\\n' "$AWS_STUB_SECRET" ;;
+  put-secret-value)
+    [ "\${AWS_STUB_PUT_FAIL:-}" != 'true' ] || exit 254
+    for arg in "$@"; do case "$arg" in file://*) cp "\${arg#file://}" "${dir}/put.json" ;; esac; done
+    echo '{"ARN":"arn","Name":"name","VersionId":"v2"}' ;;
+  describe-secret) [ -n "\${AWS_STUB_CHANGED:-}" ] || exit 254; printf '%s\\n' "$AWS_STUB_CHANGED" ;;
+esac
+`);
+  chmodSync(join(bin, 'aws'), 0o755);
+  writeFileSync(join(bin, 'gh'), `#!/usr/bin/env bash\necho "$*" >> "${dir}/gh.args"\nexit 1\n`);
+  chmodSync(join(bin, 'gh'), 0o755);
+  const read = (name) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf8') : '');
+  const base = { PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: dir, GH_REPO: 'octo/app', GH_TOKEN: '', GITHUB_OUTPUT: join(dir, 'output'), SOCIAL_SECRET_AWS_ID: 'ci/octo/x-token', SOCIAL_SECRET_AWS_REGION: 'sa-east-1', AWS_ACCESS_KEY_ID: 'AKIA', AWS_SECRET_ACCESS_KEY: 'secret', AWS_SESSION_TOKEN: 'session' };
+  return { dir, read, base };
+}
+
+describe('rotate-secret.sh with an AWS secret', () => {
+  const rotate = join(fileURLToPath(new URL('.', import.meta.url)), 'rotate-secret.sh');
+  const run = (env = {}) => {
+    const aws = setupAws();
+    const file = join(aws.dir, 'x-refresh-token');
+    writeFileSync(file, 'new-refresh\n');
+    const result = spawnSync('bash', [rotate], { encoding: 'utf8', env: { ...process.env, ...aws.base, SOCIAL_SECRET_NAME: 'X_REFRESH_TOKEN', SOCIAL_SECRET_FILE: file, AWS_STUB_SECRET: '{"X_REFRESH_TOKEN":"old-refresh","OTHER":"kept"}', ...env } });
+    return { ...result, ...aws, file };
+  };
+
+  it('writes the value to the key of the AWS secret through a file, keeps the other keys, and never uses gh', () => {
+    const result = run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.read('put.json')), { X_REFRESH_TOKEN: 'new-refresh', OTHER: 'kept' });
+    const args = result.read('aws.args').trim().split('\n');
+    assert.equal(args[0], 'secretsmanager get-secret-value --region sa-east-1 --secret-id ci/octo/x-token --query SecretString --output text');
+    assert.match(args[1], /^secretsmanager put-secret-value --region sa-east-1 --secret-id ci\/octo\/x-token --secret-string file:\/\/\S+\/next$/);
+    assert.doesNotMatch(result.read('aws.args'), /new-refresh|old-refresh/);
+    assert.equal(result.read('gh.args'), '');
+    assert.equal(existsSync(result.file), false);
+    assert.equal(existsSync(args[1].split('file://')[1]), false, 'the temporary files are deleted');
+    assert.match(result.stdout, /^::add-mask::new-refresh$/m);
+    assert.doesNotMatch(result.stdout.replace(/^::add-mask::.*$/m, '') + result.stderr, /new-refresh|old-refresh|kept/);
+    assert.match(result.read('output'), /^rotated=true$/m);
+  });
+
+  it('fails loudly for X, and only warns for Threads, when the AWS secret cannot be written', () => {
+    for (const [env, message] of [
+      [{ AWS_ACCESS_KEY_ID: '' }, /could not be assumed/],
+      [{ AWS_STUB_SECRET: '' }, /the AWS secret could not be read/],
+      [{ AWS_STUB_SECRET: '"text"' }, /is not a JSON object/],
+      [{ AWS_STUB_PUT_FAIL: 'true' }, /the AWS secret could not be written/]
+    ]) {
+      const loud = run(env);
+      assert.equal(loud.status, 1, JSON.stringify(env));
+      assert.match(loud.stdout, message);
+      assert.match(loud.read('output'), /^rotated=failed$/m);
+      const optional = run({ ...env, SOCIAL_SECRET_NAME: 'THREADS_ACCESS_TOKEN', SOCIAL_SECRET_OPTIONAL: 'true' });
+      assert.equal(optional.status, 0, optional.stderr);
+      assert.match(optional.stdout, /::warning::THREADS_ACCESS_TOKEN was refreshed but/);
+      assert.equal(optional.read('put.json'), '');
+    }
+  });
+
+  it('does nothing without a new value', () => {
+    const aws = setupAws();
+    const result = spawnSync('bash', [rotate], { encoding: 'utf8', env: { ...process.env, ...aws.base, SOCIAL_SECRET_NAME: 'X_REFRESH_TOKEN', SOCIAL_SECRET_FILE: join(aws.dir, 'missing') } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(aws.read('aws.args'), '');
+    assert.match(aws.read('output'), /^rotated=false$/m);
+  });
+});
+
+describe('secret-age.sh with an AWS secret', () => {
+  const age = join(fileURLToPath(new URL('.', import.meta.url)), 'secret-age.sh');
+  const run = (env = {}) => {
+    const aws = setupAws();
+    const result = spawnSync('bash', [age], { encoding: 'utf8', env: { ...process.env, ...aws.base, SOCIAL_SECRET_NAME: 'THREADS_ACCESS_TOKEN', ...env } });
+    return { ...result, ...aws };
+  };
+
+  it('reads LastChangedDate of the AWS secret, metadata only, as UTC ISO time', () => {
+    const changed = new Date(Date.now() - 50.5 * 86400000);
+    const result = run({ AWS_STUB_CHANGED: changed.toISOString().replace('Z', '000+00:00') });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.read('aws.args').trim(), 'secretsmanager describe-secret --region sa-east-1 --secret-id ci/octo/x-token --query LastChangedDate --output text');
+    assert.match(result.read('output'), new RegExp(`^updated-at=${changed.toISOString()}$`, 'm'));
+    assert.match(result.read('output'), /^days-left=9$/m);
+    assert.equal(result.read('gh.args'), '');
+  });
+
+  it('leaves the age unknown, with a warning, when it cannot be read', () => {
+    for (const env of [{ AWS_STUB_CHANGED: '' }, { AWS_STUB_CHANGED: 'None' }, { AWS_STUB_CHANGED: 'nonsense' }, { AWS_ACCESS_KEY_ID: '', AWS_STUB_CHANGED: '2026-12-01T10:00:00Z' }]) {
+      const result = run(env);
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /::warning::/);
+      assert.match(result.read('output'), /^updated-at=$/m);
+    }
+  });
+});

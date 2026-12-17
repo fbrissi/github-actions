@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.10.0
+
+### Added
+
+- **social-content-generate, social-content-adjust, social-content-publish:** New optional `repo-secrets-id` input, a
+  second Secrets Manager JSON secret with the keys of one repository (`GOOGLE_DRIVE_CLIENT_ID`,
+  `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN`, `GOOGLE_API_KEY`, `AZURE_SPEECH_KEY`, `SLACK_BOT_TOKEN`),
+  read with the same `aws-role-to-assume` right after the same keys of `secrets-id`: a key in either secret works, the
+  repository one wins, and a GitHub secret still wins over both. The model tokens stay in `secrets-id`. Each step still
+  loads only the keys it uses and clears them after. The role needs `secretsmanager:GetSecretValue` on it too.
+- **social-content-publish:** New optional `app-role-to-assume`, `app-secrets-id`, and `app-secrets-map` inputs: with
+  them, `AGENT_APP_PRIVATE_KEY` and `SECRETS_APP_PRIVATE_KEY` come from `app-secrets-id` through the App role, never
+  from `secrets-id`. Both roles are assumed in the publish job, which runs in `environment` (it runs no agent).
+- **social-content-publish:** New optional `x-token-secret-id` and `threads-token-secret-id` inputs: the rotating
+  `X_REFRESH_TOKEN` or `THREADS_ACCESS_TOKEN` lives in its own Secrets Manager secret, read and written with
+  `aws-role-to-assume`. The token is read from it (over `secrets-id` and the GitHub secret, since that is where the
+  rotated value goes; a missing key falls back to them once, so a migration needs no manual copy), the rotated or
+  refreshed token is saved with `put-secret-value` (masked, through private temporary files, other keys kept) instead
+  of a GitHub secret through the secrets App, which that platform then no longer needs, and the Threads token age comes
+  from the secret's `LastChangedDate`. X still saves after a failed publisher and keeps its concurrency group; Threads
+  keeps the 24-hour rule. The role needs `secretsmanager:GetSecretValue` and `secretsmanager:PutSecretValue` on each,
+  and `secretsmanager:DescribeSecret` on the Threads one. See
+  [Tokens in AWS](docs/workflows/social-content.md#tokens-in-aws).
+- **social-content action:** New optional `aws-secret-id`, `aws-role-to-assume`, and `aws-region` inputs for
+  `rotate-secret` (save to a Secrets Manager key) and `secret-age` (read the secret's `LastChangedDate`).
+
+Empty inputs change nothing. Generate and Adjust keep opening and updating the review issue with `GITHUB_TOKEN` when
+`app-role-to-assume` is set: their agent writes to the issue itself, so it cannot use an App token minted outside its
+job.
+
 ## v3.9.0
 
 ### Added
