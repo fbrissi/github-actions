@@ -97,7 +97,7 @@ already cancels an older review of the same pull request.
 | `base-skills-path` | `.rulesync/skills` | Skills directory read from the base commit with `base`. |
 | `check-name` | `Code Review` | Check run name. |
 | `environment` | `code-review` | Environment of the review job; its secrets are visible to the job. |
-| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label of every job, or a JSON `runs-on` value (`{"group":"..."}`). |
+| `runs-on` | `CI_RUNNER_CODE_REVIEW`, then `CI_RUNNER`, then `ubuntu-latest` | Runner label of every job, or a JSON `runs-on` value (`{"group":"..."}`). |
 | `timeout-minutes` | `25` | Harness run timeout. |
 | `job-timeout-minutes` | `30` | Review job timeout. |
 | `node-version` | `""` | Node.js version for actions/setup-node; empty skips it. |

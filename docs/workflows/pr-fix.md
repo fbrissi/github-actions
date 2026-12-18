@@ -149,7 +149,7 @@ The fixer GitHub App needs `Contents: Read and write`, `Pull requests: Read and 
 | `publish-environment` | `ai-publish` | GitHub environment of the jobs that read `app-secrets-id` when `app-role-to-assume` is set. |
 
 `harness`, `opencode-plugins` (default `""`), `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort`,
-`runs-on`, `timeout-minutes` (`40`), `job-timeout-minutes` (`45`), `node-version`, `node-cache`, `install-command`,
+`runs-on` (`CI_RUNNER_PR_FIX`, then `CI_RUNNER`), `timeout-minutes` (`40`), `job-timeout-minutes` (`45`), `node-version`, `node-cache`, `install-command`,
 `dependency-cache-path`, `dependency-cache-prefix` (`pr-fix-deps-v1`), `dependency-cache-files`, and
 `save-dependency-cache` work as in [Code Review](code-review.md#inputs). Secrets are the same as [Code Review](code-review.md#secrets), plus the
 optional [`RUNTIME_ENV`](../delivery/runtime-environment.md). Output: `result` (`fix`, `escalate`, or `skip`).

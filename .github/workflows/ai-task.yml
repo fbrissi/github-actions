@@ -218,7 +218,7 @@ on:
         type: string
         default: ""
       runs-on:
-        description: Runner label, or a JSON runs-on value such as {"group":"name"}. Empty uses the `CI_RUNNER` variable (same forms), then `ubuntu-latest`.
+        description: Runner label, or a JSON runs-on value such as {"group":"name"}. Empty uses the `CI_RUNNER_<TASK>` variable of the task (for example `CI_RUNNER_IMPLEMENT`; the pause check keeps `CI_RUNNER`), then `CI_RUNNER` (same forms), then `ubuntu-latest`.
         required: false
         type: string
         default: ""
@@ -478,7 +478,7 @@ jobs:
     name: AI Task / ${{ inputs.task }}
     needs: gate
     if: ${{ !cancelled() && needs.gate.outputs.paused != 'true' }}
-    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars[format('CI_RUNNER_{0}', fromJSON('{"business-refinement":"BUSINESS_REFINEMENT","technical-refinement":"TECHNICAL_REFINEMENT","readiness-review":"READINESS_REVIEW","orchestrate":"ORCHESTRATE","implement":"IMPLEMENT","issue-intake":"ISSUE_INTAKE","issue-resolve":"ISSUE_RESOLVE","dependency-update":"DEPENDENCY_UPDATE"}')[inputs.task])], '{') && fromJson(vars[format('CI_RUNNER_{0}', fromJSON('{"business-refinement":"BUSINESS_REFINEMENT","technical-refinement":"TECHNICAL_REFINEMENT","readiness-review":"READINESS_REVIEW","orchestrate":"ORCHESTRATE","implement":"IMPLEMENT","issue-intake":"ISSUE_INTAKE","issue-resolve":"ISSUE_RESOLVE","dependency-update":"DEPENDENCY_UPDATE"}')[inputs.task])]) || vars[format('CI_RUNNER_{0}', fromJSON('{"business-refinement":"BUSINESS_REFINEMENT","technical-refinement":"TECHNICAL_REFINEMENT","readiness-review":"READINESS_REVIEW","orchestrate":"ORCHESTRATE","implement":"IMPLEMENT","issue-intake":"ISSUE_INTAKE","issue-resolve":"ISSUE_RESOLVE","dependency-update":"DEPENDENCY_UPDATE"}')[inputs.task])] || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
       id-token: write
@@ -806,7 +806,7 @@ jobs:
     # Runs after success, failure, timeout, and cancellation, with a fresh token: the task token may have expired. A run
     # skipped by the pause check has nothing to follow up.
     if: ${{ always() && needs.gate.outputs.paused != 'true' }}
-    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars[format('CI_RUNNER_{0}', fromJSON('{"business-refinement":"BUSINESS_REFINEMENT","technical-refinement":"TECHNICAL_REFINEMENT","readiness-review":"READINESS_REVIEW","orchestrate":"ORCHESTRATE","implement":"IMPLEMENT","issue-intake":"ISSUE_INTAKE","issue-resolve":"ISSUE_RESOLVE","dependency-update":"DEPENDENCY_UPDATE"}')[inputs.task])], '{') && fromJson(vars[format('CI_RUNNER_{0}', fromJSON('{"business-refinement":"BUSINESS_REFINEMENT","technical-refinement":"TECHNICAL_REFINEMENT","readiness-review":"READINESS_REVIEW","orchestrate":"ORCHESTRATE","implement":"IMPLEMENT","issue-intake":"ISSUE_INTAKE","issue-resolve":"ISSUE_RESOLVE","dependency-update":"DEPENDENCY_UPDATE"}')[inputs.task])]) || vars[format('CI_RUNNER_{0}', fromJSON('{"business-refinement":"BUSINESS_REFINEMENT","technical-refinement":"TECHNICAL_REFINEMENT","readiness-review":"READINESS_REVIEW","orchestrate":"ORCHESTRATE","implement":"IMPLEMENT","issue-intake":"ISSUE_INTAKE","issue-resolve":"ISSUE_RESOLVE","dependency-update":"DEPENDENCY_UPDATE"}')[inputs.task])] || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       id-token: write
     timeout-minutes: 10

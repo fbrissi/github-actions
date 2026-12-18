@@ -48,7 +48,7 @@ Task parameters are the [`ai-task` action inputs](../../actions/ai-task/README.m
 | `sentry-org`, `sentry-base-url` | `SENTRY_ORG`, `SENTRY_BASE_URL` | Sentry organization and base URL (self-hosted), exported to the agent. |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the GitHub App the agent acts as. |
 | `environment` | `""` | Environment of the task and follow-up jobs; empty runs without one. |
-| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
+| `runs-on` | `CI_RUNNER_<TASK>` (task and follow-up jobs), then `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 | `timeout-minutes` | `50` | Harness run timeout; keep it under the one-hour App token lifetime. |
 | `job-timeout-minutes` | `60` | Task job timeout. |
 | `node-version` | `""` | Node.js version for actions/setup-node; empty skips it. |
