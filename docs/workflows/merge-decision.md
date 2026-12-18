@@ -170,5 +170,5 @@ The review request uses the same App with `pull-requests: write`.
 | `publish-environment` | `ai-publish` | GitHub environment of the jobs that read `app-secrets-id` when `app-role-to-assume` is set. |
 
 `harness`, `opencode-plugins` (default `""`), `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort`,
-and `runs-on` work as in [Code Review](code-review.md#inputs). Secrets are the same as [Code Review](code-review.md#secrets). Output: `result`
+and `runs-on` (`CI_RUNNER_MERGE_DECISION`, then `CI_RUNNER`) work as in [Code Review](code-review.md#inputs). Secrets are the same as [Code Review](code-review.md#secrets). Output: `result`
 (`decide` or `skip`).
