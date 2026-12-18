@@ -137,6 +137,21 @@ describe('fix-gate', () => {
     assert.equal(result.outputs.round, '4');
   });
 
+  it('escalates past the round limit when the token cannot read the Actions runs', async () => {
+    const comments = [1, 2, 3].map((round) => bot(`<!-- pr-fix round=${round} head=${OLD} -->`));
+    const api = fixRepo({ comments });
+    const request = api.request;
+    api.request = async (method, path, body) => {
+      if (method === 'GET' && path.includes('/actions/runs?head_sha=')) {
+        throw Object.assign(new Error(`${method} ${path} failed with 403: Resource not accessible by integration`), { status: 403 });
+      }
+      return request(method, path, body);
+    };
+    const result = await fixGate(ctxFor({ ...base, 'merge-workflow': 'merge-decision.yml' }), api);
+    assert.equal(result.outputs.action, 'escalate');
+    assert.equal(result.outputs.round, '4');
+  });
+
   it('counts rounds again after a bot escalation', async () => {
     const comments = [
       bot(`<!-- pr-fix round=1 head=${OLD} -->`, '2026-01-01T00:00:00Z'),
