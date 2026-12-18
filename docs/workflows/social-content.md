@@ -115,7 +115,7 @@ jobs:
 | `slack-approval-channel` | `SLACK_APPROVAL_CHANNEL` variable | Slack channel ID of the review messages ([Slack](#slack)); empty turns them off. |
 | `slack-media-max-mb` | `SLACK_MEDIA_MAX_MB` variable, then `50` | Largest image or video attached to a Slack message; a larger one gets a Drive link. |
 | `environment` | `""` | Environment of the platform jobs. |
-| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label; needs Docker, apt, and Python 3.10+. |
+| `runs-on` | `CI_RUNNER_SOCIAL_CONTENT_GENERATE` or `CI_RUNNER_SOCIAL_CONTENT_ADJUST` (publish: none), then `CI_RUNNER`, then `ubuntu-latest` | Runner label; needs Docker, apt, and Python 3.10+. |
 | `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC to read `secrets-id`; the caller job needs `id-token: write`. See [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager). |
 | `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
 | `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |

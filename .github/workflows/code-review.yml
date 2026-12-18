@@ -88,7 +88,7 @@ on:
         type: string
         default: code-review
       runs-on:
-        description: Runner label for every job, or a JSON runs-on value such as {"group":"name"}. Empty uses the `CI_RUNNER` variable (same forms), then `ubuntu-latest`.
+        description: Runner label for every job, or a JSON runs-on value such as {"group":"name"}. Empty uses the `CI_RUNNER_CODE_REVIEW` variable, then `CI_RUNNER` (same forms), then `ubuntu-latest`.
         required: false
         type: string
         default: ""
@@ -219,7 +219,7 @@ permissions: {}
 jobs:
   start-review:
     name: Start Code Review
-    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER_CODE_REVIEW, '{') && fromJson(vars.CI_RUNNER_CODE_REVIEW) || vars.CI_RUNNER_CODE_REVIEW || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       checks: write
       pull-requests: read
@@ -315,7 +315,7 @@ jobs:
   review:
     name: Run Code Review
     needs: start-review
-    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER_CODE_REVIEW, '{') && fromJson(vars.CI_RUNNER_CODE_REVIEW) || vars.CI_RUNNER_CODE_REVIEW || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     # With app-role-to-assume, this job never gets an App key: the agent reads with GITHUB_TOKEN, queues the review, and
     # publish-review publishes it.
     permissions:
@@ -645,7 +645,7 @@ jobs:
     name: Publish Code Review
     needs: [start-review, review]
     if: ${{ inputs.app-role-to-assume != '' && needs.review.result == 'success' }}
-    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER_CODE_REVIEW, '{') && fromJson(vars.CI_RUNNER_CODE_REVIEW) || vars.CI_RUNNER_CODE_REVIEW || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       id-token: write
     timeout-minutes: 10
@@ -754,7 +754,7 @@ jobs:
     name: Finish Code Review
     needs: [start-review, review, publish-review]
     if: ${{ always() && !cancelled() && needs.start-review.result == 'success' }}
-    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER_CODE_REVIEW, '{') && fromJson(vars.CI_RUNNER_CODE_REVIEW) || vars.CI_RUNNER_CODE_REVIEW || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       checks: write
       id-token: write

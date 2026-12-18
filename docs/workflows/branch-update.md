@@ -120,7 +120,7 @@ without the other fails `apply`; with neither, `apply` uses the agent App as bef
 | `environment` | `""` | GitHub environment of both jobs, when the harness or App keys live in one (for example `code-review`). |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the App that updates the target. |
 | `app-token-permission-workflows` | `""` | Set to `write` when the App has `Workflows: Read and write`, so updates that bring in `.github/workflows/**` changes are accepted. |
-| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
+| `runs-on` | `CI_RUNNER_BRANCH_UPDATE`, then `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 | `timeout-minutes`, `job-timeout-minutes` | `15`, `25` | Agent run time and inspect job timeout. |
 | `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC to read `secrets-id`; the caller job needs `id-token: write`. See [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager). |
 | `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |

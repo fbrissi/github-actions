@@ -32,6 +32,7 @@ The AI workflows (`code-review.yml`, `qa.yml`, `pr-fix.yml`, `merge-decision.yml
 | Variable | Used by | Purpose |
 |---|---|---|
 | `CI_RUNNER` | all | Runner label, or a JSON `runs-on` value such as `{"group":"my-runners"}` for a runner group; defaults to `ubuntu-latest`. |
+| `CI_RUNNER_<STAGE>` | AI workflows | Per-stage override of `CI_RUNNER` (same forms); see [Runner per stage](#runner-per-stage). |
 | `AI_HARNESS` | AI workflows | `claude` (default) or `opencode`. |
 | `OPENCODE_MODEL` | AI workflows | OpenCode model in `provider/model` form; required with `opencode`. |
 | `OPENCODE_VARIANT` | AI workflows | OpenCode model variant (provider-specific reasoning effort). |
@@ -80,6 +81,18 @@ decision on Haiku. Callers that pass `claude-model: ${{ vars.CLAUDE_MODEL }}` ex
 drop those inputs (the workflow reads the variables itself) or pass the stage variable first.
 `ai-resume.yml` runs no agent, so it has no model. See [docs/models.md](models.md) for the recommended model and
 effort of each stage and why.
+
+### Runner per stage
+
+Each stage also reads its own runner variable, `CI_RUNNER_<STAGE>` with the same suffixes as the model variables
+above, so a heavy stage gets a larger runner without moving every other job. For example
+`CI_RUNNER_QA=ubicloud-standard-4` runs the QA workflow, whose job starts the application stack and a browser, on a
+runner with more disk and memory while the gates and the code review stay on `CI_RUNNER`. The order is the `runs-on`
+input, then the stage variable, then `CI_RUNNER`, then `ubuntu-latest`; each accepts a label or a JSON `runs-on` value.
+The stage variable applies to every job of the stage's workflow, except in `ai-task.yml`, where it applies to the task
+and its follow-up job and the pause check keeps `CI_RUNNER`. Workflows that are not a stage (`ai-resume.yml`,
+`quality-join.yml`, `release.yml`, `terraform.yml`, and the other coordination workflows) and
+`social-content-publish.yml` read only `CI_RUNNER`.
 
 
 ## Permissions

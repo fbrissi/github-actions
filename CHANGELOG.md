@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.11.0
+
+### Added
+
+- **Runner per stage:** every AI stage workflow now reads its own runner variable, `CI_RUNNER_<STAGE>`, before
+  `CI_RUNNER`, with the same suffixes as the model variables: `CI_RUNNER_QA`, `CI_RUNNER_CODE_REVIEW`,
+  `CI_RUNNER_PR_FIX`, `CI_RUNNER_MERGE_DECISION`, `CI_RUNNER_COMPLEMENT`, `CI_RUNNER_BRANCH_UPDATE`,
+  `CI_RUNNER_SOCIAL_CONTENT_GENERATE`, `CI_RUNNER_SOCIAL_CONTENT_ADJUST`, and, in `ai-task.yml`, `CI_RUNNER_<TASK>`
+  (for example `CI_RUNNER_IMPLEMENT`) for the task and follow-up jobs. A heavy stage such as QA can run on a larger
+  runner without moving every other job. The `runs-on` input still wins; an unset stage variable changes nothing. See
+  [Runner per stage](docs/configuration.md#runner-per-stage).
+
 ## v3.10.1
 
 ### Changed

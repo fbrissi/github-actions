@@ -95,7 +95,7 @@ jobs:
 | `base-skills-path` | `.rulesync/skills` | Skills directory for `skill-source: base`. |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the App. |
 | `environment` | `""` | Environment of every job (where the App key and AI credentials live, for example `pr-fix`). |
-| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
+| `runs-on` | `CI_RUNNER_COMPLEMENT`, then `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 | `timeout-minutes` | `25` | Harness time limit. |
 | `job-timeout-minutes` | `30` | Agent job time limit. |
 | `node-version` | `""` | Node.js installed before `install-command`. |
