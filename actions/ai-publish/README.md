@@ -31,6 +31,10 @@ One allowed request per line, `METHOD path [field=value | !field ...]`:
   `PATCH repos/{repo}/pulls/comments/{id}`) is sent only when the comment is on `pr-number` and its author is
   `<app-slug>[bot]`, and a GraphQL mutation only when its review thread is on `pr-number` in this repository. Both are
   read with `github-token` before anything is pushed or sent.
+- A review (`POST repos/{repo}/pulls/{pr}/reviews`) with inline comments is checked against the pull request's diff
+  (`GET .../pulls/{pr}/files`). An inline comment whose file, line, or range is not in the diff would make GitHub refuse
+  the whole review (422), so it is moved into the review body as `` `path:line`: comment `` and the review is sent with
+  the anchored comments only.
 
 ## Inputs
 

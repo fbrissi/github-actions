@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.11.1
+
+### Fixed
+
+- **AI publish keeps a review whose inline comment is outside the diff:** before sending a review, `ai-publish` reads
+  the pull request's files and moves every inline comment whose file, line, or range is not in the diff into the review
+  body (`` `path:line`: comment ``), instead of letting GitHub refuse the whole review with 422 and failing the Code
+  Review publish job (for example a comment on line 137 of an 88-line workflow).
+
 ## v3.11.0
 
 ### Added
