@@ -225,6 +225,56 @@ const log = {
   warning: (message) => console.log(`::warning::${message.replace(/\r?\n/g, ' ')}`)
 };
 
+// Lines a review comment can anchor to, per file and side, from the pull request's file patches.
+export function diffLines(files) {
+  const lines = new Map();
+  for (const file of files ?? []) {
+    const sides = { LEFT: new Set(), RIGHT: new Set() };
+    lines.set(file.filename, sides);
+    let left = 0;
+    let right = 0;
+    for (const row of (file.patch ?? '').split('\n')) {
+      const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(row);
+      if (hunk) {
+        left = Number(hunk[1]);
+        right = Number(hunk[2]);
+      } else if (row.startsWith('+')) sides.RIGHT.add(right++);
+      else if (row.startsWith('-')) sides.LEFT.add(left++);
+      else if (row.startsWith(' ')) {
+        sides.LEFT.add(left++);
+        sides.RIGHT.add(right++);
+      }
+    }
+  }
+  return lines;
+}
+
+const anchored = (comment, lines) => {
+  if (comment.position !== undefined && comment.position !== null) return true;
+  const file = lines.get(comment.path);
+  const side = comment.side ?? 'RIGHT';
+  if (!file || !file[side]?.has(comment.line)) return false;
+  if (comment.start_line === undefined || comment.start_line === null) return true;
+  return Boolean(file[comment.start_side ?? side]?.has(comment.start_line));
+};
+
+// A review whose inline comment points outside the diff is refused whole (422). Keep the review: move those comments
+// into its body, with their file and line.
+export function anchorReviewComments(body, lines) {
+  const comments = Array.isArray(body?.comments) ? body.comments : [];
+  const kept = comments.filter((comment) => anchored(comment, lines));
+  const moved = comments.filter((comment) => !anchored(comment, lines));
+  if (!moved.length) return { body, moved: 0 };
+  const notes = moved.map((comment) => {
+    const where = comment.start_line ? `${comment.start_line}-${comment.line}` : comment.line;
+    return `- \`${comment.path}:${where}\`: ${String(comment.body ?? '').trim()}`;
+  });
+  const text = [body.body ?? '', '**Comments outside the diff** (their line is not in this pull request\'s diff):', ...notes]
+    .filter(Boolean)
+    .join('\n\n');
+  return { body: { ...body, body: text, comments: kept }, moved: moved.length };
+}
+
 export async function publish(env, api, push = runPush) {
   const dir = env.AI_PUBLISH_DIR;
   const repo = env.GITHUB_REPOSITORY;
@@ -256,7 +306,15 @@ export async function publish(env, api, push = runPush) {
     summary.push(`Pushed ${result['pushed-sha']} to ${env.AI_PUBLISH_PUSH_BRANCH}.`);
   }
 
+  let lines = null;
   for (const request of requests) {
+    if (request.method === 'POST' && /^repos\/[^/]+\/[^/]+\/pulls\/[0-9]+\/reviews$/.test(request.path) && request.body?.comments?.length) {
+      const files = `/${request.path.replace(/\/reviews$/, '/files')}`;
+      lines ??= diffLines(api.paginate ? await api.paginate(files) : (await api.request('GET', `${files}?per_page=100`)).data);
+      const { body, moved } = anchorReviewComments(request.body, lines);
+      request.body = body;
+      if (moved) summary.push(`Moved ${moved} review comment(s) outside the diff into the review body.`);
+    }
     if (request.path === 'graphql') await api.graphql(request.body.query, request.body.variables);
     else await api.request(request.method, `/${request.path}`, request.body === null ? undefined : request.body);
     outputs.requests += 1;

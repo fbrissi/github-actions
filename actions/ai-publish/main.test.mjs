@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { MUTATIONS, canonicalMutation, checkRequest, parseRules, publish, unsafeEntries, validateRequests } from './main.mjs';
+import { MUTATIONS, anchorReviewComments, canonicalMutation, checkRequest, diffLines, parseRules, publish, unsafeEntries, validateRequests } from './main.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const REPO = 'octo/app';
@@ -370,5 +370,76 @@ describe('collect, push, prepare, and checkout scripts', () => {
     assert.equal(git(workspace, 'rev-parse', 'origin/main'), git(origin, 'rev-parse', 'refs/heads/main'));
     assert.equal(readFileSync(join(workspace, 'README.md'), 'utf8'), 'hello\n');
     assert.throws(() => readFileSync(join(workspace, 'stale')));
+  });
+});
+
+describe('review comments outside the diff', () => {
+  const files = [
+    { filename: 'a.yml', patch: '@@ -10,3 +10,4 @@ jobs:\n   keep\n-  old\n+  new\n+  added\n   tail' },
+    { filename: 'img.png' }
+  ];
+
+  it('maps the lines each side of a patch can anchor to', () => {
+    const lines = diffLines(files);
+    assert.deepEqual([...lines.get('a.yml').RIGHT], [10, 11, 12, 13]);
+    assert.deepEqual([...lines.get('a.yml').LEFT], [10, 11, 12]);
+    assert.equal(lines.get('img.png').RIGHT.size, 0);
+  });
+
+  it('keeps anchored comments and moves the others into the body', () => {
+    const lines = diffLines(files);
+    const { body, moved } = anchorReviewComments(
+      {
+        event: 'COMMENT',
+        body: 'Summary.',
+        comments: [
+          { path: 'a.yml', line: 12, side: 'RIGHT', body: 'in diff' },
+          { path: 'a.yml', line: 137, side: 'RIGHT', body: 'past the end' },
+          { path: 'other.ts', line: 1, body: 'file not in diff' },
+          { path: 'a.yml', start_line: 2, line: 12, body: 'range starts outside' },
+          { path: 'a.yml', line: 11, side: 'LEFT', body: 'removed line' }
+        ]
+      },
+      lines
+    );
+    assert.equal(moved, 3);
+    assert.deepEqual(body.comments.map((comment) => comment.body), ['in diff', 'removed line']);
+    assert.match(body.body, /^Summary\./);
+    assert.match(body.body, /`a\.yml:137`: past the end/);
+    assert.match(body.body, /`other\.ts:1`: file not in diff/);
+    assert.match(body.body, /`a\.yml:2-12`: range starts outside/);
+  });
+
+  it('leaves a review with only anchored comments untouched', () => {
+    const review = { event: 'COMMENT', body: 'ok', comments: [{ path: 'a.yml', line: 13, body: 'x' }] };
+    assert.equal(anchorReviewComments(review, diffLines(files)).body, review);
+  });
+
+  it('sends the review with the stray comment moved instead of failing', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ai-publish-'));
+    try {
+      mkdirSync(join(dir, 'requests'));
+      writeFileSync(
+        join(dir, 'requests', '0001.json'),
+        JSON.stringify({
+          method: 'POST',
+          path: `repos/${REPO}/pulls/12/reviews`,
+          body: { event: 'COMMENT', body: 'Summary.', comments: [{ path: 'a.yml', line: 137, side: 'RIGHT', body: 'stray' }] }
+        })
+      );
+      const api = fakeApi();
+      api.paginate = async (path) => {
+        api.calls.push({ method: 'PAGINATE', path });
+        return files;
+      };
+      const { summary } = await publish({ AI_PUBLISH_DIR: dir, GITHUB_REPOSITORY: REPO, AI_PUBLISH_ALLOW: ALLOW, AI_PUBLISH_PR_NUMBER: '12', AI_PUBLISH_HEAD_SHA: HEAD }, api);
+      const review = api.calls.find((call) => call.method === 'POST');
+      assert.equal(api.calls[1].path, `/repos/${REPO}/pulls/12/files`);
+      assert.deepEqual(review.body.comments, []);
+      assert.match(review.body.body, /`a\.yml:137`: stray/);
+      assert.ok(summary.some((line) => /Moved 1 review comment/.test(line)));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
