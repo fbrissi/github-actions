@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.12.0
+
+### Added
+
+- **Terraform apply fallback runner:** `terraform.yml` gains `apply-fallback-runs-on` and `apply-fallback-pattern`.
+  `apply-check` reads each root's saved plan and, when it changes a resource whose address matches the pattern, that
+  root's apply runs on the fallback runner (for example `ubuntu-latest`) instead of `runs-on`. This lets plans and
+  applies run on a self-hosted runner inside the cluster they manage, without an apply replacing the nodes, the cluster
+  or the runner controller under its own job. Off by default.
+
 ## v3.11.1
 
 ### Fixed
