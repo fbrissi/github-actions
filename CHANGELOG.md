@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.11.2
+
+### Changed
+
+- **This repository's own AI runs read their credentials from AWS Secrets Manager:** `ai-dependency-update.yml` and
+  `pr-code-review.yml` pass the split-mode inputs (`AI_MODELS_*`, `AI_APPS_*`, `AI_TASK_*` variables) to the local
+  `ai-task.yml` and `code-review.yml` instead of the repository secrets `AGENT_APP_PRIVATE_KEY`, `OPEN_AI_TOKEN`,
+  `ANTHROPIC_API_KEY`, and `CLAUDE_CODE_OAUTH_TOKEN`. The reusable workflows' inputs and secrets are unchanged.
+
 ## v3.11.1
 
 ### Fixed

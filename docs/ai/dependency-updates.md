@@ -22,7 +22,7 @@ Profile of the fbrissi/ai-skills `dependency-updates` skill for this repository,
 ## Supply chain
 - Minimum release age: 3d   # also worth a Dependabot `cooldown`
 - Install scripts: off (no package manager installs here)
-- Secrets: `AGENT_APP_PRIVATE_KEY` and the harness keys only
+- Secrets: the task App key and the harness keys only, read from AWS Secrets Manager (no GitHub secret)
 
 ## Validation
 - Checks: `node --test actions/*/*.test.mjs`, actionlint, and shellcheck, as `CONTRIBUTING.md` (Validation) says.

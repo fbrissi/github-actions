@@ -27,21 +27,25 @@ concurrency:
 jobs:
   dependency-update:
     name: AI Dependency Update
-    # Skipped while the client-id variable is empty; a missing private key fails the run (AGENT_APP_CLIENT_ID variable and AGENT_APP_PRIVATE_KEY secret).
+    # Skipped while the client-id variable is empty. Credentials come from AWS Secrets Manager (split mode): model
+    # tokens through AI_MODELS_*, the task App key (TASK_APP_CLIENT_ID) through AI_TASK_* in ai-task, and the App keys
+    # through AI_APPS_* in ai-publish.
     if: github.ref == 'refs/heads/main' && vars.AGENT_APP_CLIENT_ID != ''
     uses: ./.github/workflows/ai-task.yml
     permissions:
       contents: read
       id-token: write
     with:
+      aws-role-to-assume: ${{ vars.AI_MODELS_ROLE_ARN }}
+      secrets-id: ${{ vars.AI_MODELS_SECRET_ID }}
+      app-role-to-assume: ${{ vars.AI_APPS_ROLE_ARN }}
+      app-secrets-id: ${{ vars.AI_APPS_SECRET_ID }}
+      publish-environment: ai-publish
+      task-role-to-assume: ${{ vars.AI_TASK_ROLE_ARN }}
+      task-secrets-id: ${{ vars.AI_TASK_SECRET_ID }}
+      task-environment: ai-task
       task: dependency-update
       requested-by: ${{ inputs.requested_by }}
       instructions: ${{ inputs.instructions }}
       base-branch: main
       timeout-minutes: 40
-    # Only the agent App key and the harness keys: this run installs and runs new third-party package versions.
-    secrets:
-      AGENT_APP_PRIVATE_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
-      OPEN_AI_TOKEN: ${{ secrets.OPEN_AI_TOKEN }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
