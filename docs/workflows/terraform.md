@@ -65,14 +65,38 @@ gets a reply with the reason.
 | Command | What it does |
 |---|---|
 | `/plan [root...]` | Plans the named roots, or the roots the pull request changes, on the current head. |
-| `/apply [root...]` | Applies the saved plans of the current head: the named roots (each needs a successful `terraform/plan/<root>` status on the head), or every root whose plan has changes and that was not applied on the head since its last plan (a successful apply deletes the saved plan). Needs `required-approvals` approvals of the head commit by people with write access, a head that is not behind the base branch (otherwise the plan could revert what another pull request applied), and, with `require-green-checks` (default), the other checks of the head green (see [Checks gate](#checks-gate)). Runs in the environment `<environment-prefix><root>`; the job checks again that the head did not move while it waited. |
-| `/unlock <root> <lock-id>` | `terraform force-unlock` with the lock ID from the error, in the same environment as `/apply`. It skips the approval and head gates, so it runs the root of the default branch (never the pull request's code) without the apply secret; a root that exists only in the pull request is unlocked after the merge, or locally. |
+| `/apply [root...]` | Applies the saved plans of the current head: the named roots (each needs a successful `terraform/plan/<root>` status on the head), or every root whose plan has changes and that was not applied on the head since its last plan (a successful apply deletes the saved plan). Needs the [approver gate](#approver-gate) when it is on, `required-approvals` approvals of the head commit by people with write access, a head that is not behind the base branch (otherwise the plan could revert what another pull request applied), and, with `require-green-checks` (default), the other checks of the head green (see [Checks gate](#checks-gate)). Runs in the environment `<environment-prefix><root>`; the job checks again that the head did not move while it waited. |
+| `/unlock <root> <lock-id>` | `terraform force-unlock` with the lock ID from the error, in the same environment as `/apply`. It follows the [approver gate](#approver-gate) like `/apply`, and skips the other approval and head gates, so it runs the root of the default branch (never the pull request's code) without the apply secret; a root that exists only in the pull request is unlocked after the merge, or locally. |
 
 `/apply` of several roots waits for the check of every root: if one check fails, no root is applied and the others
 keep the `Queued` apply status; fix the failing root (usually `/plan` again) and comment `/apply` again.
 
 A push after a plan makes `/apply` fail until the new head is planned (the push plans it). An apply that ran while
 another pull request was planned makes that plan stale; Terraform refuses it and `/plan` refreshes it.
+
+## Approver gate
+
+`apply-approvers` and `apply-without-approval` limit who runs `/apply` and `/unlock` (both empty, the default, turn
+the gate off). Each is a list of GitHub logins, one per line or comma separated, with or without `@`, compared
+case-insensitively. With either set:
+
+- a commenter in `apply-without-approval` runs the command without an approval;
+- anyone else needs an approval of the current head commit by a login in `apply-approvers` that is not the commenter:
+  that login's latest review (approved, changes requested, or dismissed) is an approval of the head, and the login has
+  write access. An approval of an older commit, a bot's, an unlisted person's, or the commenter's own never counts;
+- otherwise the command is refused with a reply such as "`/apply` by @dev needs an approval of `1a2b3c4` from @owner".
+
+The gate adds to `required-approvals` and the other gates; it does not replace them. `/unlock` follows it because it
+runs with the apply role in the apply environment and can break a running apply. A push changes the head, so it needs
+a new approval. For example, a team where `owner` applies directly and `dev` applies once `owner` approves:
+
+```yaml
+with:
+  apply-approvers: owner
+  apply-without-approval: owner
+```
+
+Pair it with a branch ruleset that requires an approval before merging so the same rule holds for the merge.
 
 ## Merge gate
 
@@ -132,6 +156,8 @@ repository), the gate checks commit statuses only and says so in the `/apply` re
 | `required-approvals` | `0` | Approvals `/apply` needs: latest review per person, of the head commit, by people with write access (bots excluded). |
 | `require-green-checks` | `false` | `true` makes `/apply` wait for the other checks of the head to be green ([Checks gate](#checks-gate)). |
 | `ignored-checks` | empty | Regular expressions, one per line or comma separated, of check run names and status contexts the checks gate ignores. |
+| `apply-approvers` | empty | Logins whose approval of the head lets someone not in `apply-without-approval` run `/apply` or `/unlock` ([Approver gate](#approver-gate)). |
+| `apply-without-approval` | empty | Logins that run `/apply` and `/unlock` without an `apply-approvers` approval ([Approver gate](#approver-gate)). |
 | `environment-prefix` | `terraform-` | Applies and unlocks run in `<prefix><root>`. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 

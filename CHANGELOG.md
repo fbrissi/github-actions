@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.12.0
+
+### Added
+
+- **Approver gate for `/apply` and `/unlock` in `terraform.yml`:** new inputs `apply-approvers` and
+  `apply-without-approval` (on the workflow and on `terraform-pr` `context`), lists of GitHub logins. A commenter in
+  `apply-without-approval` runs the command directly; anyone else needs the latest review of a login in
+  `apply-approvers`, other than the commenter and with write access, to approve the current head commit, otherwise the
+  command is refused with a reply naming the approvers. Approvals of older commits, bots, and unlisted people never
+  count. Both empty (the default) keep the current behavior; `required-approvals` still applies. See
+  [Approver gate](docs/workflows/terraform.md#approver-gate).
+
 ## v3.11.2
 
 ### Changed
