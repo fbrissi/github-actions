@@ -74,6 +74,21 @@ on:
         required: false
         type: string
         default: ""
+      apply-approvers:
+        description: >-
+          GitHub logins, one per line or comma separated, whose approval of the head commit lets someone not in
+          `apply-without-approval` run `/apply` or `/unlock`; the commenter's own approval never counts. Empty, with
+          `apply-without-approval` empty too, turns the gate off.
+        required: false
+        type: string
+        default: ""
+      apply-without-approval:
+        description: >-
+          GitHub logins, one per line or comma separated, that run `/apply` and `/unlock` without an `apply-approvers`
+          approval.
+        required: false
+        type: string
+        default: ""
       environment-prefix:
         description: Applies and unlocks run in the environment `<prefix><root name>`.
         required: false
@@ -113,6 +128,8 @@ jobs:
           required-approvals: ${{ inputs.required-approvals }}
           require-green-checks: ${{ inputs.require-green-checks }}
           ignored-checks: ${{ inputs.ignored-checks }}
+          apply-approvers: ${{ inputs.apply-approvers }}
+          apply-without-approval: ${{ inputs.apply-without-approval }}
 
   plan:
     name: Terraform / plan ${{ matrix.root.name }}
