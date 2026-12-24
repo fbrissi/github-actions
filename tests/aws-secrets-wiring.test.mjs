@@ -180,7 +180,7 @@ describe('aws-secrets wiring', () => {
   it('covers every reusable workflow that takes secrets', () => {
     assert.deepEqual(callable.map(({ name }) => name).sort(), [
       'ai-complement.yml', 'ai-resume.yml', 'ai-task.yml', 'branch-sync.yml', 'branch-update-command.yml', 'branch-update-suggest.yml',
-      'branch-update.yml', 'code-review.yml', 'merge-decision.yml', 'pr-fix.yml', 'qa.yml', 'quality-failure.yml',
+      'branch-update.yml', 'code-review.yml', 'merge-decision.yml', 'nfse-watch.yml', 'pr-fix.yml', 'qa.yml', 'quality-failure.yml',
       'social-content-adjust.yml', 'social-content-generate.yml', 'social-content-publish.yml', 'terraform-permissions.yml'
     ]);
   });
