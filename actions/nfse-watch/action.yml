@@ -1,0 +1,148 @@
+name: NFS-e Watch
+description: >-
+  Deterministic steps of nfse-watch.yml: `detect` compares every official NFS-e Nacional page on gov.br with the state
+  kept in a GitHub issue and opens one issue per change; `prompt` builds the nfse-compliance agent prompt for one change
+  issue from the caller's inputs.
+author: Filipe Bojikian Rissi
+
+inputs:
+  command:
+    description: "`detect` or `prompt`."
+    required: true
+  github-token:
+    description: Token with `issues` write (`detect`). `prompt` does not call GitHub.
+    required: false
+    default: ""
+  roots:
+    description: Whitespace-separated official pages to crawl with their subpages (each under `https://www.gov.br/nfse/`). Empty uses the technical documentation, NFS-e Via documentation, CGNFS-e regulations, and news pages.
+    required: false
+    default: ""
+  watch-label:
+    description: Label of the change and failure issues.
+    required: false
+    default: nfse-watch
+  pending-label:
+    description: Label of the change issues the agent has not finished; the agent removes it.
+    required: false
+    default: "nfse-watch:pending"
+  state-label:
+    description: Label of the issue that keeps the watch state.
+    required: false
+    default: "nfse-watch:state"
+  max-changes:
+    description: Most changes opened as one issue each in a run; more are listed in one bulk issue.
+    required: false
+    default: "25"
+  max-agent-runs:
+    description: Most pending change issues selected for the agent per run, oldest first (`detect`).
+    required: false
+    default: "5"
+  max-pages:
+    description: Most pages crawled per run.
+    required: false
+    default: "80"
+  owner:
+    description: GitHub login mentioned on the failure issue and in the agent prompt.
+    required: false
+    default: ""
+  dry-run:
+    description: "`true` lists the changes against the saved state and writes nothing (`detect`)."
+    required: false
+    default: "false"
+  issue:
+    description: Change issue number. `detect` hands only it to the agent and skips the crawl; `prompt` builds its prompt.
+    required: false
+    default: ""
+  profile:
+    description: Profile of the nfse-technical-note-analysis skill in the calling repository (`prompt`).
+    required: false
+    default: docs/ai/nfse-technical-note-analysis.md
+  milestone-policy:
+    description: Free-form milestone policy that wins over the profile (`prompt`).
+    required: false
+    default: ""
+  labels:
+    description: Labels the agent adds to the issues it creates (`prompt`).
+    required: false
+    default: ""
+  delivery-label:
+    description: When set, the agent only creates or updates the dated issues with this label and the caller's delivery flow implements them (`prompt`). Empty lets the agent implement.
+    required: false
+    default: ""
+  rollout-strategy:
+    description: Free-form rollout strategy, or the path of a document in the calling repository, the agent plans every change by (`prompt`). Empty uses the generic default.
+    required: false
+    default: ""
+  auto-merge:
+    description: "`true` lets the agent merge its PRs within `max-risk` through the merge-risk skill (`prompt`)."
+    required: false
+    default: "false"
+  max-risk:
+    description: Highest merge-risk rating (1-5) the agent may merge (`prompt`). Empty uses the profile.
+    required: false
+    default: ""
+
+outputs:
+  issues:
+    description: JSON array of the change issue numbers to hand to the agent (`detect`).
+    value: ${{ steps.run.outputs.issues }}
+  changes:
+    description: Number of changes found in this run (`detect`).
+    value: ${{ steps.run.outputs.changes }}
+  bootstrap:
+    description: "`true` when this run recorded the first baseline (`detect`)."
+    value: ${{ steps.run.outputs.bootstrap }}
+  failed:
+    description: "`true` when at least one official page could not be read (`detect`)."
+    value: ${{ steps.run.outputs.failed }}
+  prompt:
+    description: Agent prompt (`prompt`).
+    value: ${{ steps.run.outputs.prompt }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check Node
+      id: node
+      shell: bash
+      run: |
+        if command -v node >/dev/null 2>&1 && [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 20 ]; then
+          echo 'setup=false' >> "$GITHUB_OUTPUT"
+        else
+          echo 'setup=true' >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Setup Node
+      if: ${{ steps.node.outputs.setup == 'true' }}
+      uses: actions/setup-node@v7
+      with:
+        node-version: 24
+
+    - name: Run ${{ inputs.command }}
+      id: run
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        NFSE_WATCH_COMMAND: ${{ inputs.command }}
+        NFSE_WATCH_ROOTS: ${{ inputs.roots }}
+        NFSE_WATCH_LABEL: ${{ inputs.watch-label }}
+        NFSE_WATCH_PENDING_LABEL: ${{ inputs.pending-label }}
+        NFSE_WATCH_STATE_LABEL: ${{ inputs.state-label }}
+        NFSE_WATCH_MAX_CHANGES: ${{ inputs.max-changes }}
+        NFSE_WATCH_MAX_AGENT_RUNS: ${{ inputs.max-agent-runs }}
+        NFSE_WATCH_MAX_PAGES: ${{ inputs.max-pages }}
+        NFSE_WATCH_OWNER: ${{ inputs.owner }}
+        NFSE_WATCH_DRY_RUN: ${{ inputs.dry-run }}
+        NFSE_WATCH_ISSUE: ${{ inputs.issue }}
+        NFSE_WATCH_PROFILE: ${{ inputs.profile }}
+        NFSE_WATCH_MILESTONE_POLICY: ${{ inputs.milestone-policy }}
+        NFSE_WATCH_LABELS: ${{ inputs.labels }}
+        NFSE_WATCH_DELIVERY_LABEL: ${{ inputs.delivery-label }}
+        NFSE_WATCH_ROLLOUT_STRATEGY: ${{ inputs.rollout-strategy }}
+        NFSE_WATCH_AUTO_MERGE: ${{ inputs.auto-merge }}
+        NFSE_WATCH_MAX_RISK: ${{ inputs.max-risk }}
+      run: node "$GITHUB_ACTION_PATH/main.mjs"
+
+branding:
+  icon: eye
+  color: blue
