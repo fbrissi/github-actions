@@ -36,7 +36,17 @@ const STAGE_RUNNERS = {
   'ai-task.yml': { task: TASK_VARIABLE, 'follow-up': TASK_VARIABLE },
 };
 
+// Jobs whose runner can first switch to a fallback runner, before the usual input and variable.
+const FALLBACK = {
+  'terraform.yml': {
+    apply:
+      "fromJson(needs.apply-runners.outputs.fallback || '{}')[matrix.root.name] && (startsWith(inputs.apply-fallback-runs-on, '{') && fromJson(inputs.apply-fallback-runs-on) || inputs.apply-fallback-runs-on) || ",
+  },
+};
+
 const expected = (name, job) => {
+  const fallback = FALLBACK[name]?.[job];
+  if (fallback) return 'runs-on: ${{ ' + fallback + INPUT.slice('runs-on: ${{ '.length) + BASE;
   const jobs = STAGE_RUNNERS[name];
   const variable = jobs && (jobs[job] ?? jobs['*']);
   return variable ? INPUT + stage(variable) + BASE : RUNNER;
