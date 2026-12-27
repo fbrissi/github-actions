@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
-## v3.12.0
+## v3.13.0
 
 ### Added
 
@@ -15,6 +15,31 @@ merging a pull request that adds one tags the release and moves the major tag.
   root's apply runs on the fallback runner (for example `ubuntu-latest`) instead of `runs-on`. This lets plans and
   applies run on a self-hosted runner inside the cluster they manage, without an apply replacing the nodes, the cluster
   or the runner controller under its own job. Off by default.
+
+## v3.12.0
+
+### Added
+
+- **`nfse-watch.yml` and the `nfse-watch` action:** a generic watcher of every official NFS-e Nacional (SEFIN/CGNFS-e)
+  page on gov.br (technical documentation and its subpages, the cronograma of any technical note, the APIs page, NFS-e
+  Via documentation, CGNFS-e regulations, and news). It reads the pages' Plone `++api++` JSON (folder items, HTML and
+  slate blocks, tables), so a new note, version, annex, XSD package, schedule row, or page is found without a list of
+  notes. Each official item (a technical note with its files, an XSD package per environment, a schedule row by note
+  and release, ...) is tracked in one issue identified by a hidden marker: an open issue is updated, a closed one gets
+  one linked follow-up with only the delta, the same bytes under another URL and cosmetic republications open no
+  work, removals are noted and never close anything, and each unreadable page has one failure issue that closes when
+  the page is read again. The state lives in an issue, never in the caller's repository. Pending issues go to the
+  `nfse-compliance` agent with the caller's milestone policy, labels, owner, delivery label, merge limit, and rollout
+  strategy.
+
+## v3.11.2
+
+### Changed
+
+- **This repository's own AI runs read their credentials from AWS Secrets Manager:** `ai-dependency-update.yml` and
+  `pr-code-review.yml` pass the split-mode inputs (`AI_MODELS_*`, `AI_APPS_*`, `AI_TASK_*` variables) to the local
+  `ai-task.yml` and `code-review.yml` instead of the repository secrets `AGENT_APP_PRIVATE_KEY`, `OPEN_AI_TOKEN`,
+  `ANTHROPIC_API_KEY`, and `CLAUDE_CODE_OAUTH_TOKEN`. The reusable workflows' inputs and secrets are unchanged.
 
 ## v3.11.1
 
