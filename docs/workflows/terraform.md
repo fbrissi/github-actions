@@ -134,6 +134,8 @@ repository), the gate checks commit statuses only and says so in the `/apply` re
 | `ignored-checks` | empty | Regular expressions, one per line or comma separated, of check run names and status contexts the checks gate ignores. |
 | `environment-prefix` | `terraform-` | Applies and unlocks run in `<prefix><root>`. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
+| `apply-fallback-runs-on` | empty (off) | Runner of the apply of a root whose saved plan changes a resource matching `apply-fallback-pattern`, for example `ubuntu-latest` when `runs-on` is a self-hosted runner inside the infrastructure the apply changes (its nodes, cluster or runner controller). |
+| `apply-fallback-pattern` | empty (off) | Extended regex matched against the addresses of the resources the saved plan changes. `apply-check` decides per root (a root without plan text falls back, to stay safe); the decision is shown as a notice. |
 
 Variables hold only non-sensitive values (bucket, region, role ARNs, secret IDs). Defaults keys: state
 `state/<owner>/<repo>/<root>.tfstate`, saved plans `plans/<owner>/<repo>/<root>/pr-<n>/<sha>.tfplan`.
