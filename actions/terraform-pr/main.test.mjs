@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   approvers, blockingChecks, changedRoots, comment, context, diffMarkers, enabled, fenceFor, gate, gateState, knownSecrets,
-  latestStatuses, markerFor, parseCommand, parseIgnored, parseRoots, planHash, redact, render, renderBody, run, status,
+  latestStatuses, markerFor, parseCommand, parseIgnored, parseLogins, parseRoots, planHash, redact, render, renderBody, run, status,
   summaryLine, verifyHead
 } from './main.mjs';
 
@@ -194,6 +194,69 @@ describe('context', () => {
     const reviews = [{ user: { login: 'b', type: 'User' }, state: 'APPROVED', commit_id: HEAD }];
     const allowed = await context(ctx, fakeApi(routes({ statuses, reviews })), commentEvent('/apply'));
     assert.equal(allowed.outputs.mode, 'apply');
+  });
+
+  describe('apply approvers', () => {
+    const statuses = [{ context: 'terraform/plan/org', state: 'success', description: `1 to add · sha256:${HASH}` }];
+    const gated = (overrides = {}) => ctxFor('issue_comment', { 'apply-approvers': 'Owner', 'apply-without-approval': '@owner', ...overrides });
+    const dev = { login: 'dev', type: 'User' };
+    const owner = { login: 'Owner', type: 'User' };
+    const approval = (login, commit = HEAD, type = 'User') => ({ user: { login, type }, state: 'APPROVED', commit_id: commit });
+    const apply = async (ctx, user, reviews = [], extra = {}) => context(ctx, fakeApi(routes({ statuses, reviews, ...extra })), commentEvent('/apply', user));
+
+    it('parses logins lowercased without @ or duplicates', () => {
+      assert.deepEqual(parseLogins(' @Owner, dev\nowner\n'), ['owner', 'dev']);
+      assert.deepEqual(parseLogins(''), []);
+    });
+
+    it('leaves /apply unchanged when both lists are empty', async () => {
+      assert.equal((await apply(ctxFor('issue_comment'), dev)).outputs.mode, 'apply');
+    });
+
+    it('lets a login in apply-without-approval apply without an approval', async () => {
+      assert.equal((await apply(gated(), owner)).outputs.mode, 'apply');
+    });
+
+    it('rejects anyone else without an approval of the head', async () => {
+      const result = await apply(gated(), dev);
+      assert.equal(result.outputs.mode, 'skip');
+      assert.equal(result.reply, `Terraform: \`/apply\` by @dev needs an approval of \`${HEAD.slice(0, 7)}\` from @owner.`);
+    });
+
+    it('accepts an approval of the head by an approver', async () => {
+      assert.equal((await apply(gated(), dev, [approval('OWNER')])).outputs.mode, 'apply');
+    });
+
+    it('rejects an approval of an older commit or one withdrawn later', async () => {
+      assert.match((await apply(gated(), dev, [approval('owner', BASE)])).reply, /needs an approval/);
+      const withdrawn = [approval('owner'), { user: { login: 'owner', type: 'User' }, state: 'CHANGES_REQUESTED', commit_id: HEAD }];
+      assert.match((await apply(gated(), dev, withdrawn)).reply, /needs an approval/);
+    });
+
+    it('ignores approvals of bots, unlisted people, and approvers without write access', async () => {
+      assert.match((await apply(gated(), dev, [approval('owner', HEAD, 'Bot')])).reply, /needs an approval/);
+      assert.match((await apply(gated(), dev, [approval('other')])).reply, /needs an approval/);
+      assert.match((await apply(gated(), dev, [approval('owner')], { roles: { dev: 'write', owner: 'read' } })).reply, /needs an approval/);
+    });
+
+    it('never lets the commenter authorize their own command', async () => {
+      const ctx = gated({ 'apply-approvers': 'owner, dev' });
+      assert.match((await apply(ctx, dev, [approval('dev')])).reply, /from @owner\./);
+      assert.match((await apply(gated({ 'apply-approvers': 'dev' }), dev, [approval('dev')])).reply, /lists none\. Only @owner may run it/);
+      assert.equal((await apply(ctx, dev, [approval('dev'), approval('owner')])).outputs.mode, 'apply');
+    });
+
+    it('still enforces required-approvals', async () => {
+      const ctx = gated({ 'required-approvals': '2' });
+      assert.match((await apply(ctx, dev, [approval('owner')])).reply, /needs 2 approval/);
+    });
+
+    it('gates /unlock the same way', async () => {
+      const unlock = (user, reviews = []) => context(gated(), fakeApi(routes({ reviews })), commentEvent('/unlock org 1b2c-3d', user));
+      assert.equal((await unlock(owner)).outputs.mode, 'unlock');
+      assert.match((await unlock(dev)).reply, /`\/unlock` by @dev needs an approval/);
+      assert.equal((await unlock(dev, [approval('owner')])).outputs.mode, 'unlock');
+    });
   });
 
   it('rejects unknown roots and closed pull requests', async () => {

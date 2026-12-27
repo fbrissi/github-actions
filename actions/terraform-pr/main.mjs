@@ -10,7 +10,7 @@ import { createClient } from '../ai-delivery/github.mjs';
 const NAMES = [
   'command', 'roots', 'always-plan-pattern', 'required-approvals', 'pr-number', 'sha', 'root', 'kind', 'outcome',
   'text-file', 'summary-file', 'body-file', 'marker', 'state', 'description', 'context', 'output-file', 'max-chars',
-  'plan-sha256', 'ignored-checks', 'require-green-checks'
+  'plan-sha256', 'ignored-checks', 'require-green-checks', 'apply-approvers', 'apply-without-approval'
 ];
 
 export const envName = (name) => `TERRAFORM_PR_${name.toUpperCase().replaceAll('-', '_')}`;
@@ -110,6 +110,33 @@ async function countApprovals(api, repo, number, sha) {
   return count;
 }
 
+// `apply-approvers` and `apply-without-approval`: GitHub logins separated by newlines or commas, compared lowercased.
+export function parseLogins(raw = '') {
+  return [...new Set(String(raw).split(/[\n,]/).map((item) => item.trim().replace(/^@/, '').toLowerCase()).filter(Boolean))];
+}
+
+// Approver gate of `/apply` and `/unlock`: off while both lists are empty. A commenter in `apply-without-approval`
+// passes; anyone else needs the latest review of someone in `apply-approvers` (not the commenter, with write access)
+// to be an approval of the head commit. Returns the rejection reason, or an empty string.
+export async function approverGate(ctx, api, number, sha, verb, commenter) {
+  const allowed = parseLogins(ctx['apply-approvers']);
+  const direct = parseLogins(ctx['apply-without-approval']);
+  if (allowed.length === 0 && direct.length === 0) return '';
+  const login = String(commenter ?? '').toLowerCase();
+  if (direct.includes(login)) return '';
+  const others = allowed.filter((approver) => approver !== login);
+  if (others.length === 0) {
+    const who = direct.length ? ` Only ${direct.map((name) => `@${name}`).join(', ')} may run it without an approval.` : '';
+    return `\`/${verb}\` by @${commenter} needs an approval of \`${sha.slice(0, 7)}\` from an approver other than the commenter, and \`apply-approvers\` lists none.${who}`;
+  }
+  const reviews = await api.paginate(`/repos/${ctx.repo}/pulls/${number}/reviews`);
+  for (const approver of approvers(reviews, sha)) {
+    if (others.includes(approver.toLowerCase()) && (await canWrite(api, ctx.repo, approver))) return '';
+  }
+  const from = others.length === 1 ? `@${others[0]}` : `one of ${others.map((name) => `@${name}`).join(', ')}`;
+  return `\`/${verb}\` by @${commenter} needs an approval of \`${sha.slice(0, 7)}\` from ${from}.`;
+}
+
 // Commits of the base branch that the head does not have.
 async function behindBy(api, repo, pr) {
   const { data: branch } = await api.request('GET', `/repos/${repo}/branches/${pr.base.ref.split('/').map(encodeURIComponent).join('/')}`);
@@ -160,6 +187,8 @@ export async function context(ctx, api, event) {
   if (command.verb === 'unlock') {
     const [name, lockId] = command.args;
     if (!byName.has(name) || !LOCK_ID.test(lockId ?? '') || command.args.length !== 2) return reject('usage: `/unlock <root> <lock-id>` with a configured root and the lock ID from the error.');
+    const denied = await approverGate(ctx, api, pr.number, sha, 'unlock', user.login);
+    if (denied) return reject(denied);
     return { outputs: output('unlock', [byName.get(name)], pr.number, sha, { 'lock-id': lockId }), reply: `Terraform: unlocking \`${name}\`. ${ctx.runUrl}` };
   }
 
@@ -173,6 +202,8 @@ export async function context(ctx, api, event) {
     return { outputs: output('plan', selected, pr.number, sha), queue: { kind: 'plan', roots: selected, sha }, reply: `Terraform: planning ${selected.map((root) => `\`${root.name}\``).join(', ')} on \`${sha.slice(0, 7)}\` (queued behind other runs of the same root). ${ctx.runUrl}` };
   }
 
+  const denied = await approverGate(ctx, api, pr.number, sha, 'apply', user.login);
+  if (denied) return reject(denied);
   const required = Number(ctx['required-approvals'] || '0');
   if (!Number.isInteger(required) || required < 0) throw new Error(`Invalid required-approvals: ${ctx['required-approvals']}`);
   if (required > 0) {

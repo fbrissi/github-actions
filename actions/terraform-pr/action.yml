@@ -32,6 +32,14 @@ inputs:
     description: "`context`: regular expressions (one per line or comma separated) of check run names and status contexts the `/apply` checks gate ignores."
     required: false
     default: ""
+  apply-approvers:
+    description: "`context`: GitHub logins (one per line or comma separated) whose approval of the head commit lets someone not in `apply-without-approval` run `/apply` or `/unlock`; the commenter's own approval never counts. Empty, with `apply-without-approval` empty too, turns the gate off."
+    required: false
+    default: ""
+  apply-without-approval:
+    description: "`context`: GitHub logins (one per line or comma separated) that run `/apply` and `/unlock` without an `apply-approvers` approval."
+    required: false
+    default: ""
   pr-number:
     description: "`comment` and `verify-head`: pull request number."
     required: false
@@ -132,6 +140,8 @@ runs:
         TERRAFORM_PR_PLAN_SHA256: ${{ inputs.plan-sha256 }}
         TERRAFORM_PR_REQUIRE_GREEN_CHECKS: ${{ inputs.require-green-checks }}
         TERRAFORM_PR_IGNORED_CHECKS: ${{ inputs.ignored-checks }}
+        TERRAFORM_PR_APPLY_APPROVERS: ${{ inputs.apply-approvers }}
+        TERRAFORM_PR_APPLY_WITHOUT_APPROVAL: ${{ inputs.apply-without-approval }}
       run: node "$GITHUB_ACTION_PATH/main.mjs"
 
 branding:
