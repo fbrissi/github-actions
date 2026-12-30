@@ -139,6 +139,12 @@ inputs:
       run. Off by default: on a public repository the log is public.
     required: false
     default: "false"
+  opened-files:
+    description: >-
+      `true` lists the repository files the agent opened with the harness's read tool in `opened-files-file`. A file
+      that is not listed may still have been read, for example through a shell command. `false` changes nothing.
+    required: false
+    default: "false"
 
 outputs:
   harness:
@@ -147,6 +153,9 @@ outputs:
   output-file:
     description: File that holds the harness output.
     value: ${{ steps.resolve.outputs.output-file }}
+  opened-files-file:
+    description: JSON file with the repository-relative paths the agent opened. Empty unless `opened-files` is `true`.
+    value: ${{ steps.resolve.outputs.opened-files-file }}
   rtk-gain-file:
     description: File with `rtk gain --all --format json` for the run. Empty when rtk did not run.
     value: ${{ steps.rtk-report.outputs.gain-file }}
@@ -161,6 +170,7 @@ runs:
         HARNESS: ${{ inputs.harness }}
         OUTPUT_FILE: ${{ inputs.output-file }}
         RTK: ${{ inputs.rtk }}
+        OPENED_FILES: ${{ inputs.opened-files }}
       run: |
         set -euo pipefail
         harness="${HARNESS:-claude}"
@@ -176,6 +186,10 @@ runs:
         if [ "$harness" = 'claude' ] && ! command -v npm >/dev/null 2>&1; then
           setup_node=true
         fi
+        # opened-files.mjs runs after OpenCode too, which itself needs no Node.js.
+        if [ "${OPENED_FILES:-false}" = 'true' ] && ! command -v node >/dev/null 2>&1; then
+          setup_node=true
+        fi
 
         case "${RTK:-true}" in
           true | '') rtk=true ;;
@@ -187,10 +201,19 @@ runs:
         esac
 
         output_file="${OUTPUT_FILE:-$RUNNER_TEMP/ai-harness-output}"
+        case "${OPENED_FILES:-false}" in
+          true) opened_files_file="$output_file.opened-files.json" ;;
+          false) opened_files_file='' ;;
+          *)
+            echo "::error::opened-files must be 'true' or 'false', got '${OPENED_FILES}'."
+            exit 1
+            ;;
+        esac
         echo "AI harness: $harness"
         {
           echo "harness=$harness"
           echo "output-file=$output_file"
+          echo "opened-files-file=$opened_files_file"
           echo "setup-node=$setup_node"
           echo "rtk=$rtk"
         } >> "$GITHUB_OUTPUT"
@@ -298,6 +321,7 @@ runs:
         AI_PROMPT: ${{ inputs.prompt }}
         AI_INSTRUCTIONS: ${{ inputs.instructions }}
         AI_OUTPUT_FILE: ${{ steps.resolve.outputs.output-file }}
+        AI_OPENED_FILES_FILE: ${{ steps.resolve.outputs.opened-files-file }}
         AI_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
         OPENCODE_COMMAND: ${{ inputs.opencode-command }}
         OPENCODE_MODEL: ${{ inputs.opencode-model }}
