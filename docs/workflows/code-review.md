@@ -14,9 +14,16 @@ GitHub App:
 
 The review GitHub App needs repository permissions `Contents: Read and write`, `Pull requests: Read and write`, and
 `Issues: Read`, and nothing else. `Contents: write` makes its approval count toward required reviews and lets the publish
-job, where no agent runs, resolve the threads of fixed findings. The token handed to the harness is always scoped down to
-`contents: read`, `issues: read`, and `pull-requests: write`. Keep other automation,
-such as Terraform, on a separate App so the review key never reaches secrets or variables.
+job, where no agent runs, resolve the threads of fixed findings. The agent never gets that token: in parts, or with
+`app-role-to-assume`, it reads with `GITHUB_TOKEN` (contents, pull requests, and checks) and queues its review; only with
+`review-in-parts: false` and no `app-role-to-assume` does it publish itself, with an App token scoped to
+`contents: read`, `issues: read`, and `pull-requests: write`.
+
+The harness loads no configuration from the reviewed checkout: no settings, hooks, plugins, skills, agents, commands, or
+guides. A project skill or OpenCode command comes from `review-skill-source: base` or `opencode-plugins`, not from the
+pull request. The agent reads `AGENTS.md` and `CLAUDE.md` as data.
+
+Keep other automation, such as Terraform, on a separate App so the review key never reaches secrets or variables.
 
 ## Caller
 
@@ -105,18 +112,24 @@ reviewed, splits it into parts, and checks that every file was covered. It is on
 | Publish Code Review | Checks the coverage again, then publishes one review and signs its record. | no | App key |
 
 - **One reviewer is the rule.** A change of up to about 3000 lines and 100 files, not counting excluded files, is one
-  part, and the agent that reviews it also concludes: one agent run, as without the input.
-  Several parts take one run each plus one to conclude, and one more only when files are missing. With the default limit
-  of 12 parts that is at most 14 runs. Each run also reads the shared context again, so the cost grows a little faster
-  than the number of parts.
+  part (a file counts at least one line for every 100 bytes it changes), and the agent that reviews it also concludes:
+  one agent run, as without the input. Several parts take one run each plus one to conclude, and one more only when
+  files are missing. With the default limit of 12 parts that is at most 14 runs. Each run also reads the shared context
+  again, so the cost grows a little faster than the number of parts.
 - **Time.** Parts run in groups of `max-parallel-parts`, each run up to `part-timeout-minutes`. At the defaults, 12 parts
   are three groups: up to 75 minutes, plus 25 for missing files and 25 to conclude.
 - **Coverage.** A file counts when a valid result of the part it was assigned to lists it. A failed run or an invalid
   result covers nothing. Files still missing after the second pass make the review `partial`: it is published as a
   comment with a `Not covered:` line, never as an approval. When the harness reports which files it opened, a file that
   was listed but not opened also gets the second pass; after it, that is only a warning in the job summary.
-- **New commits during the review.** The result is discarded, nothing is published, no other agent starts, and the check
-  run ends as `cancelled`.
+- **Files no agent can read in full** (binary content other than images and PDF, a very long line, or more than 1 MiB of
+  changes) also make the review `partial`, until the
+  [scope configuration](../../actions/review-scope/README.md#files-that-cannot-be-read-in-full) of the base branch
+  excludes them.
+- **Findings are not dropped in silence.** When a reviewer confirmed a critical or high finding, an approval needs its id
+  with a reason in the output or the review of the agent that concludes. Otherwise the review is `partial` and names it.
+- **New commits or another base branch during the review.** The result is discarded, nothing is published, no other
+  agent starts, and the check run ends as `cancelled`.
 - **A person decides** when there are more parts than the limit, or when the pull request changes no file. No agent
   starts, the check run fails, and the handoff comment says why. `maxParts` is in
   [the scope configuration](../../actions/review-scope/README.md#project-configuration) of the base branch.

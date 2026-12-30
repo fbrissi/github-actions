@@ -198,6 +198,17 @@ describe('run.sh', () => {
     assert.match(result.stdout, /^claude --print/m);
   });
 
+  it('leaves out the configuration of the checkout with project-settings false only', () => {
+    const show = { OPENCODE_DISABLE_PROJECT_CONFIG: '', OPENCODE_DISABLE_EXTERNAL_SKILLS: '' };
+    write(join(bin, 'opencode'), '#!/usr/bin/env bash\necho "config=$OPENCODE_DISABLE_PROJECT_CONFIG skills=$OPENCODE_DISABLE_EXTERNAL_SKILLS"\n', 0o755);
+    for (const [setting, flag, disabled] of [['false', true, 'config=1 skills=1'], ['true', false, 'config= skills=']]) {
+      run('run.sh', base('claude', { ANTHROPIC_API_KEY: 'test', AI_PROJECT_SETTINGS: setting }));
+      assert.equal(readFileSync(output(), 'utf8').includes('--setting-sources user'), flag);
+      run('run.sh', base('opencode', { ...show, AI_PROJECT_SETTINGS: setting }));
+      assert.equal(readFileSync(output(), 'utf8').trim(), disabled);
+    }
+  });
+
   it('fails when Claude Code stopped unfinished background work, even after a success result', () => {
     const result = run('run.sh', base('claude', { ANTHROPIC_API_KEY: 'test', CLAUDE_STUB: 'stopped' }));
     assert.equal(result.status, 1);

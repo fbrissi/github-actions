@@ -42,14 +42,14 @@ const scopeOf = (parts, extra = {}) => ({
 const record = (extra = {}) => ({ schema: 1, base: BASE, head: HEAD, policy: 'p', sourceApproved: [], complete: false, ...extra });
 
 // A run of the workflow: the scope and the artifacts each command would download.
-function run(t, scope, { mode = 'parts', head = HEAD } = {}) {
+function run(t, scope, { mode = 'parts', head = HEAD, base = 'main' } = {}) {
   const root = temporary(t);
   const env = {
-    DIRECTORY: root, RUNNER_TEMP: join(root, 'temp'), GITHUB_REPOSITORY: REPO, PR_NUMBER: '7', HEAD_SHA: HEAD, PREFIX, MODE: mode, APP_PRIVATE_KEY: KEY
+    DIRECTORY: root, RUNNER_TEMP: join(root, 'temp'), GITHUB_REPOSITORY: REPO, PR_NUMBER: '7', HEAD_SHA: HEAD, BASE_REF: 'main', PREFIX, MODE: mode, APP_PRIVATE_KEY: KEY
   };
   put(join(root, 'scope/scope.json'), scope);
   put(join(root, 'scope/record.json'), record());
-  const api = { request: async () => ({ data: { number: 7, title: 'T', body: null, head: { sha: head } } }) };
+  const api = { request: async () => ({ data: { number: 7, title: 'T', body: null, head: { sha: head }, base: { ref: base } } }) };
   return {
     root, env, api,
     part(id, value, { outcome = 'success', opened, verdict = null, single = false } = {}) {
@@ -225,12 +225,28 @@ describe('coverage command', () => {
     assert.equal((await checkCoverage(parts.env, parts.api, quiet)).consolidate, true);
   });
 
-  it('starts nothing when the head moved', async (t) => {
-    const r = run(t, scopeOf([['a.js']]), { head: OLD });
-    assert.deepEqual(await checkCoverage(r.env, r.api, quiet), { stale: true });
-    assert.deepEqual(await prepare({ ...r.env, AGENT: 'part', PART: '1' }, r.api, { log: quiet, fetch: () => assert.fail('nothing is fetched') }), { stale: true });
-    assert.deepEqual(await conclude(r.env, r.api, quiet), { stale: true });
-    assert.equal(existsSync(join(r.root, 'final')), false);
+  it('starts nothing when the head moved or the base branch is another one', async (t) => {
+    for (const moved of [{ head: OLD }, { base: 'release/2' }]) {
+      const r = run(t, scopeOf([['a.js']]), moved);
+      assert.deepEqual(await checkCoverage(r.env, r.api, quiet), { stale: true });
+      assert.deepEqual(await prepare({ ...r.env, AGENT: 'part', PART: '1' }, r.api, { log: quiet, fetch: () => assert.fail('nothing is fetched') }), { stale: true });
+      assert.deepEqual(await conclude(r.env, r.api, quiet), { stale: true });
+      assert.equal(existsSync(join(r.root, 'final')), false);
+    }
+  });
+
+  it('never counts a file no agent can read in full, and starts no second pass for it', async (t) => {
+    const scope = scopeOf([['a.js', 'big.js']]);
+    scope.files[1].unreadable = 'a line longer than 25000 bytes';
+    const r = run(t, scope, { mode: 'single' });
+    r.part('1', result('1', ['a.js', 'big.js']), { verdict: 'approve', single: true, opened: ['a.js'] });
+    assert.deepEqual(await checkCoverage(r.env, r.api, quiet), { stale: false, 'second-pass': false, consolidate: false });
+    r.agent('review-verdict: approve', approve);
+    const { verdict, record: signed } = await conclude(r.env, r.api, quiet);
+    assert.deepEqual([verdict, signed], ['partial', '']);
+    const [sent] = r.final().requests;
+    assert.equal(sent.body.event, 'COMMENT');
+    assert.match(sent.body.body, /Not covered: `big\.js` \(no agent can read them in full: a line longer than 25000 bytes\)$/);
   });
 });
 
@@ -303,6 +319,20 @@ describe('conclude', () => {
     assert.throws(() => settled('review-verdict: approve', review({ event: 'COMMENT', body: '★★★☆☆', comments: [{}] })), /says otherwise/);
     assert.equal(settled('review-verdict: approve', review({ event: 'COMMENT', body: '★★★★★\nTicket: A-1 not loaded' })).verdict, 'approve');
     assert.equal(settled('review-verdict: changes').verdict, 'changes');
+  });
+
+  it('approves over a confirmed high finding only when its id has a reason next to it', () => {
+    const settled = (output, findings, body) => settle({ requests: [review({ event: 'APPROVE', body })], output: `${output}\nreview-verdict: approve`, missing: [], findings, repo: REPO, pull: '7' });
+    const refused = 'Refused 1-1: the caller already checks this value.';
+    for (const [output, body] of [['Done.', undefined], ['Findings: 1-1', undefined], ['Refused 11-1: the caller already checks this value.', undefined]]) {
+      const { verdict, requests: [sent], output: text } = settled(output, [finding()], body);
+      assert.deepEqual([verdict, sent.body.event, isApproval(sent.body)], ['partial', 'COMMENT', false], output);
+      assert.match(sent.body.body, /neither published nor refused with a reason: `1-1` \(high\) in `a\.js`: `Bug`$/);
+      assert.match(text, /\nreview-verdict: partial\n$/);
+    }
+    assert.equal(settled(refused, [finding()]).verdict, 'approve');
+    assert.equal(settled('Done.', [finding()], refused).verdict, 'approve');
+    assert.equal(settled('Done.', [finding({ confirmed: false }), finding({ severity: 'medium' })]).verdict, 'approve');
   });
 
   it('keeps the verdict line out of the review body', () => {

@@ -1,4 +1,5 @@
 // Reads the facts `decideReview` needs from GitHub, through the injected client. Nothing here decides.
+import { createHash } from 'node:crypto';
 import { canWrite } from '../ai-complement/main.mjs';
 import { confirmedVerdict, openLedgerFinding } from './review-verdict.mjs';
 
@@ -49,11 +50,13 @@ export async function trustedCheckRun(api, repo, head, name, workflow, defaultBr
 // The code review of the head, from its trusted check run (null when none was found) and the artifacts of its run.
 export async function readReview(api, repo, pr, trusted) {
   if (!trusted) return { status: 'none' };
-  const { check, runId } = trusted;
+  const { check, run, runId } = trusted;
   const review = { status: check.status === 'completed' ? 'completed' : 'pending', conclusion: check.conclusion, startedAt: check.started_at, completedAt: check.completed_at ?? check.started_at };
   if (review.status !== 'completed' || review.conclusion !== 'success') return review;
   const artifacts = (await paginateKey(api, `/repos/${repo}/actions/runs/${runId}/artifacts`, 'artifacts')).map((artifact) => artifact.name);
-  return { ...review, ...confirmedVerdict({ output: check.output?.summary, artifacts, head: pr.head.sha, number: pr.number }) };
+  const base = pr.base.ref;
+  const baseKey = createHash('sha256').update(base).digest('hex').slice(0, 12);
+  return { ...review, ...confirmedVerdict({ output: check.output?.summary, artifacts, head: pr.head.sha, number: pr.number, attempt: run.run_attempt, base, baseKey }) };
 }
 
 // The submitted reviews of the pull request. The inline comments are read only for the commented reviews of the head,

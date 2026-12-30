@@ -30,7 +30,7 @@ inputs:
     required: false
     default: ""
   base-ref:
-    description: "`fetch`, `prepare`: base branch name."
+    description: "`fetch`, `prepare`, `coverage`, `conclude`: base branch name. A pull request that has another one is `stale` too."
     required: false
     default: ""
   base-sha:
@@ -132,7 +132,7 @@ inputs:
 
 outputs:
   stale:
-    description: "`true` when the pull request has another head: discard the review and start nothing else."
+    description: "`true` when the pull request has another head or base branch: discard the review and start nothing else."
     value: ${{ steps.run.outputs.stale }}
   record:
     description: "`read-record`: the record of the last complete review (JSON), or empty. `conclude`: the signed text for the check run, or empty."

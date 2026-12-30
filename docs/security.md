@@ -6,11 +6,17 @@
   release here. Set an exact release tag such as `v2.0.0` or a commit SHA to freeze the skills.
 - **A pull request cannot change its own reviewer.** Dispatch the Code Review caller on the default branch, and keep
   the review skill out of the reviewed tree (`ai-skills`, or `base` for the skills repository itself). Skills are
-  installed into the harness home directory, never read from the PR checkout.
-- **Least privilege.** Jobs declare their own permissions; the review job only gets `contents: read` from
-  `GITHUB_TOKEN` and publishes through a short-lived GitHub App token scoped to `contents: read`, `issues: read`, and
-  `pull-requests: write`, whatever else the App can do. Claude Code runs with `--strict-mcp-config`,
-  so project MCP servers never start in CI.
+  installed into the harness home directory. The agents that review run with `project-settings: false` of
+  [`ai-harness`](../actions/ai-harness/README.md#project-settings), so the harness loads no settings, hooks, plugins,
+  skills, agents, commands, or guides from the checkout. The agent still reads the files of the pull request,
+  `AGENTS.md` and `CLAUDE.md` included, as data, and their text can try to mislead it. The agents of the other
+  workflows do load the configuration of their checkout.
+- **Least privilege.** Jobs declare their own permissions; the agents of a review in parts, and of any review with
+  `app-role-to-assume`, get only a `GITHUB_TOKEN` that reads contents, pull requests, and checks. The publish job, which
+  runs no agent, uses a short-lived GitHub App token with `contents: write` (GitHub asks for it to resolve a review
+  thread), `issues: read`, and `pull-requests: write`, whatever else the App can do. Only with `review-in-parts: false`
+  and no `app-role-to-assume` does the agent itself hold an App token, with `contents: read`, `issues: read`, and
+  `pull-requests: write`. Claude Code runs with `--strict-mcp-config`, so project MCP servers never start in CI.
 - **App keys and the agent.** A job with `id-token: write` lets every step mint its OIDC token, so with AWS secrets
   the code a job runs can read everything the job's role can. With `app-role-to-assume`, the jobs that run the agent,
   a checkout, or an install or setup command read only the models secret, and the GitHub App private keys are read
@@ -44,7 +50,8 @@
   from the App key. Accepted risk: the agents
   of one run share its artifacts, so a hijacked agent could replace another part's result and claim files nobody read; it
   can also approve through the review it queues, as without parts. Artifacts, with the findings before they are
-  published, can be downloaded for one day by anyone who can read the repository.
+  published, can be downloaded for one day by anyone who can read the repository. An approval that passes over a critical
+  or high finding a reviewer confirmed, without a reason next to its id, is published as `partial`.
 - **Untrusted input.** Inputs and PR data reach scripts only through environment variables.
 - **Fix and merge.** `pr-fix.yml` is the only workflow that runs pull request code with secrets, and only for
   same-repository pull requests that opted in; its App token has no `Workflows` permission. `merge-decision.yml`

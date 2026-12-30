@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -53,8 +54,9 @@ const pull = (overrides = {}) => ({
   base: { ref: 'feat/jira-dev-1', sha: OLD },
   ...overrides
 });
-const verdictOutput = (verdict, head = HEAD) => ({ title: 'Code Review completed', summary: `Done.\n\nreview-verdict: ${verdict}\nreviewed-commit: ${head}` });
-const verdictArtifacts = (verdict, head = HEAD, attempt = 1) => ({ artifacts: [{ name: `code-review-verdict-7-${head}-${attempt}-${verdict}` }] });
+const verdictOutput = (verdict, head = HEAD) => ({ title: 'Code Review completed', summary: `Done.\n\nreview-verdict: ${verdict}\nreviewed-commit: ${head}\nreviewed-base: feat/jira-dev-1` });
+const BASE_KEY = createHash('sha256').update('feat/jira-dev-1').digest('hex').slice(0, 12);
+const verdictArtifacts = (verdict, head = HEAD, attempt = 1) => ({ artifacts: [{ name: `code-review-verdict-7-${head}-${BASE_KEY}-${attempt}-${verdict}` }] });
 const bot = (body, at = '2026-01-02T00:00:00Z') => ({ user: { login: 'fixer[bot]', type: 'Bot' }, body, created_at: at });
 
 function fixRepo({ pr = pull(), comments = [], reviews = [], reviewComments = [] } = {}) {
@@ -413,10 +415,10 @@ describe('quality-join', () => {
     external_id: String(id), details_url: `https://github.com/octo/app/runs/${id + 900}`, html_url: `https://qa/${id}`, ...overrides
   });
   const runs = {
-    9: { path: '.github/workflows/code-review.yml', head_branch: 'main', event: 'workflow_dispatch', repository: { full_name: REPO } },
-    11: { path: '.github/workflows/code-review.yml', head_branch: 'main', event: 'workflow_dispatch', repository: { full_name: REPO } },
-    21: { path: '.github/workflows/qa.yml', head_branch: 'main', event: 'workflow_dispatch', repository: { full_name: REPO } },
-    22: { path: '.github/workflows/qa.yml', head_branch: 'main', event: 'workflow_dispatch', repository: { full_name: REPO } },
+    9: { path: '.github/workflows/code-review.yml', head_branch: 'main', event: 'workflow_dispatch', run_attempt: 1, repository: { full_name: REPO } },
+    11: { path: '.github/workflows/code-review.yml', head_branch: 'main', event: 'workflow_dispatch', run_attempt: 1, repository: { full_name: REPO } },
+    21: { path: '.github/workflows/qa.yml', head_branch: 'main', event: 'workflow_dispatch', run_attempt: 1, repository: { full_name: REPO } },
+    22: { path: '.github/workflows/qa.yml', head_branch: 'main', event: 'workflow_dispatch', run_attempt: 1, repository: { full_name: REPO } },
     31: { path: '.github/workflows/forged.yml', head_branch: 'feat/x', event: 'pull_request', repository: { full_name: REPO } }
   };
   const joinRepo = ({ pr = pull(), reviewCheck = check(11, 'Code Review', 'success'), qa = [check(21, 'AI QA', 'success')], reviews = [], reviewComments = {}, comments = [], dispatch = {}, verdict = 'approve', artifacts = verdictArtifacts(verdict), permission = 'write' } = {}) => fakeApi([
@@ -574,6 +576,17 @@ describe('quality-join', () => {
     const options = (id) => ({ reviewCheck, reviews: [review(id, 'COMMENTED', '★★★★★')], reviewComments: { [id]: [{ id: 1 }] } });
     assert.deepEqual((await join(options(4))).targets, ['pr-fix.yml']);
     assert.deepEqual((await join(options(2))).targets, ['merge-decision.yml']);
+  });
+
+  it('takes neither the verdict nor an approval once the pull request has another base branch', async () => {
+    const retargeted = pull({ base: { ref: 'main', sha: OLD } });
+    for (const verdict of ['approve', 'partial']) {
+      const { api, targets: sent } = await join({ pr: retargeted, verdict, reviews: [review(5, 'APPROVED', '', person())] });
+      assert.deepEqual(sent, ['merge-decision.yml']);
+      assert.match(markers(api)[0], /is for the base branch feat\/jira-dev-1, not main, so an approval counts only after a new review/);
+    }
+    const moved = await join({ pr: pull({ base: { ref: 'feat/jira-dev-1', sha: 'c'.repeat(40) } }) });
+    assert.doesNotMatch(markers(moved.api)[0], /base branch/, 'the base branch only moved forward');
   });
 
   it('lets an approval by a person with write access override the verdict, but never a failed QA', async () => {
@@ -1536,7 +1549,7 @@ describe('recheck', () => {
   const qualityJob = (conclusion = 'success') => ({ id: 1, name: 'Quality Checks', conclusion, completed_at: '2026-01-01T00:05:00Z' });
   const dispatchedRun = (id, workflow, overrides = {}) => ({
     id, path: `.github/workflows/${workflow}`, head_branch: 'main', event: 'workflow_dispatch', status: 'completed',
-    conclusion: 'success', repository: { full_name: REPO }, created_at: '2026-01-01T00:06:00Z', ...overrides
+    conclusion: 'success', run_attempt: 1, repository: { full_name: REPO }, created_at: '2026-01-01T00:06:00Z', ...overrides
   });
   const check = (id, name, runId, overrides = {}) => ({
     id, name, status: 'completed', conclusion: 'success', external_id: String(runId), started_at: '2026-01-01T00:06:00Z', output: verdictOutput('approve'), ...overrides

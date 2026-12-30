@@ -5,6 +5,7 @@ import { confirmedVerdict, decideReview, openLedgerFinding, settleReport } from 
 
 const HEAD = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
+const KEY = '0123456789ab';
 const at = (hour) => `2026-01-01T${String(hour).padStart(2, '0')}:00:00Z`;
 
 it('has no import, so another branch can take the file alone', () => {
@@ -12,25 +13,32 @@ it('has no import, so another branch can take the file alone', () => {
 });
 
 describe('confirmedVerdict', () => {
-  const output = (verdict = 'approve', head = HEAD) => `Done.\n\nreview-verdict: ${verdict}\nreviewed-commit: ${head}`;
-  const proof = (verdict = 'approve', { number = 7, head = HEAD, attempt = 1 } = {}) => `code-review-verdict-${number}-${head}-${attempt}-${verdict}`;
-  const read = (text, artifacts) => confirmedVerdict({ output: text, artifacts, head: HEAD, number: 7 });
+  const output = (verdict = 'approve', head = HEAD) => `Done.\n\nreview-verdict: ${verdict}\nreviewed-commit: ${head}\nreviewed-base: main`;
+  const proof = (verdict = 'approve', { number = 7, head = HEAD, attempt = 1, key = KEY } = {}) => `code-review-verdict-${number}-${head}-${key}-${attempt}-${verdict}`;
+  const read = (text, artifacts, extra) => confirmedVerdict({ output: text, artifacts, head: HEAD, number: 7, attempt: 1, base: 'main', baseKey: KEY, ...extra });
 
   it('accepts a verdict its run uploaded for the same pull request and commit', () => {
     for (const verdict of ['approve', 'changes', 'partial']) assert.deepEqual(read(output(verdict), [proof(verdict)]), { verdict, problem: '' });
   });
 
   it('refuses a verdict the run did not upload: edited, copied from another pull request or commit, or absent', () => {
-    for (const artifacts of [[], [proof('changes')], [proof('approve', { number: 8 })], [proof('approve', { head: OLD })], [proof('approve'), proof('changes')]]) {
+    for (const artifacts of [[], [proof('changes')], [proof('approve', { number: 8 })], [proof('approve', { head: OLD })], [proof('approve', { key: 'f'.repeat(12) })], [proof('approve'), proof('changes')]]) {
       assert.equal(read(output(), artifacts).verdict, '');
       assert.match(read(output(), artifacts).problem, /does not match its review run/);
     }
   });
 
-  it('takes the newest attempt of a run that was rerun', () => {
-    const artifacts = [proof('approve', { attempt: 2 }), proof('changes', { attempt: 10 })];
-    assert.equal(read(output('changes'), artifacts).verdict, 'changes');
-    assert.equal(read(output('approve'), artifacts).verdict, '');
+  it('takes only the attempt of the run itself, whatever the names claim', () => {
+    const artifacts = [proof('approve', { attempt: 2 }), proof('changes', { attempt: 10 }), proof('approve', { attempt: 99 })];
+    assert.equal(read(output('changes'), artifacts, { attempt: 10 }).verdict, 'changes');
+    for (const attempt of [10, 11, undefined]) assert.match(read(output('approve'), artifacts, { attempt }).problem, /does not match its review run/);
+  });
+
+  it('refuses a verdict for another base branch, and says so', () => {
+    assert.deepEqual(read(output(), [proof()], { base: 'release/2' }), {
+      verdict: '', rebased: true, problem: 'the code review is for the base branch main, not release/2, so an approval counts only after a new review'
+    });
+    assert.match(read(output().replace(/\nreviewed-base.*/, ''), [proof()]).problem, /names no base branch/);
   });
 
   it('refuses an older commit, an unknown value, two verdicts, and the text of a v3 review', () => {

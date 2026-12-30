@@ -64,6 +64,11 @@ fi
 case "$AI_HARNESS" in
   opencode)
     command=(opencode run --thinking --dangerously-skip-permissions)
+    if [ "${AI_PROJECT_SETTINGS:-true}" = 'false' ]; then
+      # The first leaves out opencode.json, .opencode/, and the guides of the checkout; the second .claude/ and .agents/
+      # skills, also those of the home directory. install-assets.sh uses neither.
+      export OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_DISABLE_EXTERNAL_SKILLS=1
+    fi
     if [ -n "${OPENCODE_MODEL:-}" ]; then
       command+=("--model=${OPENCODE_MODEL}")
     fi
@@ -121,6 +126,10 @@ case "$AI_HARNESS" in
       output_format=(--output-format stream-json --verbose)
     fi
     command=(claude --print "${output_format[@]}" --dangerously-skip-permissions --strict-mcp-config --disallowedTools Monitor)
+    if [ "${AI_PROJECT_SETTINGS:-true}" = 'false' ]; then
+      # Leaves out .claude/ (settings, hooks, skills, agents, commands) and CLAUDE.md of the checkout.
+      command+=(--setting-sources user)
+    fi
     if [ -n "${CLAUDE_MODEL:-}" ]; then
       command+=(--model "$CLAUDE_MODEL")
     fi

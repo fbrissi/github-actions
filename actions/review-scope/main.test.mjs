@@ -175,13 +175,32 @@ describe('exclusions', () => {
     assert.deepEqual(paths(project.scope(project.repo.commit({ 'src/api.pb.go': 'x\n' })).scope), []);
   });
 
+  it('weighs a file by its bytes too, and marks what no agent can read in full', (t) => {
+    const repo = repository(t);
+    const long = (size) => `${'x'.repeat(size)}\n`;
+    const base = repo.commit({ 'edited.js': `${long(30_000)}a\n`, 'gone.js': `${text(9000).replaceAll('\n', ';')}\n`, 'fixtures/a.json': long(30_000), '.github/review-scope.json': JSON.stringify({ exclude: ['fixtures/**'] }) });
+    const head = repo.commit({
+      'edited.js': `${long(30_000)}b\n`, 'gone.js': null, 'fixtures/a.json': long(40_000), 'source.js': text(50),
+      'dense.js': long(900).repeat(4), 'line.js': long(25_001), 'large.js': long(999).repeat(1100), 'photo.webp': 'text\n'
+    });
+    const files = (extra) => Object.fromEntries(buildScope(repo.context(base, head, extra)).scope.files.map((file) => [file.path, [file.lines ?? null, file.unreadable ?? null]]));
+    assert.deepEqual(files(), {
+      'dense.js': [36, null], 'edited.js': [null, null], 'gone.js': [null, null], 'large.js': [null, 'more than 1048576 changed bytes'],
+      'line.js': [null, 'a line longer than 25000 bytes'], 'photo.webp': [null, null], 'source.js': [null, null]
+    });
+    assert.equal(files({ maxLineBytes: 800 })['dense.js'][1], 'a line longer than 800 bytes');
+    const { notices, scope } = buildScope(repo.context(base, head));
+    assert.match(notices.join('\n'), /"line\.js" cannot be read in full by an agent \(a line longer than 25000 bytes\).*exclude it in the configuration of the base branch/);
+    assert.equal(scope.parts.length, 1);
+  });
+
   it('keeps a lockfile whose packages come from a new origin, and says which', (t) => {
     const lock = (packages) => JSON.stringify({ lockfileVersion: 3, packages: Object.fromEntries(Object.entries(packages).map(([name, [version, resolved]]) => [`node_modules/${name}`, { version, resolved }])) });
     const registry = (name, version) => [version, `https://registry.example.com/${name}/-/${name}-${version}.tgz`];
     const { repo, scope } = start(t, { 'package-lock.json': lock({ foo: registry('foo', '1.0.0') }) });
     const moved = scope(repo.commit({ 'package-lock.json': lock({ foo: ['1.0.1', 'https://other.example/foo-1.0.1.tgz'] }) }));
     assert.deepEqual(paths(moved.scope), ['package-lock.json']);
-    assert.match(moved.notices.join('\n'), /"package-lock\.json" stays in the review because packages come from a new origin: foo from https:\/\/other\.example\./);
+    assert.match(moved.notices.join('\n'), /"package-lock\.json" stays in the review because packages come from a new origin or changed in a way their versions do not show: foo from https:\/\/other\.example\./);
     assert.deepEqual(moved.scope.dependencies, [{ name: 'foo', from: '1.0.0', to: '1.0.1', origin: 'https://other.example', lockfile: 'package-lock.json' }]);
     const usual = scope(repo.commit({ 'package-lock.json': lock({ foo: registry('foo', '1.0.1'), bar: registry('bar', '2.0.0') }) }));
     assert.deepEqual(paths(usual.scope), []);
@@ -193,7 +212,7 @@ describe('exclusions', () => {
     const head = repo.commit({ 'src/a.js': 'code()\n\0', 'tool': binary(), 'lib.jar': binary(), 'fake.png': 'code()\n', 'old.png': 'code()\n' });
     const { scope: result, notices } = scope(head);
     assert.deepEqual(paths(result), ['fake.png', 'lib.jar', 'old.png', 'src/a.js', 'tool']);
-    assert.match(notices.join('\n'), /"src\/a\.js" has binary content/);
+    assert.match(notices.join('\n'), /"src\/a\.js" cannot be read in full by an agent \(binary content\)/);
   });
 
   it('keeps an excluded path that becomes executable', (t) => {
