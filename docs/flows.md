@@ -185,6 +185,8 @@ flowchart TD
 - A head whose required checks never started, were cancelled, or were left behind by a cancelled run (for example a
   draft push marked ready seconds later) is brought to a final state by `pr-recheck.yml`: `/recheck` on the pull
   request, or its scheduled sweep. See [PR Recheck](workflows/pr-recheck.md).
+- A gate or join that fails hands the pull request to a person, once per commit. A startup failure or a cancelled run
+  posts nothing. See [When a gate fails](workflows/pr-feedback-loop.md#when-a-gate-fails).
 - `/ai-resume merge-decision` posts `<!-- merge-decision redecide -->`, so the current head is decided again.
 - `/ai-resume pr-fix` posts `<!-- pr-fix resumed -->`, so the fix rounds start again even when the last round ended
   without an escalation.
@@ -347,4 +349,5 @@ calls `release.yml` with `update-major-tag: true`. Details: [Release Note](workf
 | PR comment | `<!-- quality-join head=<sha> ... -->`, `<!-- merge-decision redecide -->` | Quality join, `/ai-resume merge-decision` | Quality join, Merge Decision |
 | PR comment | `<!-- pr-fix round=N head=<sha> -->`, `<!-- pr-fix resumed -->` | PR Fix, `/ai-resume pr-fix` | PR Fix, Merge Decision, Quality failure |
 | PR comment | `<!-- quality-failure dispatched head=<sha> -->`, `<!-- quality-failure handoff head=<sha> -->` | Quality failure | Quality failure, Merge Decision (a dispatched pass is waited for) |
+| PR comment | `<!-- pr-fix gate-failed head=<sha> -->`, `<!-- pr-fix merge-dispatch-failed head=<sha> -->`, `<!-- merge-decision gate-failed head=<sha> -->`, `<!-- quality-join failed head=<sha> -->` | The handoff of a failed gate or join | The same handoff, to update its comment |
 | Review issue body | `<!-- social-content:batch platform=<p> batch=<id> revision=<n> -->` and the manifest marker | Social content agents and publishers | `/adjust`, `/aprove`, `/publicar`, `/republicar`, scheduled publish runs |

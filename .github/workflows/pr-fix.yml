@@ -398,6 +398,70 @@ jobs:
           pr-number: ${{ needs.gate.outputs.pr_number }}
           merge-workflow: ${{ inputs.merge-workflow }}
 
+  # A gate that failed starts no other job, and a clean head whose decision was not dispatched has nothing else to move it,
+  # so without this the pull request would wait in silence. A cancelled run posts nothing. The gate's token cannot
+  # comment, so this job uses the App, with no new caller permission.
+  gate-failed:
+    name: Hand Off Failed Gate
+    needs: [gate, merge]
+    if: ${{ always() && !cancelled() && (needs.gate.result == 'failure' || needs.merge.result == 'failure') }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER_PR_FIX, '{') && fromJson(vars.CI_RUNNER_PR_FIX) || vars.CI_RUNNER_PR_FIX || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      id-token: write
+    timeout-minutes: 5
+    environment:
+      name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || inputs.app-role-to-assume == '' && inputs.environment || '' }}
+    steps:
+      # With app-role-to-assume, the apps role must trust an environment the agent's jobs never run in.
+      - name: Check the publish environment
+        if: ${{ inputs.app-role-to-assume != '' }}
+        env:
+          PUBLISH_ENVIRONMENT: ${{ inputs.publish-environment }}
+          AGENT_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          if [ -z "$PUBLISH_ENVIRONMENT" ] || [ "${PUBLISH_ENVIRONMENT,,}" = "${AGENT_ENVIRONMENT,,}" ]; then
+            echo '::error::With app-role-to-assume, publish-environment must be set and differ from environment: the role that reads the App keys must trust only an environment no job with the agent or pull request code runs in.'
+            exit 1
+          fi
+
+      - name: Load secrets from AWS
+        if: ${{ (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
+          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
+          keys: AGENT_APP_PRIVATE_KEY
+
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
+          permission-issues: read
+          permission-pull-requests: write
+
+      - name: Clear secrets from AWS
+        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
+        run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
+
+      - name: Hand off the failed gate
+        uses: fbrissi/github-actions/actions/ai-delivery@v3
+        with:
+          command: handoff
+          github-token: ${{ steps.app-token.outputs.token }}
+          task: ${{ needs.merge.result == 'failure' && 'merge-decision' || 'pr-fix' }}
+          stage-workflows: ${{ needs.merge.result == 'failure' && format('merge-decision={0}', inputs.merge-workflow) || '' }}
+          pr: ${{ inputs.pr-number }}
+          head-marker: ${{ needs.merge.result == 'failure' && 'pr-fix merge-dispatch-failed' || 'pr-fix gate-failed' }}
+          escalation-label: ${{ inputs.escalation-label }}
+          blocker: >-
+            ${{ needs.merge.result == 'failure'
+            && 'This commit is clean, but the merge decision could not be dispatched. Read the failed job of the run linked below and fix its cause if it is not transient (an API error, or an App without Actions write), then re-run that job or resume to run the decision.'
+            || 'The PR Fix gate failed, so no fix pass, merge decision, or escalation followed. Read the failed job of the run linked below and fix its cause if it is not transient (an API error, or a permission the caller does not grant), then re-run that job (it keeps the fix rounds) or resume (they start again).' }}
+
   # With app-role-to-assume: reads what the agent's GITHUB_TOKEN cannot (the branches, the failed check logs, the closing
   # issues) into an artifact, and handles an escalation. It never checks out or runs the pull request: the branches are
   # fetched into a bare repository and bundled.

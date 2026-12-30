@@ -46,6 +46,9 @@
    max risk, add base branches, lower approvals, remove hold labels, or turn auto-merge on. Agents get `gh` from
    [`setup-gh`](../../actions/setup-gh/README.md) when the runner lacks it.
 
+When the gate itself fails, **Hand Off Failed Gate** posts one handoff per commit; see
+[When a gate fails](pr-feedback-loop.md#when-a-gate-fails).
+
 ### Risk-based human approval
 
 By default the approval gate runs before the decision: a pull request that needs a human approval waits for it, and

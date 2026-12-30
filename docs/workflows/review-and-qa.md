@@ -38,6 +38,9 @@ one timeout. With `separate`:
 4. [`pr-fix.yml`](pr-fix.md) with `qa-check-name` fixes the review threads and the QA report together and pushes; the
    push starts the next review and QA. `max-rounds` and the escalation of PR Fix bound the loop.
 
+When a join fails, **Hand Off Failed Join** (in `quality-join.yml` and `qa.yml`) posts one handoff per commit; see
+[When a gate fails](pr-feedback-loop.md#when-a-gate-fails).
+
 ```yaml
 # .github/workflows/pr-feedback.yml (replaces the pr-feedback-dispatch.yml caller)
 name: PR Feedback
@@ -114,6 +117,27 @@ jobs:
           fix-workflow: pr-fix.yml
           merge-workflow: merge-decision.yml
           ignore-authors: my-fixer[bot]
+
+  join-failed:
+    needs: join
+    if: ${{ always() && !cancelled() && needs.join.result == 'failure' }}
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    # Not the join's group: a pending handoff there would drop a join.
+    concurrency:
+      group: quality-join-handoff-${{ github.repository }}-${{ inputs.pr_number }}
+      cancel-in-progress: false
+    steps:
+      - uses: fbrissi/github-actions/actions/ai-delivery@v3
+        with:
+          command: handoff
+          github-token: ${{ github.token }}
+          task: qa
+          stage-workflows: qa=qa.yml
+          pr: ${{ inputs.pr_number }}
+          head-marker: quality-join failed
+          blocker: The join of the code review and QA failed; re-run the failed job of the run linked below, or resume to run QA again.
 ```
 
 `qa.yml` inputs: `pr-number` (required); `check-name` (`AI QA`); `setup-command` (`""`, targeted validation without

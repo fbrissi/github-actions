@@ -34,6 +34,9 @@
    `merge-workflow` (for example `merge-decision.yml`) in the caller and `Actions: Read and write` on the fixer App;
    without them a pass that pushes nothing leaves the pull request waiting for the next event.
 
+When the gate itself fails, or the merge decision of a clean head cannot be dispatched, **Hand Off Failed Gate** posts one
+handoff per commit; see [When a gate fails](pr-feedback-loop.md#when-a-gate-fails).
+
 ### Extra rounds and diagnostic mode
 
 `max-rounds` is no longer a wall. When the rounds are used up (or a finding stays open in two rounds in a row), the gate

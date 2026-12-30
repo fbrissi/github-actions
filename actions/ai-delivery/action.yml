@@ -65,6 +65,13 @@ inputs:
     description: Extra HTML comment lines a `handoff` starts with, for example `<!-- pr-fix escalated -->`.
     required: false
     default: ""
+  head-marker:
+    description: >-
+      `handoff` on `pr`: lowercase words naming a failure, for example `pr-fix gate-failed`. The handoff starts with
+      `<!-- <words> head=<head commit> -->`, and the same failure on the same commit updates that comment instead of
+      posting another. Nothing is posted on a pull request that is not open.
+    required: false
+    default: ""
   status-labels:
     description: Multiline `state=label` overrides of the status labels (default `status:<state>`).
     required: false
@@ -188,6 +195,7 @@ runs:
         AI_DELIVERY_REQUESTED_BY: ${{ inputs.requested-by }}
         AI_DELIVERY_BLOCKER: ${{ inputs.blocker }}
         AI_DELIVERY_MARKER: ${{ inputs.marker }}
+        AI_DELIVERY_HEAD_MARKER: ${{ inputs.head-marker }}
         AI_DELIVERY_STATUS_LABELS: ${{ inputs.status-labels }}
         AI_DELIVERY_STAGE_WORKFLOWS: ${{ inputs.stage-workflows }}
         AI_DELIVERY_RESUME_LABEL_STAGES: ${{ inputs.resume-label-stages }}

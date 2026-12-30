@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BLOCKED_MARKER, buildHandoff, setHandoffIssues, setHandoffState } from './delivery.mjs';
+import { BLOCKED_MARKER, buildHandoff, isOpenHandoff, setHandoffIssues, setHandoffState } from './delivery.mjs';
 import { createClient } from './github.mjs';
 import { closingRefs, dispatchRequests, dispatchWorkflow, envName, findHandoff, followUp, handoff, isBookkeepingIssue, main, parseResumeEvent, pauseCheck, pullRequestContext, readContext, requestReview, resume, syncProjectStatus } from './main.mjs';
 
@@ -714,6 +714,80 @@ describe('handoff', () => {
     assert.match(patch.body.body, /state=superseded/);
     assert.match(posts(api, /comments$/)[0].body.body, /^<!-- pr-fix escalated -->/);
     assert.match(summary.join('\n'), /Superseded/);
+  });
+
+  describe('with head-marker', () => {
+    const HEAD = 'a'.repeat(40);
+    const headRepo = (comments, pull = {}) => fakeApi([
+      ['GET', /^\/repos\/octo\/app\/pulls\/7$/, { number: 7, state: 'open', user: { login: 'agent[bot]' }, head: { sha: HEAD }, base: { ref: 'feat/m1' }, milestone: null, ...pull }],
+      ['GET', /^\/repos\/octo\/app\/issues\/7\/comments$/, comments],
+      ['POST', /^\/repos\/octo\/app\/issues\/7\/comments$/, {}],
+      ['PATCH', /^\/repos\/octo\/app\/issues\/comments\/\d+$/, {}]
+    ]);
+    const failed = (values = {}) => ctxFor({ task: 'pr-fix', pr: '7', 'head-marker': 'pr-fix gate-failed', blocker: 'The gate failed.', ...values });
+    const writes = (api) => api.calls.filter((call) => call.method !== 'GET').map((call) => `${call.method} ${call.path.split('/app/')[1]}`);
+    const first = async (values) => {
+      const api = headRepo([]);
+      await handoff(failed(values), api, silent);
+      return { id: 70, user: { login: 'agent[bot]', type: 'Bot' }, body: posts(api, /comments$/)[0].body.body };
+    };
+
+    it('starts with the marker of the head, links the run, and names the stage to resume', async () => {
+      const { body } = await first();
+      assert.ok(body.startsWith(`<!-- pr-fix gate-failed head=${HEAD} -->\n`));
+      assert.match(body, /actions\/runs\/42/);
+      assert.match(body, /^Reply `\/ai-resume pr-fix` \(optionally/m);
+      assert.equal(isOpenHandoff(body), true);
+      assert.match(setHandoffState(body, 'resumed', 'Resumed by @alice.'), /^Resumed by @alice\.$/m);
+    });
+
+    it('updates that comment on the same commit, open or already resumed, with the newest run', async () => {
+      const comment = await first();
+      for (const body of [comment.body, setHandoffState(comment.body, 'resumed', 'Resumed by @alice.')]) {
+        const api = headRepo([{ ...comment, body }]);
+        const ctx = failed();
+        ctx.runUrl = 'https://github.com/octo/app/actions/runs/43';
+        const summary = await handoff(ctx, api, silent);
+        assert.deepEqual(writes(api), ['PATCH issues/comments/70']);
+        const updated = api.calls.at(-1).body.body;
+        assert.match(updated, /runs\/43/);
+        assert.doesNotMatch(updated, /runs\/42|Resumed by/);
+        assert.equal(isOpenHandoff(updated), true);
+        assert.match(summary.join('\n'), /Updated the pr-fix handoff/);
+      }
+    });
+
+    it('posts a new one on another commit and supersedes the open one', async () => {
+      const comment = await first();
+      const api = headRepo([{ ...comment, body: comment.body.replace(HEAD, 'b'.repeat(40)) }]);
+      await handoff(failed(), api, silent);
+      assert.deepEqual(writes(api), ['PATCH issues/comments/70', 'POST issues/7/comments']);
+      assert.match(api.calls.find((call) => call.method === 'PATCH').body.body, /state=superseded/);
+    });
+
+    it('supersedes a newer open handoff of the stage when it opens the earlier one again', async () => {
+      const comment = await first();
+      const resumed = { ...comment, body: setHandoffState(comment.body, 'resumed', 'Resumed by @alice.') };
+      const api = headRepo([resumed, { ...openHandoff('<!-- pr-fix failed -->'), id: 80 }]);
+      await handoff(failed(), api, silent);
+      assert.deepEqual(writes(api), ['PATCH issues/comments/80', 'PATCH issues/comments/70']);
+      assert.match(api.calls.find((call) => call.path.endsWith('/80')).body.body, /^Superseded by an updated handoff above\.$/m);
+    });
+
+    it('ignores the marker in a comment by a person, and a pull request that is not open', async () => {
+      const comment = await first();
+      const person = headRepo([{ ...comment, user: { login: 'mallory', type: 'User' } }]);
+      await handoff(failed(), person, silent);
+      assert.deepEqual(writes(person), ['POST issues/7/comments']);
+      const closed = headRepo([], { state: 'closed' });
+      assert.match((await handoff(failed(), closed, silent))[0], /not open/);
+      assert.deepEqual(writes(closed), []);
+    });
+
+    it('needs a pull request and plain words', async () => {
+      await assert.rejects(handoff(failed({ 'head-marker': 'x --> y' }), headRepo([]), silent), /'head-marker' must be/);
+      await assert.rejects(handoff(ctxFor({ task: 'implement', issue: '7', 'head-marker': 'x' }), headRepo([]), silent), /requires 'pr'/);
+    });
   });
 
   it('does not repeat an open handoff with the same markers', async () => {

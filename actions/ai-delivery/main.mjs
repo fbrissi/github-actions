@@ -65,7 +65,7 @@ const NAMES = [
   'command', 'task', 'result', 'milestone', 'result-milestone', 'issue', 'pr', 'branch', 'base-branch', 'source',
   'milestone-template', 'requested-by', 'blocker', 'marker', 'status-labels', 'stage-workflows', 'max-auto-dispatches',
   'max-send-backs', 'project', 'project-status-field', 'project-status-options', 'profile', 'chain', 'escalation-label', 'trusted-bots', 'bot-login', 'jira-base-url', 'required-approvals', 'resume-label-stages',
-  'request-file', 'request-id', 'implement-workflow', 'max-parallel'
+  'request-file', 'request-id', 'implement-workflow', 'max-parallel', 'head-marker'
 ];
 
 export const envName = (name) => `AI_DELIVERY_${name.toUpperCase().replaceAll('-', '_')}`;
@@ -1127,12 +1127,19 @@ export async function handoff(ctx, api, log = null) {
   for (const marker of markers) {
     if (!/^<!-- [A-Za-z0-9 =_.:/-]+ -->$/.test(marker)) throw new Error(`'marker' lines must be HTML comments, got '${marker}'.`);
   }
+  const headMarker = ctx['head-marker'];
+  if (headMarker && !/^[a-z][a-z0-9 -]*$/.test(headMarker)) throw new Error(`'head-marker' must be lowercase words, got '${headMarker}'.`);
+  if (headMarker && !number(ctx.pr)) throw new Error("'head-marker' requires 'pr'.");
   let { milestone } = ctx;
   let requestedBy = humanLogin(ctx['requested-by']);
   if (number(ctx.pr)) {
     const context = await pullRequestContext(api, repo, ctx.pr, log);
     milestone ||= context.milestone;
     requestedBy ||= context.requestedBy;
+    if (headMarker) {
+      if (context.pr.state !== 'open') return [`#${target} is not open; nothing to hand off.`];
+      markers.push(`<!-- ${headMarker} head=${context.pr.head.sha} -->`);
+    }
   }
   const comments = await api.paginate(`/repos/${repo}/issues/${target}/comments`);
   // An open handoff of the stage with the same markers is this one again. One with other markers (for example an
@@ -1140,13 +1147,15 @@ export async function handoff(ctx, api, log = null) {
   const open = comments.filter((comment) => comment.user?.type === 'Bot'
     && isOpenHandoff(comment.body)
     && parseResumeMarker(comment.body)?.stage === ctx.task);
-  if (open.some((comment) => markers.every((marker) => comment.body.includes(marker)))) {
-    return [`#${target} already has an open ${ctx.task} handoff.`];
-  }
+  const same = (comment) => markers.every((marker) => comment.body?.includes(marker));
+  if (!headMarker && open.some(same)) return [`#${target} already has an open ${ctx.task} handoff.`];
+  // With `head-marker`, the same failure on the same commit has one comment, whatever its state: it is written again
+  // with the newest run and opened again.
+  const previous = headMarker ? comments.filter((comment) => comment.user?.type === 'Bot' && parseResumeMarker(comment.body) && same(comment)).at(-1) : null;
   const summary = [];
-  for (const comment of open) {
+  for (const comment of open.filter((item) => item.id !== previous?.id)) {
     await api.request('PATCH', `/repos/${repo}/issues/comments/${comment.id}`, {
-      body: setHandoffState(comment.body, 'superseded', 'Superseded by a newer handoff below.')
+      body: setHandoffState(comment.body, 'superseded', previous ? 'Superseded by an updated handoff above.' : 'Superseded by a newer handoff below.')
     });
     summary.push(`Superseded the open ${ctx.task} handoff ${comment.html_url ?? comment.id}.`);
   }
@@ -1162,8 +1171,13 @@ export async function handoff(ctx, api, log = null) {
     workflow: config.workflowFor(ctx.task),
     blocker: ctx.blocker || `The ${ctx.task} stage needs a human.`,
     links: ctx.runUrl ? [ctx.runUrl] : [],
-    markers
+    markers,
+    nameStage: Boolean(headMarker)
   });
+  if (previous) {
+    await api.request('PATCH', `/repos/${repo}/issues/comments/${previous.id}`, { body });
+    return [...summary, `Updated the ${ctx.task} handoff ${previous.html_url ?? previous.id} on #${target}.`];
+  }
   await api.request('POST', `/repos/${repo}/issues/${target}/comments`, { body });
   return [...summary, `Handed ${ctx.task} off on #${target}${requestedBy ? ` to @${requestedBy}` : ''}.`];
 }
