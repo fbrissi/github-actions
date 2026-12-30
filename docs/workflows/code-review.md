@@ -46,8 +46,10 @@ jobs:
     with:
       pr-number: ${{ inputs.pr_number }}
       node-version: "24"
-      install-command: yarn install --frozen-lockfile
+      install-command: yarn install --frozen-lockfile --ignore-scripts
       dependency-cache-path: node_modules
+      install-policy: optional
+      dependency-source-paths: node_modules
     secrets: inherit
 ```
 
@@ -76,6 +78,81 @@ Harness and model settings come from the [variables](../configuration.md#variabl
 `environment`) unless the matching input is set. The dispatching job needs `actions: write`. Do not add a `concurrency` group to the caller: the reusable workflow
 already cancels an older review of the same pull request.
 
+## Dependency sources
+
+The reviewer judges a call into a package better when it can read that package. `install-command` puts the sources on
+disk with the project's own tool, in any language; the tool itself must be on the runner or installed by the command
+(only Node.js has an input, `node-version`). `dependency-source-paths` names the directories to read.
+
+With `install-policy: optional`, a failed, timed-out, or missing install does not fail the review. The run shows a
+warning and a job summary, and the agent is told what is unavailable and to say what it could not confirm. The default,
+`required`, fails the review after three attempts, as before the input existed.
+
+### Examples
+
+Each command turns off the package code the tool lets you turn off. Set `install-policy: optional` with all of them.
+
+| Ecosystem | `install-command` | `dependency-source-paths` | Package code |
+|---|---|---|---|
+| npm | `npm ci --ignore-scripts` | `node_modules` | [Off](https://docs.npmjs.com/cli/v11/commands/npm-ci#ignore-scripts). |
+| Yarn 1 | `yarn install --frozen-lockfile --ignore-scripts` | `node_modules` | [Off](https://classic.yarnpkg.com/en/docs/cli/install/). |
+| Yarn 2 and later | `yarn install --immutable --mode=skip-build` | `node_modules` | [Build scripts off](https://yarnpkg.com/cli/install). Plugins and the Yarn release named in the pull request's `.yarnrc.yml` still run. With Plug'n'Play, packages stay in zip files. |
+| pnpm | `pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile` | `node_modules` | [Off](https://pnpm.io/cli/install). |
+| Composer | `composer install --no-interaction --no-scripts --no-plugins` | `vendor` | [Off](https://getcomposer.org/doc/faqs/how-to-install-untrusted-packages-safely.md), but Composer still advises a sandbox for untrusted packages. |
+| pip | `python3 -m pip install --only-binary :all: --target ~/review-deps -r requirements.txt` | `~/review-deps` | [Wheels only](https://pip.pypa.io/en/stable/cli/pip_install/#cmdoption-only-binary): a package without a wheel fails the install. A local path in the requirements file is still built. |
+| uv | `uv sync --locked --no-build --no-install-workspace` | `.venv` | [Wheels only](https://docs.astral.sh/uv/reference/cli/#uv-sync). `--no-build` alone still builds the project's own packages, and editable requirements are always built. |
+| Go | `go mod download` | `~/go/pkg/mod` | None runs: [fetching never executes it](https://go.dev/blog/supply-chain). The path is the default [`GOMODCACHE`](https://go.dev/ref/mod#module-cache). |
+| Maven | See below | `~/review-deps` | Cannot be turned off: the pull request's `pom.xml` and `.mvn/` can load [extensions](https://maven.apache.org/guides/mini/guide-using-extensions.html). |
+| Gradle | A task of your build | The task's output directory | Cannot be turned off: build scripts are programs, and any task runs them. |
+
+JVM artifacts hold compiled classes, so the sources are a separate download. Maven
+[unpacks the `sources` artifacts](https://maven.apache.org/plugins/maven-dependency-plugin/unpack-dependencies-mojo.html)
+into one directory per dependency and skips, without failing, those that publish none:
+
+```yaml
+      install-policy: optional
+      install-command: >-
+        mvn --batch-mode org.apache.maven.plugins:maven-dependency-plugin:3.11.0:unpack-dependencies
+        -Dclassifier=sources
+        -Dmdep.useSubDirectoryPerArtifact=true
+        -DoutputDirectory="$HOME/review-deps"
+      dependency-source-paths: ~/review-deps
+```
+
+Gradle has no built-in command for this. Add a task that selects the sources variant with an
+[artifact view](https://docs.gradle.org/current/userguide/artifact_views.html) and unpacks it, and call it from
+`install-command`.
+
+A repository with several ecosystems joins the commands and lists every path:
+
+```yaml
+      install-policy: optional
+      install-command: |
+        npm ci --ignore-scripts
+        composer install --no-interaction --no-scripts --no-plugins
+      dependency-source-paths: |
+        node_modules
+        vendor
+```
+
+### What the install can reach
+
+The install runs in the review job, on the pull request's checkout. It is **not** isolated from the rest of the job:
+
+- Its environment has no secrets and no OIDC token request variables, and the review App key and token are loaded
+  only after it. With `install-policy: optional`, variables and `PATH` entries it sets do not reach later steps.
+- It can read the checkout's `GITHUB_TOKEN`, which git keeps on disk: read-only access to the contents, pull requests,
+  and checks of the repository.
+- Code that runs in it can leave a process behind or change files that later steps run (tools, actions, the home
+  directory), and hosted runners allow `sudo`. It can so reach what those steps use: the model credentials, the job's
+  OIDC token, and, without `app-role-to-assume`, the App key and token. Turn package code off, and set
+  [`app-role-to-assume`](../configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume).
+
+With `install-policy: optional`, the dependencies of a pull request from a fork are never installed; a dependency cache
+from the default branch is still restored. With `required` they are, with a warning. Either way, the agent itself
+reviews the fork in a job with the model credentials, so review only pull requests you trust
+([Security](../security.md)).
+
 ## Inputs
 
 | Input | Default | Description |
@@ -102,7 +179,10 @@ already cancels an older review of the same pull request.
 | `job-timeout-minutes` | `30` | Review job timeout. |
 | `node-version` | `""` | Node.js version for actions/setup-node; empty skips it. |
 | `node-cache` | `""` | `npm`, `yarn`, or `pnpm` cache for actions/setup-node. Only used with `save-dependency-cache`. |
-| `install-command` | `""` | Dependency install command; empty skips it. A failure is retried twice, 15 seconds apart, before the job fails. |
+| `install-command` | `""` | Dependency install command; empty skips it. A failure is retried twice, 15 seconds apart, before `install-policy` decides. See [Dependency sources](#dependency-sources). |
+| `install-policy` | `required` | `required` fails the review when the install fails. `optional` reviews anyway, tells the agent which sources are unavailable, never installs a fork's dependencies, and drops what the command writes to `GITHUB_ENV`, `GITHUB_PATH`, and `GITHUB_OUTPUT`. |
+| `install-timeout-minutes` | `10` | Total time of the install, retries included, with `install-policy: optional`. `0` sets no limit. Keep `job-timeout-minutes` above it plus `timeout-minutes`. |
+| `dependency-source-paths` | `""` | Directories, one per line, that hold dependency sources, relative to the checkout or starting with `~/`. The agent is told which exist and which are unavailable. |
 | `dependency-cache-path` | `""` | Paths cached around `install-command` (for example `node_modules`). |
 | `dependency-cache-prefix` | `code-review-deps-v1` | Cache key prefix; the key is `<prefix>-<os>-<arch>-<hash>`. A quality workflow can pre-warm the same key. |
 | `dependency-cache-files` | `**/{package-lock.json,yarn.lock,pnpm-lock.yaml}` | Files hashed into the cache key. |

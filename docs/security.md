@@ -32,6 +32,11 @@
 - **Read-only dependency cache.** The review installs the pull request's dependencies, whose install scripts can
   tamper with `node_modules`. It only restores the dependency cache by default, so one pull request can never poison
   the cache that later reviews restore. Warm the same key from a workflow that runs on the default branch.
+- **Dependency install of the review.** `install-command` gets no secrets in its environment, and the review App key and
+  token are loaded after it, but it shares the job with the agent: package code that runs in it can still reach the
+  credentials later steps use. Turn package scripts off and use `install-policy: optional`, which also never installs
+  the dependencies of a pull request from a fork. See
+  [What the install can reach](workflows/code-review.md#what-the-install-can-reach).
 - **Untrusted input.** Inputs and PR data reach scripts only through environment variables.
 - **Fix and merge.** `pr-fix.yml` is the only workflow that runs pull request code with secrets, and only for
   same-repository pull requests that opted in; its App token has no `Workflows` permission. `merge-decision.yml`
