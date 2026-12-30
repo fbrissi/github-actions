@@ -367,6 +367,7 @@ jobs:
     outputs:
       harness: ${{ steps.review.outputs.harness }}
       started_at: ${{ steps.review-start.outputs.started_at }}
+      verdict: ${{ steps.verdict.outputs.verdict }}
     steps:
       # With app-role-to-assume, the apps role must trust an environment the agent's jobs never run in.
       - name: Check the publish environment
@@ -737,6 +738,20 @@ jobs:
             echo 'CLAUDE_CODE_OAUTH_TOKEN='
             echo 'OPEN_AI_TOKEN='
           } >> "$GITHUB_ENV"
+
+      # The workflow, not the agent, records the verdict: only an exact last line of its output counts.
+      - name: Read the review verdict
+        id: verdict
+        env:
+          OUTPUT_FILE: ${{ steps.review.outputs.output-file }}
+        run: |
+          last="$(awk '{ sub(/\r$/, "") } NF { line = $0 } END { print line }' "$OUTPUT_FILE" 2>/dev/null || true)"
+          verdict=''
+          case "$last" in
+            'review-verdict: approve' | 'review-verdict: changes' | 'review-verdict: partial') verdict="${last#review-verdict: }" ;;
+            *) echo '::warning::The review output does not end with a valid review-verdict line, so a person decides.' ;;
+          esac
+          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
 
       - name: Collect the queued review
         if: ${{ inputs.app-role-to-assume != '' }}
@@ -1600,6 +1615,8 @@ jobs:
       # With review-in-parts: the head moved during the review, so the result was discarded and nothing else starts.
       REVIEW_STALE: ${{ needs.check-coverage.outputs.stale == 'true' || needs.consolidate-review.outputs.stale == 'true' || needs.publish-review.outputs.stale == 'true' }}
       REVIEW_PERSON: ${{ needs.scope.outputs.reason }}
+      # With review-in-parts, the job that publishes the review concludes the verdict; without it, the review job reads it.
+      VERDICT: ${{ inputs.review-in-parts && needs.publish-review.outputs.verdict || needs.review.outputs.verdict }}
     steps:
       # With app-role-to-assume, the apps role must trust an environment the agent's jobs never run in.
       - name: Check the publish environment
@@ -1613,17 +1630,37 @@ jobs:
             exit 1
           fi
 
+      # The gates trust the verdict in the check only when this run uploaded it too: any workflow with `checks: write` can
+      # edit a check run, but only this run can upload its artifacts. The name carries the verdict, so nothing is downloaded.
+      - name: Write the review verdict
+        id: verdict
+        if: ${{ env.REVIEW_RESULT == 'success' && env.REVIEW_STALE != 'true' && env.VERDICT != '' }}
+        run: |
+          echo "review-verdict: $VERDICT" > "$RUNNER_TEMP/code-review-verdict.txt"
+
+      - name: Upload the review verdict
+        if: ${{ steps.verdict.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: code-review-verdict-${{ needs.start-review.outputs.pr_number }}-${{ needs.start-review.outputs.head_sha }}-${{ github.run_attempt }}-${{ env.VERDICT }}
+          path: ${{ runner.temp }}/code-review-verdict.txt
+
       - uses: actions/github-script@v9
         env:
           CHECK_RUN_ID: ${{ needs.start-review.outputs.check_run_id }}
           CHECK_NAME: ${{ inputs.check-name }}
           REVIEW_RECORD: ${{ needs.publish-review.outputs.record }}
+          HEAD_SHA: ${{ needs.start-review.outputs.head_sha }}
         with:
           script: |
             const stale = process.env.REVIEW_STALE === 'true';
             const conclusion = stale ? 'cancelled' : process.env.REVIEW_RESULT === 'success' ? 'success' : 'failure';
             const checkName = process.env.CHECK_NAME;
             const failure = process.env.REVIEW_PERSON || 'The AI harness failed before completing the pull request review.';
+            const verdict = process.env.VERDICT
+              ? `review-verdict: ${process.env.VERDICT}\nreviewed-commit: ${process.env.HEAD_SHA}`
+              : 'The review ended without a valid `review-verdict:` line, so a person decides.';
 
             await github.rest.checks.update({
               owner: context.repo.owner,
@@ -1635,7 +1672,7 @@ jobs:
               output: {
                 title: conclusion === 'success' ? `${checkName} completed` : stale ? `${checkName} discarded` : `${checkName} failed`,
                 summary: conclusion === 'success'
-                  ? 'The AI harness completed the pull request review.'
+                  ? `The AI harness completed the pull request review.\n\n${verdict}`
                   : stale ? 'The pull request got new commits during the review, so its result was discarded.' : failure,
                 ...(conclusion === 'success' && process.env.REVIEW_RECORD ? { text: process.env.REVIEW_RECORD } : {}),
               },

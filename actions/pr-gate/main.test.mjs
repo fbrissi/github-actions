@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createClient } from '../ai-delivery/github.mjs';
-import { envName, feedbackDispatch, globToRegExp, pathMatcher, qaScope, qualityJoinCommand, reviewOutcome, fixFinish, fixGate, fixRecord, isCleanGrade, mergeDispatch, mergeGate, mergeOutcome, mergeRecord, parseMergeOutcome, parseHumanApproval, parseAgentReport, fixNoChange, qualityFailure, readContext, siblingConflicts, recheck, prReady, parseDispatchChecks } from './main.mjs';
+import { envName, feedbackDispatch, globToRegExp, pathMatcher, qaScope, qualityJoinCommand, reviewOutcome, fixFinish, fixGate, fixRecord, mergeDispatch, mergeGate, mergeOutcome, mergeRecord, parseMergeOutcome, parseHumanApproval, parseAgentReport, fixNoChange, qualityFailure, readContext, siblingConflicts, recheck, prReady, parseDispatchChecks } from './main.mjs';
 
 const REPO = 'octo/app';
 const HEAD = 'a'.repeat(40);
@@ -53,6 +53,8 @@ const pull = (overrides = {}) => ({
   base: { ref: 'feat/jira-dev-1', sha: OLD },
   ...overrides
 });
+const verdictOutput = (verdict, head = HEAD) => ({ title: 'Code Review completed', summary: `Done.\n\nreview-verdict: ${verdict}\nreviewed-commit: ${head}` });
+const verdictArtifacts = (verdict, head = HEAD, attempt = 1) => ({ artifacts: [{ name: `code-review-verdict-7-${head}-${attempt}-${verdict}` }] });
 const bot = (body, at = '2026-01-02T00:00:00Z') => ({ user: { login: 'fixer[bot]', type: 'Bot' }, body, created_at: at });
 
 function fixRepo({ pr = pull(), comments = [], reviews = [], reviewComments = [] } = {}) {
@@ -137,7 +139,7 @@ describe('fix-gate', () => {
     assert.equal(result.outputs.round, '4');
   });
 
-  it('escalates past the round limit when the token cannot read the Actions runs', async () => {
+  it('fails when the token cannot read the Actions runs, instead of taking the head as not clean', async () => {
     const comments = [1, 2, 3].map((round) => bot(`<!-- pr-fix round=${round} head=${OLD} -->`));
     const api = fixRepo({ comments });
     const request = api.request;
@@ -147,9 +149,7 @@ describe('fix-gate', () => {
       }
       return request(method, path, body);
     };
-    const result = await fixGate(ctxFor({ ...base, 'merge-workflow': 'merge-decision.yml' }), api);
-    assert.equal(result.outputs.action, 'escalate');
-    assert.equal(result.outputs.round, '4');
+    await assert.rejects(fixGate(ctxFor({ ...base, 'merge-workflow': 'merge-decision.yml' }), api), { status: 403 });
   });
 
   it('counts rounds again after a bot escalation', async () => {
@@ -206,6 +206,31 @@ describe('fix-record and fix-finish', () => {
     const body = api.calls.at(-1).body.body;
     assert.match(body, new RegExp(`<!-- pr-fix round=2 head=${HEAD} -->`));
     assert.match(body, /round 2 of 3/);
+  });
+
+  it('records the state of the findings and the refusals, on lines of their own', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pr-gate-'));
+    const record = async (text, outcome = 'success') => {
+      const file = join(dir, 'out.txt');
+      writeFileSync(file, text);
+      const api = fixRepo();
+      await fixRecord(ctxFor({ 'pr-number': '7', round: '1', 'start-sha': HEAD, outcome, 'output-file': file }), api);
+      return api.calls.at(-1).body.body.split('\n');
+    };
+    try {
+      const lines = await record('pr-fix-findings: F-1, F-2\npr-fix-fixed: F-1: added the test\npr-fix-refused: f-2: the caller already checks it\n');
+      assert.ok(lines.includes('pr-fix-state: settled findings=2'));
+      assert.ok(lines.includes('- refused f-2: the caller already checks it'));
+      assert.ok((await record('Done.')).some((line) => /^pr-fix-state: missing findings=0: .*pr-fix-findings/.test(line)));
+      assert.ok((await record('pr-fix-findings: none', 'failure')).includes('pr-fix-state: failed findings=0: the fix pass ended failure'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('never reads a finding across a line break', () => {
+    const report = parseAgentReport('pr-fix-unfixed:\nenvironment is fine\npr-fix-fixed:\nF-1: x\n');
+    assert.deepEqual([report.unfixed, report.fixed], [[], []]);
   });
 
   it('refuses a start sha that is not a commit', async () => {
@@ -324,7 +349,7 @@ describe('feedback-dispatch', () => {
     eventName: 'pull_request_review',
     event: {
       repository: { default_branch: 'main' },
-      review: { id: 5, user: { login: 'agent[bot]' }, ...review },
+      review: { id: 5, user: { login: 'agent[bot]', type: 'Bot' }, ...review },
       pull_request: { number: 7, head: { repo: { full_name: REPO } } }
     }
   });
@@ -335,25 +360,15 @@ describe('feedback-dispatch', () => {
     return { api, result, targets: dispatched(api) };
   };
 
-  it('routes a clean grade comment to the merge workflow', async () => {
-    assert.deepEqual((await route({ state: 'COMMENTED', body: '★★★★★' })).targets, ['merge-decision.yml']);
-    assert.deepEqual((await route({ state: 'commented', body: '★★★★★\nTicket: not loaded' })).targets, ['merge-decision.yml']);
+  it('sends a comment of a bot without a new inline comment to the merge gate, which reads the verdict, whatever its grade', async () => {
+    for (const body of ['★★★★★', '★★★★☆\nfix x', '★★★★★\nCovered: a\nNot covered: b', 'No issues found.']) {
+      assert.deepEqual((await route({ state: 'commented', body })).targets, ['merge-decision.yml'], body);
+    }
   });
 
-  it('sends a clean grade with an inline comment to the fixer', async () => {
+  it('sends a new inline comment of a bot, and any comment of a person, to the fixer, whatever the grade', async () => {
     assert.deepEqual((await route({ state: 'commented', body: '★★★★★' }, { comments: [{ id: 1 }] })).targets, ['pr-fix.yml']);
-  });
-
-  it('never dispatches a fix for clean grades while a thread is still open', async () => {
-    const threads = [{ isResolved: false }];
-    const first = await route({ state: 'commented', body: '★★★★★' }, { threads });
-    const second = await route({ state: 'commented', body: '★★★★★' }, { threads });
-    assert.deepEqual([...first.targets, ...second.targets], ['merge-decision.yml', 'merge-decision.yml']);
-  });
-
-  it('sends lower grades and partial reviews to the fixer', async () => {
-    assert.deepEqual((await route({ state: 'commented', body: '★★★★☆\nfix x' })).targets, ['pr-fix.yml']);
-    assert.deepEqual((await route({ state: 'commented', body: '★★★★★\nCovered: a\nNot covered: b' })).targets, ['pr-fix.yml']);
+    assert.deepEqual((await route({ state: 'commented', body: '★★★★★', user: { login: 'alice', type: 'User' } })).targets, ['pr-fix.yml']);
   });
 
   it('keeps changes requested, reply-only, empty, and approved reviews as before', async () => {
@@ -390,12 +405,6 @@ describe('feedback-dispatch', () => {
     await feedbackDispatch(ctx, api);
     assert.deepEqual(api.calls.filter((call) => call.method === 'POST').map((call) => call.body.inputs.pr_number), ['7']);
   });
-
-  it('recognizes only the top grade as clean', () => {
-    assert.equal(isCleanGrade('★★★★★'), true);
-    assert.equal(isCleanGrade('★★★★☆'), false);
-    assert.equal(isCleanGrade(''), false);
-  });
 });
 
 describe('quality-join', () => {
@@ -404,15 +413,19 @@ describe('quality-join', () => {
     external_id: String(id), details_url: `https://github.com/octo/app/runs/${id + 900}`, html_url: `https://qa/${id}`, ...overrides
   });
   const runs = {
+    9: { path: '.github/workflows/code-review.yml', head_branch: 'main', event: 'workflow_dispatch', repository: { full_name: REPO } },
     11: { path: '.github/workflows/code-review.yml', head_branch: 'main', event: 'workflow_dispatch', repository: { full_name: REPO } },
     21: { path: '.github/workflows/qa.yml', head_branch: 'main', event: 'workflow_dispatch', repository: { full_name: REPO } },
     22: { path: '.github/workflows/qa.yml', head_branch: 'main', event: 'workflow_dispatch', repository: { full_name: REPO } },
     31: { path: '.github/workflows/forged.yml', head_branch: 'feat/x', event: 'pull_request', repository: { full_name: REPO } }
   };
-  const joinRepo = ({ pr = pull(), reviewCheck = check(11, 'Code Review', 'success'), qa = [check(21, 'AI QA', 'success')], reviews = [], reviewComments = {}, comments = [], dispatch = {} } = {}) => fakeApi([
+  const joinRepo = ({ pr = pull(), reviewCheck = check(11, 'Code Review', 'success'), qa = [check(21, 'AI QA', 'success')], reviews = [], reviewComments = {}, comments = [], dispatch = {}, verdict = 'approve', artifacts = verdictArtifacts(verdict), permission = 'write' } = {}) => fakeApi([
+    ['GET', /^\/repos\/octo\/app\/actions\/runs\/11\/artifacts\?/, artifacts],
+    ['GET', /^\/repos\/octo\/app\/actions\/runs\/9\/artifacts\?/, verdictArtifacts('approve')],
+    ['GET', /^\/repos\/octo\/app\/collaborators\/[^/]+\/permission$/, { permission, role_name: permission }],
     ['GET', /^\/repos\/octo\/app\/pulls\/7$/, pr],
     ['GET', /^\/repos\/octo\/app$/, { default_branch: 'main' }],
-    ['GET', /^\/repos\/octo\/app\/commits\/a{40}\/check-runs\?check_name=Code%20Review/, { check_runs: reviewCheck ? [reviewCheck] : [] }],
+    ['GET', /^\/repos\/octo\/app\/commits\/a{40}\/check-runs\?check_name=Code%20Review/, { check_runs: reviewCheck ? [{ output: verdictOutput(verdict), ...reviewCheck }] : [] }],
     ['GET', /^\/repos\/octo\/app\/commits\/a{40}\/check-runs\?check_name=AI%20QA/, { check_runs: qa }],
     ['GET', /^\/repos\/octo\/app\/actions\/runs\/(\d+)$/, (match) => {
       if (!runs[match[1]]) throw Object.assign(new Error('not found'), { status: 404 });
@@ -425,7 +438,8 @@ describe('quality-join', () => {
     ['POST', /^\/repos\/octo\/app\/actions\/workflows\/[^/]+\/dispatches$/, dispatch]
   ]);
   const values = { 'qa-check-name': 'AI QA', 'fix-workflow': 'pr-fix.yml', 'merge-workflow': 'merge-decision.yml', 'ignore-authors': 'fixer[bot]', 'pr-number': '7' };
-  const review = (id, state, body = '', overrides = {}) => ({ id, state, body, commit_id: HEAD, submitted_at: `2026-01-0${id}T00:00:00Z`, user: { login: 'agent[bot]' }, ...overrides });
+  const review = (id, state, body = '', overrides = {}) => ({ id, state, body, commit_id: HEAD, submitted_at: `2026-01-0${id}T00:00:00Z`, user: { login: 'agent[bot]', type: 'Bot' }, ...overrides });
+  const person = (login = 'person') => ({ user: { login, type: 'User' } });
   const targets = (api) => api.calls.filter((call) => call.path.endsWith('/dispatches')).map((call) => call.path.split('/').at(-2));
   const markers = (api) => api.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/comments')).map((call) => call.body.body);
   const join = async (options) => {
@@ -457,7 +471,7 @@ describe('quality-join', () => {
     const both = await join({ reviews: [review(1, 'APPROVED')] });
     assert.deepEqual(both.targets, ['merge-decision.yml']);
     assert.match(markers(both.api)[0], new RegExp(`<!-- quality-join head=${HEAD} review-check=11 qa-check=21 reviews=1 -->`));
-    assert.deepEqual((await join({ reviews: [review(1, 'COMMENTED', '★★★★★')] })).targets, ['merge-decision.yml']);
+    assert.deepEqual((await join({ reviews: [review(1, 'COMMENTED', '★★☆☆☆')] })).targets, ['merge-decision.yml'], 'the verdict decides, not the grade');
   });
 
   it('approves the review side when the reviewer published nothing new on the head', async () => {
@@ -473,19 +487,19 @@ describe('quality-join', () => {
     const reviewFailed = await join({ reviews: [review(1, 'CHANGES_REQUESTED')] });
     assert.deepEqual(reviewFailed.targets, ['pr-fix.yml']);
     assert.match(markers(reviewFailed.api)[0], /changes requested by agent\[bot\]/);
-    const bothFailed = await join({ qa: [check(21, 'AI QA', 'failure')], reviews: [review(1, 'COMMENTED', '★★★☆☆\nfix x')] });
+    const bothFailed = await join({ verdict: 'changes', qa: [check(21, 'AI QA', 'failure')], reviews: [review(1, 'COMMENTED', '★★★★★')] });
     assert.match(markers(bothFailed.api)[0], /the review and AI QA/);
   });
 
   it('never lets replies or a later approval hide a request for changes', async () => {
     const replies = await join({
-      reviews: [review(1, 'APPROVED'), review(2, 'COMMENTED', '', { user: { login: 'person' } })],
+      reviews: [review(1, 'APPROVED'), review(2, 'COMMENTED', '', person())],
       reviewComments: { 2: [{ in_reply_to_id: 9 }] }
     });
     assert.deepEqual(replies.targets, ['merge-decision.yml'], 'a reply resolving a thread is not a request for changes');
-    const overridden = await join({ reviews: [review(1, 'CHANGES_REQUESTED'), review(2, 'APPROVED', '', { user: { login: 'person' } })] });
+    const overridden = await join({ reviews: [review(1, 'CHANGES_REQUESTED'), review(2, 'APPROVED', '', person())] });
     assert.deepEqual(overridden.targets, ['pr-fix.yml'], "another reviewer's approval never hides a request for changes");
-    const changedMind = await join({ reviews: [review(1, 'CHANGES_REQUESTED', '', { user: { login: 'person' } }), review(2, 'APPROVED', '', { user: { login: 'person' } })] });
+    const changedMind = await join({ reviews: [review(1, 'CHANGES_REQUESTED', '', person()), review(2, 'APPROVED', '', person())] });
     assert.deepEqual(changedMind.targets, ['merge-decision.yml'], 'the same reviewer approving the head later withdraws its request');
     const askedAgain = await join({ reviews: [review(1, 'APPROVED'), review(2, 'CHANGES_REQUESTED')] });
     assert.deepEqual(askedAgain.targets, ['pr-fix.yml']);
@@ -508,7 +522,7 @@ describe('quality-join', () => {
     assert.deepEqual((await join({ reviews: [review(1, 'APPROVED')], comments: [{ body: marker, user: { type: 'User' } }] })).targets, ['merge-decision.yml']);
     const rerun = await join({ qa: [check(22, 'AI QA', 'success')], reviews: [review(1, 'APPROVED')], comments: [{ body: marker, user: { type: 'Bot' } }] });
     assert.deepEqual(rerun.targets, ['merge-decision.yml']);
-    const newer = await join({ reviews: [review(1, 'APPROVED'), review(2, 'CHANGES_REQUESTED', '', { user: { login: 'person' } })], comments: [{ body: marker, user: { type: 'Bot' } }] });
+    const newer = await join({ reviews: [review(1, 'APPROVED'), review(2, 'CHANGES_REQUESTED', '', person())], comments: [{ body: marker, user: { type: 'Bot' } }] });
     assert.deepEqual(newer.targets, ['pr-fix.yml']);
   });
 
@@ -546,13 +560,48 @@ describe('quality-join', () => {
     assert.deepEqual(targets(reviewRunning), []);
   });
 
-  it('classifies reviews the same way with or without the join', () => {
+  it('routes the verdict: changes to the fixer, partial and missing to the gate that hands off', async () => {
+    assert.deepEqual((await join({ verdict: 'changes' })).targets, ['pr-fix.yml']);
+    for (const options of [{ verdict: 'partial' }, { artifacts: { artifacts: [] } }, { reviewCheck: check(11, 'Code Review', 'success', { output: { summary: 'The AI harness completed the pull request review.' } }) }]) {
+      const { api, targets: sent } = await join(options);
+      assert.deepEqual(sent, ['merge-decision.yml']);
+      assert.match(markers(api)[0], /whose gate hands the pull request to a person/);
+    }
+  });
+
+  it('counts an approval with a new inline comment as changes, but not one the review started after', async () => {
+    const reviewCheck = check(11, 'Code Review', 'success', { started_at: '2026-01-03T00:00:00Z' });
+    const options = (id) => ({ reviewCheck, reviews: [review(id, 'COMMENTED', '★★★★★')], reviewComments: { [id]: [{ id: 1 }] } });
+    assert.deepEqual((await join(options(4))).targets, ['pr-fix.yml']);
+    assert.deepEqual((await join(options(2))).targets, ['merge-decision.yml']);
+  });
+
+  it('lets an approval by a person with write access override the verdict, but never a failed QA', async () => {
+    const reviews = [review(5, 'APPROVED', '', person())];
+    assert.deepEqual((await join({ verdict: 'changes', reviews })).targets, ['merge-decision.yml']);
+    assert.deepEqual((await join({ verdict: 'changes', reviews, permission: 'read' })).targets, ['pr-fix.yml']);
+    assert.deepEqual((await join({ verdict: 'changes', reviews, qa: [check(21, 'AI QA', 'failure')] })).targets, ['pr-fix.yml']);
+  });
+
+  it('takes the newest review run, so an edited or later check cannot bring back an older verdict', async () => {
+    const older = check(11, 'Code Review', 'success', { id: 99, external_id: '9', started_at: '2026-03-01T00:00:00Z', output: verdictOutput('approve') });
+    const api = joinRepo({ verdict: 'changes' });
+    const request = api.request;
+    api.request = async (method, path, body) => {
+      const result = await request(method, path, body);
+      return path.includes('check_name=Code%20Review') ? { ...result, data: { check_runs: [older, ...result.data.check_runs] } } : result;
+    };
+    await qualityJoinCommand(ctxFor(values), api);
+    assert.deepEqual(targets(api), ['pr-fix.yml']);
+  });
+
+  it('classifies a review event without reading grades', () => {
+    const byBot = { user: { login: 'agent[bot]', type: 'Bot' } };
     assert.equal(reviewOutcome({ state: 'APPROVED' }).outcome, 'merge');
-    assert.equal(reviewOutcome({ state: 'commented', body: '★★★★★' }).outcome, 'merge');
-    assert.equal(reviewOutcome({ state: 'commented', body: '★★★★☆' }).outcome, 'fix');
+    assert.equal(reviewOutcome({ state: 'commented', body: '★★★★☆', ...byBot }).outcome, 'merge');
+    assert.equal(reviewOutcome({ state: 'commented', body: '★★★★★', ...byBot }, [{ id: 1 }]).outcome, 'fix');
+    assert.equal(reviewOutcome({ state: 'commented', body: '★★★★★', user: { login: 'alice', type: 'User' } }).outcome, 'fix');
     assert.equal(reviewOutcome({ state: 'commented', body: '' }).outcome, null);
-    assert.equal(reviewOutcome({ state: 'commented', body: '' }, [{ in_reply_to_id: 1 }]).outcome, 'fix');
-    assert.equal(reviewOutcome({ state: 'commented', body: '' }, [{ in_reply_to_id: 1 }], { allReplies: true }).outcome, null);
     assert.equal(reviewOutcome({ state: 'dismissed' }).outcome, null);
   });
 });
@@ -1049,6 +1098,7 @@ describe('quality-failure', () => {
       ['GET', /^\/repos\/octo\/app\/pulls\/7$/, pull()],
       ['GET', /^\/repos\/octo\/app\/actions\/runs\?head_sha=/, { workflow_runs: [] }],
       ['GET', /^\/repos\/octo\/app\/commits\/[0-9a-f]+\/check-runs/, { check_runs: [{ name: 'CI', status: 'completed', conclusion: 'failure', check_suite: { id: 1 } }] }],
+      ['GET', /^\/repos\/octo\/app\/pulls\/7\/reviews$/, []],
       ['GET', /^\/repos\/octo\/app\/issues\/7\/comments$/, [bot(`<!-- quality-failure dispatched head=${HEAD} -->`)]]
     ]);
     const result = await mergeGate(ctxFor(values), api, async () => {});
@@ -1489,10 +1539,10 @@ describe('recheck', () => {
     conclusion: 'success', repository: { full_name: REPO }, created_at: '2026-01-01T00:06:00Z', ...overrides
   });
   const check = (id, name, runId, overrides = {}) => ({
-    id, name, status: 'completed', conclusion: 'success', external_id: String(runId), started_at: '2026-01-01T00:06:00Z', ...overrides
+    id, name, status: 'completed', conclusion: 'success', external_id: String(runId), started_at: '2026-01-01T00:06:00Z', output: verdictOutput('approve'), ...overrides
   });
 
-  function recheckRepo({ pr = pull(), runs = [prRun()], jobs = [qualityJob()], checks = [], statuses = [], runById = {}, dispatched = [], required = ['Quality Checks', 'Code Review', 'AI QA'], pulls = [], comments = [] } = {}) {
+  function recheckRepo({ verdict = 'approve', pr = pull(), runs = [prRun()], jobs = [qualityJob()], checks = [], statuses = [], runById = {}, dispatched = [], required = ['Quality Checks', 'Code Review', 'AI QA'], pulls = [], comments = [] } = {}) {
     const byName = (path) => {
       const name = /check_name=([^&]+)/.exec(path)?.[1];
       return name ? checks.filter((item) => item.name === decodeURIComponent(name)) : checks;
@@ -1507,6 +1557,8 @@ describe('recheck', () => {
         if (!runById[match[1]]) throw Object.assign(new Error('Not Found'), { status: 404 });
         return runById[match[1]];
       }],
+      ['GET', /^\/repos\/octo\/app\/actions\/runs\/\d+\/artifacts\?/, verdictArtifacts(verdict)],
+      ['GET', /^\/repos\/octo\/app\/pulls\/\d+\/reviews$/, []],
       ['GET', /^\/repos\/octo\/app\/actions\/workflows\/([^/]+)\/runs\?/, (match) => ({ workflow_runs: dispatched.filter((run) => run.path.endsWith(match[1])) })],
       ['GET', /^\/repos\/octo\/app\/rules\/branches\//, [{ type: 'required_status_checks', parameters: { required_status_checks: required.map((context) => ({ context })) } }]],
       ['GET', /^\/repos\/octo\/app\/commits\/[0-9a-f]{40}\/check-runs/, (match, body) => ({ check_runs: byName(match.input) })],
@@ -1593,6 +1645,23 @@ describe('recheck', () => {
     const retried = recheckRepo(options);
     await recheck(ctxFor({ ...base, 'retry-failed': 'true' }), retried);
     assert.deepEqual(posts(retried), ['/repos/octo/app/actions/workflows/code-review.yml/dispatches']);
+  });
+
+  it('reviews again without a usable verdict only when asked, and names it otherwise', async () => {
+    for (const [verdict, reason] of [['partial', /is partial/], ['approve', /no valid verdict/]]) {
+      const options = {
+        verdict,
+        checks: [check(1, 'Code Review', 801, { output: verdict === 'partial' ? verdictOutput('partial') : { summary: 'Done.' } }), check(2, 'AI QA', 802)],
+        runById: { 801: dispatchedRun(801, 'code-review.yml'), 802: dispatchedRun(802, 'qa.yml') }
+      };
+      const sweep = recheckRepo(options);
+      const result = await recheck(ctxFor(base), sweep);
+      assert.deepEqual(posts(sweep), []);
+      assert.match(result.summary.join('\n'), reason);
+      const asked = recheckRepo(options);
+      await recheck(ctxFor({ ...base, 'retry-failed': 'true' }), asked);
+      assert.deepEqual(posts(asked), ['/repos/octo/app/actions/workflows/code-review.yml/dispatches']);
+    }
   });
 
   it('reruns the newest cancelled pull request run of each workflow', async () => {

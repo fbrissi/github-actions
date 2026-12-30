@@ -301,7 +301,7 @@ export function parseResumeMarker(body = '') {
 
 // Handoffs posted before the slash command offered a checkbox instead of the reply line; both still resume.
 export const UNCHECKED_BOX = /^[ \t]*[-*] \[ \] Resume:.*$/m;
-export const RESUME_LINE = /^(?:Reply `\/ai-resume`.*|[ \t]*[-*] \[[ xX]\] Resume:.*)$/m;
+export const RESUME_LINE = /^(?:Reply `\/ai-resume(?: [a-z-]+)?`.*|[ \t]*[-*] \[[ xX]\] Resume:.*)$/m;
 
 // A handoff is open while its marker says so; legacy markers without a state are open while the box is unchecked.
 export function isOpenHandoff(body = '') {
@@ -488,7 +488,7 @@ export function quoteQuestions(body = '', limit = QUESTIONS_LIMIT) {
     .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
     .split(/\r?\n/)
     .map((line) => line.trimEnd())
-    .filter((line) => !/^\s*(?:Reply `\/ai-resume`|Answer here and run\b)/.test(line))
+    .filter((line) => !/^\s*(?:Reply `\/ai-resume(?: [a-z-]+)?`|Answer here and run\b)/.test(line))
     .map((line) => line.replace(/(^|[^\w`/@.])@(?=[A-Za-z0-9])/g, '$1@​'))
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
@@ -520,7 +520,8 @@ export function buildHandoff({
   links = [],
   questions = '',
   markers = [],
-  issues = []
+  issues = [],
+  nameStage = false
 }) {
   const quoted = quoteQuestions(questions);
   const fields = { stage, milestone, issue: String(issue || ''), pr: String(pr || ''), 'requested-by': humanLogin(requestedBy), branch, base, jira, label, workflow, issues: formatIssueList(issues), state: 'open' };
@@ -543,7 +544,8 @@ export function buildHandoff({
       : []),
     '',
     blockedIssues.length > 0 ? parentResumeLine(blockedIssues) : 'Answer where the questions are, then resume.',
-    `Reply \`/ai-resume\` (optionally with instructions on the next lines) to continue: ${stage} -> ${NEXT_STEP[stage]}.`,
+    // A command that names the stage works whoever posted the handoff, also a bot `/ai-resume` does not trust.
+    `Reply \`/ai-resume${nameStage ? ` ${stage}` : ''}\` (optionally with instructions on the next lines) to continue: ${stage} -> ${NEXT_STEP[stage]}.`,
     formatResumeMarker(fields),
     '',
     '<details>',

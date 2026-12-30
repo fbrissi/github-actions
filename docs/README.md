@@ -10,6 +10,7 @@ Reference for the reusable workflows and composite actions of this repository. S
 | `pr-feedback-dispatch.yml` | Turns review and check events into fix and merge dispatches | [PR Feedback Dispatch](workflows/pr-feedback-dispatch.md) |
 | `pr-fix.yml` | One AI pass that fixes review feedback and failing CI | [PR Fix](workflows/pr-fix.md) |
 | `quality-failure.yml` | Dispatches a fix pass for a failed quality run, or hands off | [Quality Failure](workflows/quality-failure.md) |
+| `code-review.yml`, `quality-join.yml`, `pr-fix.yml`, `merge-decision.yml` | What the verdict of a review decides, as a table | [Review Verdict](workflows/review-verdict.md) |
 | `qa.yml`, `quality-join.yml` | AI QA in its own job, joined with the code review | [Review and QA](workflows/review-and-qa.md) |
 | `merge-decision.yml` | Deterministic merge gates, then an AI risk rating | [Merge Decision](workflows/merge-decision.md) |
 | `ai-task.yml` | One task of the AI delivery flow, then chain or handoff | [AI Task](workflows/ai-task.md) |

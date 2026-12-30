@@ -73,6 +73,23 @@ on:
         required: false
         type: string
         default: ai:needs-human
+      review-check-name:
+        description: >-
+          Check run of the code review, whose recorded verdict the gate reads. Set it to an empty string only when the
+          repository has no AI code review.
+        required: false
+        type: string
+        default: Code Review
+      review-workflow:
+        description: File name of the code review caller in this repository; only `review-check-name` check runs of its runs dispatched on the default branch count.
+        required: false
+        type: string
+        default: code-review.yml
+      qa-check-name:
+        description: Check run of the QA workflow.
+        required: false
+        type: string
+        default: AI QA
       fix-ignore-authors:
         description: The `ignore-authors` of the PR Feedback Dispatch caller; their feedback never waits for a queued fix run.
         required: false
@@ -310,6 +327,9 @@ jobs:
           max-conflict-rounds: ${{ inputs.fix-max-conflict-rounds }}
           escalation-label: ${{ inputs.fix-escalation-label }}
           ignore-authors: ${{ inputs.fix-ignore-authors }}
+          review-check-name: ${{ inputs.review-check-name }}
+          review-workflow: ${{ inputs.review-workflow }}
+          qa-check-name: ${{ inputs.qa-check-name }}
 
   decide:
     name: Run Merge Decision
@@ -858,6 +878,67 @@ jobs:
           blocker: >-
             The merge decision rated the risk of this pull request at ${{ needs.gate.outputs.risk_min }} or higher, which
             needs ${{ needs.gate.outputs.risk_approvals }} human approval(s) of its latest commit before it merges. Approve it to continue.
+
+  # A gate that failed decided nothing and starts no other job, so without this the pull request would wait in silence. A
+  # cancelled run posts nothing. The gate's token cannot comment, so this job uses the App, with no new caller permission.
+  gate-failed:
+    name: Hand Off Failed Gate
+    needs: gate
+    if: ${{ always() && !cancelled() && needs.gate.result == 'failure' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER_MERGE_DECISION, '{') && fromJson(vars.CI_RUNNER_MERGE_DECISION) || vars.CI_RUNNER_MERGE_DECISION || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      id-token: write
+    timeout-minutes: 5
+    environment:
+      name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || inputs.app-role-to-assume == '' && inputs.environment || '' }}
+    steps:
+      # With app-role-to-assume, the apps role must trust an environment the agent's jobs never run in.
+      - name: Check the publish environment
+        if: ${{ inputs.app-role-to-assume != '' }}
+        env:
+          PUBLISH_ENVIRONMENT: ${{ inputs.publish-environment }}
+          AGENT_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          if [ -z "$PUBLISH_ENVIRONMENT" ] || [ "${PUBLISH_ENVIRONMENT,,}" = "${AGENT_ENVIRONMENT,,}" ]; then
+            echo '::error::With app-role-to-assume, publish-environment must be set and differ from environment: the role that reads the App keys must trust only an environment no job with the agent or pull request code runs in.'
+            exit 1
+          fi
+
+      - name: Load secrets from AWS
+        if: ${{ (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
+          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
+          keys: AGENT_APP_PRIVATE_KEY
+
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
+          permission-issues: read
+          permission-pull-requests: write
+
+      - name: Clear secrets from AWS
+        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
+        run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
+
+      - name: Hand off the failed gate
+        uses: fbrissi/github-actions/actions/ai-delivery@v3
+        with:
+          command: handoff
+          github-token: ${{ steps.app-token.outputs.token }}
+          task: merge-decision
+          pr: ${{ inputs.pr-number }}
+          head-marker: merge-decision gate-failed
+          blocker: >-
+            The merge decision gate failed, so nothing was decided for this commit. Read the failed job of the run linked
+            below and fix its cause if it is not transient (an API error, or a permission the caller does not grant), then
+            re-run that job or resume to decide again.
 
   hand-off-threads:
     name: Hand Off Unresolved Threads

@@ -6,7 +6,8 @@
    on a head branch matching `branch-prefixes` (when set), without `hold-labels`, free of conflicts, with every check
    run and commit status on the head commit completed and
    successful (`neutral` and `skipped` count; runs started by review or check events, such as the dispatcher, are
-   ignored), with no standing `CHANGES_REQUESTED`, at least `required-human-approvals` approvals on the head commit by
+   ignored), with a merge decision by the [verdict of the code review](review-verdict.md) (no standing
+   `CHANGES_REQUESTED`, comment, or finding without an answer), at least `required-human-approvals` approvals on the head commit by
    users (not bots or Apps; none when the base branch matches `human-approval-exempt-base-prefixes` and the author
    matches `human-approval-exempt-authors`, unless the pull request has one of the `approval-labels`; with
    `human-approval-min-risk`, see [Risk-based human approval](#risk-based-human-approval) below), no unresolved review threads, and no decision recorded for the head
@@ -20,9 +21,10 @@
    failed CI checks, and failed commit statuses get a `fix-workflow` pass (which merges the base and repairs CI) when
    one could run on the head (opted in, not escalated, rounds left, no pass on this head yet): the job dispatches it
    with the App token (which needs Actions write) and records a `repair-dispatched` marker of the head, so later
-   decisions on that head wait for the pass. A failed AI check (Code Review, AI QA, PR Fix), a person's standing
-   request for changes, a pass that cannot run, or a failed dispatch posts one `merge-decision` handoff to the
-   requester instead. A request for changes by a bot counts only on the head it reviewed. A decision that holds the
+   decisions on that head wait for the pass. Changes the review, a person, or failed QA ask for on this head get one
+   too, unless the join or the review event already dispatched it. A failed AI check (Code Review, PR Fix), a partial or
+   missing verdict, a pass that left a finding open or did not report, a person's request for changes on an earlier
+   commit, a pass that cannot run, or a failed dispatch posts one `merge-decision` handoff to the requester instead. A request for changes by a bot counts only on the head it reviewed. A decision that holds the
    pull request (merge-risk above the base's maximum or a path floor) also hands off, and so do a failed code review
    (stage `code-review`) and QA without a verdict (stage `qa`); `/ai-resume` reruns those stages. For `/ai-resume` to
    find the review and QA handoffs, list their App in the resume caller's `trusted-bots`.
@@ -45,6 +47,9 @@
    from `/ai-resume merge-decision <text>`) can only make the decision stricter: the prompt says they never raise the
    max risk, add base branches, lower approvals, remove hold labels, or turn auto-merge on. Agents get `gh` from
    [`setup-gh`](../../actions/setup-gh/README.md) when the runner lacks it.
+
+When the gate itself fails, **Hand Off Failed Gate** posts one handoff per commit; see
+[When a gate fails](pr-feedback-loop.md#when-a-gate-fails).
 
 ### Risk-based human approval
 
@@ -147,6 +152,9 @@ The review request uses the same App with `pull-requests: write`.
 | `fix-opt-in-label`, `fix-branch-prefixes`, `fix-max-rounds`, `fix-escalation-label` | `ai:auto-fix`, `""`, `3`, `ai:needs-human` | Set them as the `opt-in-label`, `branch-prefixes`, `max-rounds`, and `escalation-label` of the PR Fix caller, so the gate only waits for a pass the pull request could get. |
 | `fix-max-conflict-rounds` | `2` | The `max-conflict-rounds` of the PR Fix caller. A conflict is sent to a conflict pass while it has rounds left, whatever the other fix rounds used; after them, a person gets the handoff. |
 | `fix-ignore-authors` | `""` | The `ignore-authors` of the PR Feedback Dispatch caller; their feedback never waits for a queued fix run. |
+| `review-check-name` | `Code Review` | Check run of the code review whose [verdict](review-verdict.md) the gate reads. Set it to `""` only when the repository has no AI code review. |
+| `review-workflow` | `code-review.yml` | File name of the code review caller. |
+| `qa-check-name` | `AI QA` | Check run of the QA workflow. |
 | `branch-prefixes` | `""` | Head branch prefixes a pull request must match (`startsWith`), for example `feature/ release/ hotfix/ bugfix/`; empty decides on every pull request. |
 | `skills` | `merge-risk` | Skills installed for the harness. |
 | `agents` | `""` | Agents installed for the harness (Claude Code or OpenCode agents of the same name). |

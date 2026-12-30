@@ -151,6 +151,7 @@ jobs:
   fix:
     uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v3
     permissions:
+      actions: read
       checks: write
       id-token: write
       issues: read
@@ -183,6 +184,7 @@ jobs:
   fix:
     uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v3
     permissions:
+      actions: read
       checks: write
       id-token: write
       issues: read
