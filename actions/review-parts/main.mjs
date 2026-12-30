@@ -11,6 +11,7 @@ import { createClient } from '../ai-delivery/github.mjs';
 import { readRequests, unsafeEntries } from '../ai-publish/main.mjs';
 import { buildPrompt } from './prompts.mjs';
 import { previousRecord, sealRecord } from './record.mjs';
+import { sourceReviews } from './releases.mjs';
 import { SECOND_PASS, coverage, extractObject, partsOf, readJson } from './results.mjs';
 import { pack, sourceRoots, sourcesNote, unpack } from './sources.mjs';
 
@@ -42,14 +43,22 @@ const staleNotice = (env) => `::notice::Pull request #${env.PR_NUMBER} moved fro
 // --- Trusted job with the App key ----------------------------------------------------------------------------------
 
 export async function readRecord(env, api, log = console.log) {
+  const options = { key: env.APP_PRIVATE_KEY, repo: env.GITHUB_REPOSITORY, pull: env.PR_NUMBER, head: env.HEAD_SHA, checkName: env.CHECK_NAME };
   let record = null;
   try {
-    record = await previousRecord(api, { key: env.APP_PRIVATE_KEY, repo: env.GITHUB_REPOSITORY, pull: env.PR_NUMBER, head: env.HEAD_SHA, checkName: env.CHECK_NAME });
+    record = await previousRecord(api, options);
   } catch (error) {
     log(`::warning::The record of the last complete review could not be read, so every file is reviewed (${error.status ?? error.name}).`);
   }
   log(record ? `The last complete review is of ${record.head}.` : 'No earlier complete review: every file is reviewed.');
-  return { record: record ? JSON.stringify(record) : '' };
+  let sources = [];
+  try {
+    sources = await sourceReviews(api, options);
+  } catch (error) {
+    log(`::warning::The reviews of the source pull requests are not used, so their files are reviewed again (${error.status ?? String(error.message).replace(/\s+/g, ' ')}).`);
+  }
+  if (sources.length) log(`${sources.filter((source) => source.approved).length} of ${sources.length} source pull requests have the record of a complete, approving review of their final head.`);
+  return { record: record ? JSON.stringify(record) : '', sources: sources.length ? JSON.stringify(sources) : '' };
 }
 
 // --- Scope job -----------------------------------------------------------------------------------------------------
@@ -61,11 +70,15 @@ function fetchCommits(env, extra = '') {
 
 export function fetchForScope(env, fetch = fetchCommits) {
   const record = env.RECORD ? JSON.parse(env.RECORD) : null;
-  fetch(env, record ? `${record.base} ${record.head}` : '');
-  if (!record) return { 'previous-review-path': '' };
-  const file = join(env.DIRECTORY, 'previous-review.json');
-  writeJson(file, record);
-  return { 'previous-review-path': file };
+  const sources = env.SOURCES ? JSON.parse(env.SOURCES) : null;
+  fetch(env, [...new Set([record ?? [], sources ?? []].flat().flatMap((review) => [review.base, review.head]))].join(' '));
+  const written = (name, value) => {
+    if (!value) return '';
+    const file = join(env.DIRECTORY, name);
+    writeJson(file, value);
+    return file;
+  };
+  return { 'previous-review-path': written('previous-review.json', record), 'source-reviews-path': written('source-reviews.json', sources) };
 }
 
 // Who reviews: `person` (no agent starts), `single` (one agent reviews and concludes), or `parts`.
@@ -135,6 +148,7 @@ export async function prepare(env, api, { log = console.log, fetch = fetchCommit
 
   const agent = env.AGENT;
   const scope = JSON.parse(readFileSync(join(env.DIRECTORY, 'scope', 'scope.json'), 'utf8'));
+  const { sourceApproved } = JSON.parse(readFileSync(join(env.DIRECTORY, 'scope', 'record.json'), 'utf8'));
   const directory = join(env.RUNNER_TEMP, 'review-input');
   const resultFile = join(env.RUNNER_TEMP, 'review-result.json');
   rmSync(directory, { recursive: true, force: true });
@@ -167,6 +181,7 @@ export async function prepare(env, api, { log = console.log, fetch = fetchCommit
       directory,
       resultFile,
       empty: scope.files.length === 0,
+      release: sourceApproved.length > 0,
       missing: (covered?.missing.length ?? 0) > 0
     }),
     instructions: [env.INSTRUCTIONS, sources.instructions].filter(Boolean).join('\n\n'),

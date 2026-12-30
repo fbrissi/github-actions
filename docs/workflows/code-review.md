@@ -122,6 +122,13 @@ changes. The caller grants the same permissions either way.
 - **After a new push,** files unchanged since the last complete review are left out. Its record is kept in the check run,
   signed with a key derived from the App key, so another workflow cannot forge one. Only a review that covered every file
   leaves a record. A rotated App key makes the next review read everything once.
+- **Release pull requests.** In a pull request that collects others merged into its branch, a file is left out when its
+  content, before and after, is the one a complete review approved in its source pull request. The only proof is the
+  signed record of that review, for the final head and with the verdict `approve`; stars, labels, and review text never
+  count. Files with a resolved conflict, a direct commit, or a change by more than one listed pull request stay in, and
+  so do those of a pull request without a record. An agent still checks how the changes work together, even when no file
+  is left. On any error, or above 100 source pull requests or 1000 commits, everything is reviewed. Dismissing an
+  approval on GitHub does not withdraw its record: before the merge, review the source pull request again to replace it.
 - **Verdict.** The agent that concludes ends with `review-verdict: approve`, `changes`, or `partial`. A review that
   contradicts it is not published. The `verdict` output of the publish job and the last line of the published
   `ai-harness-output` hold the final one, after the coverage check.
@@ -131,7 +138,6 @@ Limits:
 - It needs a `review-changes` skill with part mode, from `ai-skills` or `base`; `prompt`, `opencode-command`,
   `opencode-plugins`, `node-cache`, and `save-dependency-cache` do not apply.
 - With AWS secrets it refuses to run without `app-role-to-assume`: a single role would let every part read the App key.
-- A release pull request is reviewed in full: approvals of its source pull requests are not used yet.
 - Without `app-role-to-assume`, an `AGENT_APP_PRIVATE_KEY` stored only in `environment` publishes the review, but, as
   without parts, is not available to the job that writes the handoff comment.
 
