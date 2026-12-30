@@ -450,7 +450,7 @@ describe('review record', () => {
     const env = { APP_PRIVATE_KEY: KEY, GITHUB_REPOSITORY: REPO, PR_NUMBER: '7', HEAD_SHA: HEAD, CHECK_NAME: 'Code Review' };
     const broken = { paginate: async () => { throw Object.assign(new Error('secret detail'), { status: 502 }); }, graphql: async () => null };
     const lines = [];
-    assert.deepEqual(await readRecord(env, broken, (line) => lines.push(line)), { record: '' });
+    assert.deepEqual(await readRecord(env, broken, (line) => lines.push(line)), { record: '', sources: '' });
     assert.match(lines[0], /^::warning::.*\(502\)/);
     assert.doesNotMatch(lines.join(), /secret detail/);
   });

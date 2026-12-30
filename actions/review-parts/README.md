@@ -8,8 +8,8 @@ the command does. [`review-scope`](../review-scope/README.md) decides what is re
 
 | Command | Job | What it does |
 |---|---|---|
-| `read-record` | trusted, App key | Finds the newest signed record of a complete review of an earlier head. A record that cannot be read only means that every file is reviewed. |
-| `fetch` | no secrets | Fetches the base branch and the commits of that record, also after a force push. |
+| `read-record` | trusted, App key | Finds the newest signed record of a complete review of an earlier head. A record that cannot be read only means that every file is reviewed. For a pull request that collects others, it also lists the merged source pull requests and which of them have a signed, approving record of their final head. |
+| `fetch` | no secrets | Fetches the base branch and the commits of those reviews, also after a force push or a squash merge. |
 | `plan` | no secrets | Chooses `single`, `parts`, or `person`, and uploads the scope. |
 | `pack-sources` | install, no secrets | Packs the dependency directories: regular files only. |
 | `prepare` | agent | Checks the head, unpacks the sources, and writes the agent's files and prompt. |
