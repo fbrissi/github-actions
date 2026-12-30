@@ -110,6 +110,26 @@ describe('part results', () => {
     for (const value of broken) assert.notEqual(resultProblem(value, '1', ['a.js']), null, JSON.stringify(value));
   });
 
+  it('shows a contract in the prompt that its own check accepts', async (t) => {
+    const r = run(t, scopeOf([['path']]));
+    const { prompt } = await prepare({ ...r.env, SOURCES_STATUS: 'none', AGENT: 'part', PART: '1' }, r.api, { log: quiet, fetch: quiet });
+    const shown = JSON.parse(/one JSON object, (\{.*\})\. Every field/.exec(prompt)[1].replace('critical|high|medium|low', 'high'));
+    assert.equal(resultProblem({ ...shown, part: '1' }, '1', ['path']), null);
+    assert.deepEqual(shown.findings[0].evidence.map(({ source, version }) => [source, version]), [['repository', undefined], ['<package>', '1.2.3']]);
+    assert.match(prompt, /`line` of a finding is `null` when no line fits, never left out/);
+    const [{ line, ...withoutLine }] = shown.findings;
+    assert.equal(resultProblem({ ...shown, part: '1', findings: [withoutLine] }, '1', ['path']), 'a finding has an invalid line');
+  });
+
+  it('keeps the reason of a failure in a scope without files, which never counts as a review', async (t) => {
+    const scope = scopeOf([], { excluded: [{ path: 'yarn.lock', reason: 'lockfile' }] });
+    const r = run(t, scope, { mode: 'single' });
+    r.part('1', result('1', [], { failure: 'registry timeout' }), { verdict: 'approve', single: true });
+    assert.deepEqual(coverage(scope, join(r.root, 'parts'), PREFIX).invalid, [{ part: '1', reason: 'it failed: registry timeout' }]);
+    assert.equal((await checkCoverage(r.env, r.api, quiet)).consolidate, true);
+    await assert.rejects(prepare({ ...r.env, AGENT: 'consolidate' }, r.api, { log: quiet, fetch: quiet }), /nothing to conclude: part 1: it failed: registry timeout/);
+  });
+
   it('reads the object from an answer when the agent wrote no file, and keeps the outcome and the verdict', (t) => {
     const root = temporary(t);
     put(join(root, 'out'), `Done.\n${JSON.stringify(result('1', ['a.js']))}\nreview-verdict: approve\n`);
@@ -249,6 +269,21 @@ describe('conclude', () => {
     assert.match(r.final().requests[0].body.body, /^This review is incomplete\.\n\nNot covered: `\?b\?\.js` /);
   });
 
+  it('writes one `Not covered:` line, in place of the ones of the agent', async (t) => {
+    const r = run(t, scopeOf([['a.js', 'b.js']]));
+    r.part('1', result('1', ['a.js']));
+    r.agent('Covered: 1 of 2\n**Not covered:** `b.js`\nNot covered: c.js\nreview-verdict: partial\n', review({ event: 'COMMENT', body: '★★★★★\nCovered: 1 of 2\nNot covered: b.js (failed)' }));
+    await conclude(r.env, r.api, quiet);
+    const { requests: [sent], output } = r.final();
+    for (const text of [sent.body.body, output]) {
+      assert.equal(text.match(/not covered:/gi).length, 1, text);
+      assert.match(text, /Covered: 1 of 2\n+Not covered: `b\.js`/);
+    }
+    assert.match(output, /\nreview-verdict: partial\n$/);
+    const { prompt } = await prepare({ ...r.env, SOURCES_STATUS: 'none', AGENT: 'consolidate' }, r.api, { log: quiet, fetch: quiet });
+    assert.match(prompt, /Leave out the `Not covered:` line/);
+  });
+
   it('only warns about files that were not seen opened', async (t) => {
     const r = run(t, scopeOf([['a.js']]));
     r.part('1', result('1', ['a.js']), { opened: [] });
@@ -316,7 +351,11 @@ describe('prepare', () => {
     const { prompt } = await prompts(r, { AGENT: 'consolidate' });
     assert.match(prompt, /consolidation mode/);
     assert.match(prompt, /the verdict is `partial`/);
-    assert.deepEqual(get(join(r.root, 'temp/review-input/results.json')), { results: [result('1', ['a.js'])], missing: ['b.js'] });
+    assert.deepEqual(get(join(r.root, 'temp/review-input/results.json')), {
+      results: [result('1', ['a.js'])],
+      missing: ['b.js'],
+      invalid: [{ part: '2', reason: '`filesReviewed` is not a list of paths' }, { part: 'missing', reason: 'it returned no result' }]
+    });
   });
 
   it('does not conclude when no reviewer returned a valid result', async (t) => {

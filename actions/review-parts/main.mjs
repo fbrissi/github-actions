@@ -163,8 +163,8 @@ export async function prepare(env, api, { log = console.log, fetch = fetchCommit
   else {
     covered = coverage(scope, join(env.DIRECTORY, 'parts'), env.PREFIX);
     if (agent === SECOND_PASS) part = { id: SECOND_PASS, files: covered.secondPass };
-    else if (!covered.results.length) fail('No reviewer returned a valid result, so there is nothing to conclude.');
-    else writeJson(join(directory, 'results.json'), { results: covered.results, missing: covered.missing });
+    else if (!covered.results.length) fail(`No reviewer returned a valid result, so there is nothing to conclude: ${covered.invalid.map(({ part, reason }) => `part ${part}: ${reason}`).join('; ')}.`);
+    else writeJson(join(directory, 'results.json'), { results: covered.results, missing: covered.missing, invalid: covered.invalid });
   }
   if (part) writeJson(join(directory, 'part.json'), { id: part.id, files: scope.files.filter((file) => part.files.includes(file.path)) });
 
@@ -208,7 +208,7 @@ export function coverageSummary(scope, covered) {
     '',
     `${scope.files.length - covered.missing.length} of ${scope.files.length} files reviewed in ${partsOf(scope).length} part(s). The reviewers reported ${count('critical')} critical, ${count('high')} high, ${count('medium')} medium, and ${count('low')} low findings, before consolidation.`
   ];
-  for (const { part, reason } of covered.invalid) lines.push('', `Part ${part} does not count: ${reason}.`);
+  for (const { part, reason } of covered.invalid) lines.push('', `Part ${part} does not count: ${code(reason)}.`);
   if (covered.missing.length) lines.push('', `Not reviewed: ${listed(covered.missing)}.`);
   if (covered.unopened.length) lines.push('', `Declared as reviewed, but not seen being opened: ${listed(covered.unopened)}. They may have been read in another way.`);
   return `${lines.join('\n')}\n`;
@@ -244,6 +244,9 @@ export function isApproval(body) {
 
 const withoutVerdict = (text) => text.split('\n').filter((line) => !VERDICT.test(line.trim())).join('\n').trim();
 
+// The script writes this line from the coverage, so one an agent wrote would repeat or contradict it.
+const withoutNotCovered = (text) => text.split('\n').filter((line) => !/^\W*not covered:/i.test(line)).join('\n').trim();
+
 // What may be published. The coverage computed here decides, never the text of an agent: with a file left, no approval
 // goes out and the verdict is `partial`. An agent that contradicts itself publishes nothing.
 export function settle({ requests, output, missing, repo, pull }) {
@@ -263,9 +266,9 @@ export function settle({ requests, output, missing, repo, pull }) {
   }
   if (review.body.event === 'APPROVE' && !review.body.body) review.body.body = '★★★★★';
   review.body.event = 'COMMENT';
-  review.body.body = [review.body.body, `Not covered: ${listed(missing)} (no reviewer returned a valid result for them after two passes)`].filter(Boolean).join('\n\n');
-  const lines = plainLines(output).slice(0, -1);
-  return { requests: result, output: `${lines.join('\n')}\nNot covered: ${listed(missing)}\nreview-verdict: partial\n`, verdict: 'partial' };
+  review.body.body = [withoutNotCovered(review.body.body ?? ''), `Not covered: ${listed(missing)} (no reviewer returned a valid result for them after two passes)`].filter(Boolean).join('\n\n');
+  const text = withoutNotCovered(plainLines(output).slice(0, -1).join('\n'));
+  return { requests: result, output: `${text}\nNot covered: ${listed(missing)}\nreview-verdict: partial\n`, verdict: 'partial' };
 }
 
 export async function conclude(env, api, log = console.log) {

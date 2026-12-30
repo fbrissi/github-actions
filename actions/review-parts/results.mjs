@@ -26,6 +26,8 @@ export function resultProblem(value, id, assigned) {
     if (typeof finding.confirmed !== 'boolean') return 'a finding does not say whether it is `confirmed`';
   }
   if (value.failure !== null && !isText(value.failure)) return '`failure` is neither null nor a reason';
+  // Without files, a failure is about the review itself, so that result must not count as a finished one.
+  if (value.failure !== null && assigned.length === 0) return `it failed: ${value.failure}`;
   if (value.failure !== null && assigned.every((path) => value.filesReviewed.includes(path))) return 'it reports a failure and no file left';
   return null;
 }
