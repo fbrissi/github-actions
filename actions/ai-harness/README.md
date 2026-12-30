@@ -68,6 +68,7 @@ narrowest tokens that work.
 | `github-token` | `""` | Exposed as `GITHUB_TOKEN`/`GH_TOKEN` (with `GH_REPO` set to the current repository); with it, [`setup-gh`](../setup-gh/README.md) installs `gh` first when the runner lacks it. Omit it when the task must not reach GitHub. |
 | `github-outbox` | `""` | Directory for the GitHub changes the agent queues instead of making them. When set, the agent gets the [`ai-outbox`](#github-outbox) command and the prompt says GitHub is read-only in this run; [`ai-publish`](../ai-publish/README.md) sends the queued requests from a later job. |
 | `opened-files` | `false` | `true` lists the repository files the agent opened with the harness's read tool in `opened-files-file` (see [Opened files](#opened-files)). `false` changes nothing in how the harness runs. |
+| `usage-file` | `""` | File that receives `{"schema":1,"seconds","timedOut","costUsd","tokens":{"input","output","cacheRead","cacheWrite"}}` for the run, `null` where the harness reports nothing. The cost is the harness's own estimate at API prices, also on a claude.ai plan. OpenCode reports cost and tokens only with `opened-files`. Empty writes nothing. |
 | `export-session` | `false` | `true` prints the OpenCode session to the job log after the run. Off by default: the transcript holds what the agent read, and the log of a public repository is public. |
 
 ## OIDC and the GitHub outbox

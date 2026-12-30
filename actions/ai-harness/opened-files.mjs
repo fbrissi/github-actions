@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { addUsage, opencodeUsage, writeUsage } from './usage.mjs';
 
 const EXPORT_BUDGET_MS = 120_000;
 
@@ -122,6 +123,7 @@ export function collectOpencode(title, directory) {
   const sessions = opencodeJson(['session', 'list', '--format', 'json'], file, deadline);
   const root = Array.isArray(sessions) ? sessions.find((session) => session.title === title) : null;
   const paths = [];
+  const usage = [];
   let exported = 0;
   let missing = 0;
   const queue = root ? [root.id] : [];
@@ -133,6 +135,7 @@ export function collectOpencode(title, directory) {
       continue;
     }
     exported += 1;
+    usage.push(opencodeUsage([session]));
     const found = readOpencodeExport(session);
     paths.push(...found.paths);
     for (const child of found.children) {
@@ -141,7 +144,7 @@ export function collectOpencode(title, directory) {
       queue.push(child);
     }
   }
-  return { paths, available: exported > 0, missing };
+  return { paths, available: exported > 0, missing, usage };
 }
 
 function repositoryRoot(cwd) {
@@ -169,6 +172,8 @@ export function main([harness, ...args], write = console.log) {
     if (!run.available) write('::warning::The harness reported no tool calls to read, so the opened files are unknown.');
     else write(`Files opened with the read tool: ${files.length}.`);
     if (run.missing) write(`::warning::${run.missing} OpenCode session(s) could not be exported; the files they opened are not listed.`);
+    // For run.sh, which completes the file. Numbers with a session left out would be too low.
+    else if (process.env.AI_USAGE_FILE && run.usage?.length) writeUsage(process.env.AI_USAGE_FILE, run.usage.reduce(addUsage));
   } catch (error) {
     // The code only: a message can hold a path outside the checkout.
     write(`::warning::The opened files could not be listed (${error.code ?? error.name}).`);

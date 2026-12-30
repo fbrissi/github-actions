@@ -55,6 +55,16 @@ if [ -n "$opened_files" ]; then
   rm -f "$opened_files"
 fi
 
+# Opt-in numbers of the run (seconds, cost, tokens). They never change its result.
+usage_file="${AI_USAGE_FILE:-}"
+if [ -n "$usage_file" ]; then
+  rm -f "$usage_file"
+fi
+write_usage() {
+  [ -n "$usage_file" ] || return 0
+  node "$(dirname "${BASH_SOURCE[0]}")/usage.mjs" "$usage_file" "$SECONDS" "$@" || true
+}
+
 agent="${AI_AGENT:-}"
 if [ -n "$agent" ] && ! [[ "$agent" =~ ^[A-Za-z0-9_.:-]+$ ]]; then
   echo "::error::Invalid agent name '${agent}'."
@@ -104,6 +114,7 @@ case "$AI_HARNESS" in
     if [ -n "$opened_files" ]; then
       node "$opened_files_script" opencode "$session_title" "$export_dir" "$opened_files" || true
     fi
+    write_usage "$status"
     exit "$status"
     ;;
   claude)
@@ -196,6 +207,7 @@ case "$AI_HARNESS" in
         # attempt only, the one that gave the answer.
         node "$opened_files_script" claude "$stream_file" "$stdout_file" "$opened_files" || true
       fi
+      write_usage "$status" "$stdout_file"
       if [ $((index + 1)) -lt "${#credentials[@]}" ] &&
         node "$result_script" --plan-limit "$stdout_file" "$stderr_file" "$status"; then
         echo "::warning::The claude.ai plan usage limit was reached; running the same prompt again with ${credentials[$((index + 1))]}. Work the first attempt already pushed or posted stays; the stage is expected to pick it up."

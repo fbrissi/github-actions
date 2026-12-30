@@ -145,6 +145,12 @@ inputs:
       that is not listed may still have been read, for example through a shell command. `false` changes nothing.
     required: false
     default: "false"
+  usage-file:
+    description: >-
+      File that receives the seconds, cost, and tokens of the run as JSON numbers, `null` where the harness reports none
+      (OpenCode reports cost and tokens only with `opened-files`). Empty writes nothing.
+    required: false
+    default: ""
 
 outputs:
   harness:
@@ -322,6 +328,7 @@ runs:
         AI_INSTRUCTIONS: ${{ inputs.instructions }}
         AI_OUTPUT_FILE: ${{ steps.resolve.outputs.output-file }}
         AI_OPENED_FILES_FILE: ${{ steps.resolve.outputs.opened-files-file }}
+        AI_USAGE_FILE: ${{ inputs.usage-file }}
         AI_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
         OPENCODE_COMMAND: ${{ inputs.opencode-command }}
         OPENCODE_MODEL: ${{ inputs.opencode-model }}
