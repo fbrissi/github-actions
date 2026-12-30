@@ -40,6 +40,7 @@ delivery, issue, dependency, social content, and release flows is in [docs/flows
 | [`ai-harness`](actions/ai-harness/README.md) | Composite action | Installs OpenCode or Claude Code (pinned) and runs one prompt. |
 | [`ai-publish`](actions/ai-publish/README.md) | Composite action | Hands an agent that runs without App keys what it cannot read, and publishes what it produced (queued GitHub requests, commits) from a separate job after validating it; the AI workflows run it with `app-role-to-assume`. |
 | [`review-parts`](actions/review-parts/README.md) | Composite action | The scripted side of `code-review.yml` with `review-in-parts`: plans the parts, checks their coverage, and decides what may be published. |
+| [`review-observe`](actions/review-observe/README.md) | Composite action | Records what the v4 review rules would decide next to each v3 decision, without acting on it, and reports on the records. |
 | [`ai-task`](actions/ai-task/README.md) | Composite action | Validates an AI delivery task, installs its agents and skills, and runs it with `ai-harness`. |
 | [`ai-delivery`](actions/ai-delivery/README.md) | Composite action | Deterministic delivery steps: chain or hand off after a stage, handoff comments, resume, review requests. |
 | [`ai-complement`](actions/ai-complement/README.md) | Composite action | Deterministic `/ai-complement` steps: command and permission check, agent prompt, dispatch validation, and the reply. |

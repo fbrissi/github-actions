@@ -39,6 +39,8 @@ The AI workflows (`code-review.yml`, `qa.yml`, `pr-fix.yml`, `merge-decision.yml
 | `CLAUDE_MODEL`, `CLAUDE_EFFORT` | AI workflows | Claude Code model and effort. |
 | `CLAUDE_MODEL_<STAGE>`, `CLAUDE_EFFORT_<STAGE>`, `OPENCODE_MODEL_<STAGE>`, `OPENCODE_VARIANT_<STAGE>` | AI workflows | Per-stage override of the variable without the suffix; see [Model per stage](#model-per-stage). |
 | `AI_RTK` | AI workflows | `false` runs the agents without [rtk](../actions/ai-harness/README.md#rtk); anything else (or unset) keeps it on. |
+| `AI_REVIEW_OBSERVE` | `code-review.yml`, `qa.yml`, `quality-join.yml`, `pr-fix.yml`, `merge-decision.yml` | `true` records what the v4 review rules would decide, without changing a decision; see [Review Observation](workflows/review-observation.md). |
+| `AI_REVIEW_OBSERVE_WORKFLOW`, `AI_REVIEW_OBSERVE_CHECK_NAME` | `pr-fix.yml`, `merge-decision.yml` | File name of the code review caller and name of its check, for the observation, when they are not `code-review.yml` and `Code Review`. |
 | `AGENT_APP_CLIENT_ID` | AI workflows, `ai-resume.yml`, `ai-complement.yml`, social content workflows (optional) | Client ID of the GitHub App the workflow acts as (set it per `environment` to use one App per role). |
 | `JIRA_BASE_URL` | `ai-task.yml` | Jira base URL. |
 | `SENTRY_ORG`, `SENTRY_BASE_URL` | `ai-task.yml` | Sentry organization and base URL for the issue tasks. |

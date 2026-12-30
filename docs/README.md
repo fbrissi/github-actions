@@ -29,6 +29,7 @@ Reference for the reusable workflows and composite actions of this repository. S
 | Topic | Docs |
 | --- | --- |
 | Pull request follow-up (review, fix, merge) | [PR feedback loop](workflows/pr-feedback-loop.md) |
+| What the v4 review rules would decide, recorded on v3 | [Review observation](workflows/review-observation.md) |
 | Milestone delivery with AI agents | [AI delivery flow](delivery/README.md) |
 | Production errors to issues and fixes | [Issue intake and resolve](delivery/issue-intake-resolve.md) |
 | Dependency bot PRs | [Dependency updates](delivery/dependency-updates.md) |
@@ -60,6 +61,7 @@ Reference for the reusable workflows and composite actions of this repository. S
 | `setup-gh` | [README](../actions/setup-gh/README.md) |
 | `branch-update` | [README](../actions/branch-update/README.md) |
 | `pr-gate` | [README](../actions/pr-gate/README.md) |
+| `review-observe` | [README](../actions/review-observe/README.md) |
 | `terraform-pr` | [README](../actions/terraform-pr/README.md) |
 | `terraform-run` | [README](../actions/terraform-run/README.md) |
 | `terraform-cloud-wait` | [README](../actions/terraform-cloud-wait/README.md) |

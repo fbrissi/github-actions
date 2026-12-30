@@ -1,5 +1,8 @@
 # Review Verdict
 
+> These are the rules of v4. On v3 they decide nothing: they are only [observed](review-observation.md), when a repository
+> turns that on.
+
 What happens to a pull request after its code review is decided by one function, `decideReview` in
 [`review-verdict.mjs`](../../actions/pr-gate/review-verdict.mjs). It takes facts and returns a decision and a reason. The
 quality join, the PR Fix gate (past `max-rounds`), the merge decision gate, and the recheck all call it, so they cannot
