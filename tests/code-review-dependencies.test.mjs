@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const text = readFileSync(join(root, '.github/workflows/code-review.yml'), 'utf8');
-const review = text.slice(text.indexOf('\n  review:\n'), text.indexOf('\n  publish-review:\n'));
+const review = text.slice(text.indexOf('\n  review:\n'), text.indexOf('\n  previous-review:\n'));
 const steps = review.split(/\n {6}- /).slice(1);
 const step = (name) => steps.find((item) => item.startsWith(`name: ${name}\n`));
 const script = (name) => step(name).split('\n        run: |\n')[1].replace(/^ {10}/gm, '');

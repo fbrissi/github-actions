@@ -77,6 +77,25 @@ on:
         required: false
         type: string
         default: ""
+      review-in-parts:
+        description: >-
+          Reviews a large pull request in parts: a script decides which files must be reviewed and splits them, one
+          agent reviews each part, a script checks that every file was covered, and one agent concludes. A small pull
+          request still needs one agent. Uses the review-changes skill, so `prompt`, `opencode-command`, and
+          `opencode-plugins` do not apply; with AWS secrets it needs `app-role-to-assume`.
+        required: false
+        type: boolean
+        default: false
+      max-parallel-parts:
+        description: With `review-in-parts`, how many parts are reviewed at the same time.
+        required: false
+        type: number
+        default: 4
+      part-timeout-minutes:
+        description: With `review-in-parts`, maximum harness run time of one part, and of the second pass over missing files.
+        required: false
+        type: number
+        default: 15
       check-name:
         description: Name of the check run reported on the PR head commit.
         required: false
@@ -333,6 +352,7 @@ jobs:
   review:
     name: Run Code Review
     needs: start-review
+    if: ${{ !inputs.review-in-parts }}
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER_CODE_REVIEW, '{') && fromJson(vars.CI_RUNNER_CODE_REVIEW) || vars.CI_RUNNER_CODE_REVIEW || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     # With app-role-to-assume, this job never gets an App key: the agent reads with GITHUB_TOKEN, queues the review, and
     # publish-review publishes it.
@@ -765,16 +785,672 @@ jobs:
             exit 1
           fi
 
+  # The jobs from here to consolidate-review run only with review-in-parts. This one never runs the
+  # agent or pull request code: it holds the App key, which signed the record of the last complete review.
+  previous-review:
+    name: Read the Last Complete Review
+    needs: start-review
+    if: ${{ inputs.review-in-parts }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER_CODE_REVIEW, '{') && fromJson(vars.CI_RUNNER_CODE_REVIEW) || vars.CI_RUNNER_CODE_REVIEW || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      checks: read
+      contents: read
+      id-token: write
+      pull-requests: read
+    timeout-minutes: 10
+    environment:
+      name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || inputs.app-role-to-assume == '' && inputs.environment || '' }}
+    outputs:
+      record: ${{ steps.record.outputs.record }}
+    steps:
+      # With app-role-to-assume, the apps role must trust an environment the agent's jobs never run in.
+      - name: Check the publish environment
+        if: ${{ inputs.app-role-to-assume != '' }}
+        env:
+          PUBLISH_ENVIRONMENT: ${{ inputs.publish-environment }}
+          AGENT_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          if [ -z "$PUBLISH_ENVIRONMENT" ] || [ "${PUBLISH_ENVIRONMENT,,}" = "${AGENT_ENVIRONMENT,,}" ]; then
+            echo '::error::With app-role-to-assume, publish-environment must be set and differ from environment: the role that reads the App keys must trust only an environment no job with the agent or pull request code runs in.'
+            exit 1
+          fi
+
+      - name: Check the settings of a review in parts
+        env:
+          SINGLE_ROLE: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' && inputs.app-role-to-assume == '' }}
+          PROMPT: ${{ inputs.prompt }}
+          SKILL_SOURCE: ${{ inputs.review-skill-source }}
+          INSTALL_POLICY: ${{ inputs.install-policy }}
+          INSTALL_TIMEOUT_MINUTES: ${{ inputs.install-timeout-minutes }}
+          APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID || inputs.agent-app-id || vars.AGENT_APP_ID }}
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+          if [ "$SINGLE_ROLE" = 'true' ]; then
+            fail 'review-in-parts needs app-role-to-assume when the secrets come from AWS: with a single role, the job of every part could read the App key.'
+          fi
+          if [ -n "$PROMPT" ]; then fail 'review-in-parts builds its own prompts: use instructions instead of prompt.'; fi
+          case "$SKILL_SOURCE" in
+            ai-skills | base) ;;
+            *) fail "review-in-parts needs the review-changes skill: set review-skill-source to 'ai-skills' or 'base'." ;;
+          esac
+          case "$INSTALL_POLICY" in
+            required | optional) ;;
+            *) fail "Unsupported install-policy '${INSTALL_POLICY}'. Use 'required' or 'optional'." ;;
+          esac
+          if ! [[ "$INSTALL_TIMEOUT_MINUTES" =~ ^(0|[1-9][0-9]*)$ ]]; then
+            fail "install-timeout-minutes must be a whole number of minutes, got '${INSTALL_TIMEOUT_MINUTES}'."
+          fi
+          if [ -z "$APP_CLIENT_ID" ]; then fail 'The agent-client-id input or the AGENT_APP_CLIENT_ID variable is required.'; fi
+
+      - name: Load secrets from AWS
+        if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
+          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
+          keys: AGENT_APP_PRIVATE_KEY
+
+      - name: Check the App key
+        env:
+          HAS_APP_KEY: ${{ (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) != '' }}
+        run: |
+          if [ "$HAS_APP_KEY" != 'true' ]; then
+            echo '::error::The AGENT_APP_PRIVATE_KEY secret is required.'
+            exit 1
+          fi
+
+      - name: Read the record
+        id: record
+        uses: fbrissi/github-actions/actions/review-parts@v3
+        with:
+          command: read-record
+          github-token: ${{ github.token }}
+          pr-number: ${{ needs.start-review.outputs.pr_number }}
+          head-sha: ${{ needs.start-review.outputs.head_sha }}
+          app-private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
+          check-name: ${{ inputs.check-name }}
+
+      - name: Clear secrets from AWS
+        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
+        run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
+
+  # No agent and no secret: git and scripts decide what must be reviewed, and by whom.
+  scope:
+    name: Plan the Review
+    needs: [start-review, previous-review]
+    if: ${{ inputs.review-in-parts }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER_CODE_REVIEW, '{') && fromJson(vars.CI_RUNNER_CODE_REVIEW) || vars.CI_RUNNER_CODE_REVIEW || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      reason: ${{ steps.plan.outputs.reason }}
+      parts: ${{ steps.plan.outputs.parts }}
+      prefix: ${{ steps.plan.outputs.prefix }}
+      started_at: ${{ steps.plan.outputs.started-at }}
+      scope_artifact_id: ${{ steps.plan.outputs.scope-artifact-id }}
+    steps:
+      # With app-role-to-assume, the apps role must trust an environment the agent's jobs never run in.
+      - name: Check the publish environment
+        if: ${{ inputs.app-role-to-assume != '' }}
+        env:
+          PUBLISH_ENVIRONMENT: ${{ inputs.publish-environment }}
+          AGENT_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          if [ -z "$PUBLISH_ENVIRONMENT" ] || [ "${PUBLISH_ENVIRONMENT,,}" = "${AGENT_ENVIRONMENT,,}" ]; then
+            echo '::error::With app-role-to-assume, publish-environment must be set and differ from environment: the role that reads the App keys must trust only an environment no job with the agent or pull request code runs in.'
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ needs.start-review.outputs.head_repository }}
+          ref: ${{ needs.start-review.outputs.head_sha }}
+          fetch-depth: 0
+
+      - name: Fetch the base branch and the last reviewed commits
+        id: fetch
+        uses: fbrissi/github-actions/actions/review-parts@v3
+        with:
+          command: fetch
+          head-sha: ${{ needs.start-review.outputs.head_sha }}
+          head-ref: ${{ needs.start-review.outputs.head_ref }}
+          base-ref: ${{ needs.start-review.outputs.base_ref }}
+          base-sha: ${{ needs.start-review.outputs.base_sha }}
+          record: ${{ needs.previous-review.outputs.record }}
+
+      - name: Build the review scope
+        id: scope
+        uses: fbrissi/github-actions/actions/review-scope@v3
+        with:
+          base-sha: ${{ needs.start-review.outputs.base_sha }}
+          head-sha: ${{ needs.start-review.outputs.head_sha }}
+          previous-review-path: ${{ steps.fetch.outputs.previous-review-path }}
+
+      - name: Plan the parts
+        id: plan
+        uses: fbrissi/github-actions/actions/review-parts@v3
+        with:
+          command: plan
+          scope-path: ${{ steps.scope.outputs.scope-path }}
+          record-path: ${{ steps.scope.outputs.record-path }}
+
+  # The only job that runs code of the pull request and its packages: no secret, no environment, no OIDC token, and a
+  # token that only reads contents. Nothing it produces is trusted: its sources are unpacked as plain data.
+  dependency-sources:
+    name: Fetch Dependency Sources
+    needs: start-review
+    if: ${{ inputs.review-in-parts && (inputs.install-command != '' || inputs.dependency-cache-path != '') }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER_CODE_REVIEW, '{') && fromJson(vars.CI_RUNNER_CODE_REVIEW) || vars.CI_RUNNER_CODE_REVIEW || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+    timeout-minutes: ${{ inputs.job-timeout-minutes }}
+    outputs:
+      status: ${{ steps.dependency-cache.outputs.cache-hit == 'true' && 'cached' || inputs.install-command == '' && 'none' || steps.install.outputs.status || 'installed' }}
+      artifact_id: ${{ steps.pack.outputs.sources-artifact-id }}
+    steps:
+      # With app-role-to-assume, the apps role must trust an environment the agent's jobs never run in.
+      - name: Check the publish environment
+        if: ${{ inputs.app-role-to-assume != '' }}
+        env:
+          PUBLISH_ENVIRONMENT: ${{ inputs.publish-environment }}
+          AGENT_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          if [ -z "$PUBLISH_ENVIRONMENT" ] || [ "${PUBLISH_ENVIRONMENT,,}" = "${AGENT_ENVIRONMENT,,}" ]; then
+            echo '::error::With app-role-to-assume, publish-environment must be set and differ from environment: the role that reads the App keys must trust only an environment no job with the agent or pull request code runs in.'
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ needs.start-review.outputs.head_repository }}
+          ref: ${{ needs.start-review.outputs.head_sha }}
+          persist-credentials: false
+
+      - uses: actions/cache/restore@v6
+        id: dependency-cache
+        if: ${{ inputs.dependency-cache-path != '' }}
+        with:
+          path: ${{ inputs.dependency-cache-path }}
+          key: ${{ inputs.dependency-cache-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(inputs.dependency-cache-files) }}
+
+      - uses: actions/setup-node@v7
+        if: ${{ inputs.node-version != '' }}
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Install dependencies
+        id: install
+        if: ${{ inputs.install-command != '' && steps.dependency-cache.outputs.cache-hit != 'true' }}
+        env:
+          INSTALL_POLICY: ${{ inputs.install-policy }}
+          INSTALL_TIMEOUT_MINUTES: ${{ inputs.install-timeout-minutes }}
+          FROM_FORK: ${{ needs.start-review.outputs.head_repository != github.repository }}
+          INSTALL_COMMAND: ${{ inputs.install-command }}
+        run: |
+          if [ "${FROM_FORK:-false}" = 'true' ]; then
+            if [ "${INSTALL_POLICY:-required}" = 'optional' ]; then
+              echo '::warning::The pull request comes from a fork: its dependencies are not installed.'
+              echo 'status=fork' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo '::warning::The pull request comes from a fork, and its dependencies are installed. Set install-policy to optional to skip the install.'
+          fi
+
+          status=failed
+          # A transient network error (a registry briefly unreachable) should not stop the run: retry the same command.
+          for attempt in 1 2 3; do
+            limit=()
+            if [ "${INSTALL_POLICY:-required}" = 'optional' ] && [ "$INSTALL_TIMEOUT_MINUTES" -gt 0 ]; then
+              left=$((INSTALL_TIMEOUT_MINUTES * 60 - SECONDS))
+              if [ "$left" -le 0 ]; then
+                echo "::warning::The install command ran out of its $INSTALL_TIMEOUT_MINUTES minutes."
+                break
+              fi
+              limit=(timeout --kill-after=10s "$left")
+            fi
+            if "${limit[@]}" env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN bash -euo pipefail -c "$INSTALL_COMMAND"; then
+              status=installed
+              break
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::The install command failed (attempt $attempt of 3); retrying in ${INSTALL_RETRY_DELAY:-15} seconds."
+              sleep "${INSTALL_RETRY_DELAY:-15}"
+            fi
+          done
+
+          if [ "${INSTALL_POLICY:-required}" = 'optional' ]; then
+            # A package script could set variables such as BASH_ENV, or PATH, for the steps that read credentials.
+            : > "$GITHUB_ENV"
+            : > "$GITHUB_PATH"
+            echo "status=$status" > "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$status" != 'installed' ]; then
+            echo "::error::The install command failed 3 times."
+            exit 1
+          fi
+
+      - name: Pack the dependency sources
+        id: pack
+        if: ${{ inputs.dependency-source-paths != '' }}
+        uses: fbrissi/github-actions/actions/review-parts@v3
+        with:
+          command: pack-sources
+          source-paths: ${{ inputs.dependency-source-paths }}
+
+  # One agent per part. It has the model credentials and a read-only token, never the App key. A failed run is not a failed
+  # job: the coverage check sends its files to the second pass.
+  review-part:
+    name: Review Part ${{ matrix.part }}
+    needs: [start-review, scope, dependency-sources]
+    if: >-
+      ${{ inputs.review-in-parts && !cancelled() && needs.scope.result == 'success' && needs.scope.outputs.mode != 'person'
+      && (needs.dependency-sources.result == 'success' || needs.dependency-sources.result == 'skipped') }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER_CODE_REVIEW, '{') && fromJson(vars.CI_RUNNER_CODE_REVIEW) || vars.CI_RUNNER_CODE_REVIEW || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      checks: read
+      contents: read
+      id-token: write
+      pull-requests: read
+    timeout-minutes: ${{ inputs.job-timeout-minutes }}
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ inputs.max-parallel-parts }}
+      matrix:
+        part: ${{ fromJson(needs.scope.outputs.parts) }}
+    environment:
+      name: ${{ inputs.environment }}
+    outputs:
+      # Set only when the pull request is one part, whose reviewer also concludes the review.
+      result_artifact: ${{ steps.collect.outcome == 'success' && format('code-review-part-{0}-{1}', github.run_id, github.run_attempt) || '' }}
+    steps:
+      # With app-role-to-assume, the apps role must trust an environment the agent's jobs never run in.
+      - name: Check the publish environment
+        if: ${{ inputs.app-role-to-assume != '' }}
+        env:
+          PUBLISH_ENVIRONMENT: ${{ inputs.publish-environment }}
+          AGENT_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          if [ -z "$PUBLISH_ENVIRONMENT" ] || [ "${PUBLISH_ENVIRONMENT,,}" = "${AGENT_ENVIRONMENT,,}" ]; then
+            echo '::error::With app-role-to-assume, publish-environment must be set and differ from environment: the role that reads the App keys must trust only an environment no job with the agent or pull request code runs in.'
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ needs.start-review.outputs.head_repository }}
+          ref: ${{ needs.start-review.outputs.head_sha }}
+          fetch-depth: 0
+
+      - name: Prepare the review
+        id: prepare
+        uses: fbrissi/github-actions/actions/review-parts@v3
+        with:
+          command: prepare
+          github-token: ${{ github.token }}
+          pr-number: ${{ needs.start-review.outputs.pr_number }}
+          head-sha: ${{ needs.start-review.outputs.head_sha }}
+          head-ref: ${{ needs.start-review.outputs.head_ref }}
+          base-ref: ${{ needs.start-review.outputs.base_ref }}
+          base-sha: ${{ needs.start-review.outputs.base_sha }}
+          agent: part
+          part: ${{ matrix.part }}
+          mode: ${{ needs.scope.outputs.mode }}
+          prefix: ${{ needs.scope.outputs.prefix }}
+          scope-artifact-id: ${{ needs.scope.outputs.scope_artifact_id }}
+          harness: ${{ inputs.harness || vars.AI_HARNESS }}
+          opencode-model: ${{ inputs.opencode-model || vars.OPENCODE_MODEL_CODE_REVIEW || vars.OPENCODE_MODEL }}
+          instructions: ${{ inputs.instructions }}
+          base-skills-path: ${{ inputs.review-skill-source == 'base' && inputs.base-skills-path || '' }}
+          source-paths: ${{ inputs.dependency-source-paths }}
+          sources-artifact-id: ${{ needs.dependency-sources.outputs.artifact_id }}
+          sources-status: ${{ needs.dependency-sources.outputs.status }}
+
+      - name: Load secrets from AWS
+        if: ${{ steps.prepare.outputs.stale != 'true' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          map: ${{ inputs.secrets-map }}
+          keys: ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
+
+      - name: Run AI review of the part
+        id: review
+        if: ${{ steps.prepare.outputs.stale != 'true' }}
+        continue-on-error: true
+        uses: fbrissi/github-actions/actions/ai-harness@v3
+        with:
+          harness: ${{ inputs.harness || vars.AI_HARNESS }}
+          prompt: ${{ steps.prepare.outputs.prompt }}
+          instructions: ${{ steps.prepare.outputs.instructions }}
+          opencode-plugins: ""
+          opencode-model: ${{ inputs.opencode-model || vars.OPENCODE_MODEL_CODE_REVIEW || vars.OPENCODE_MODEL }}
+          opencode-variant: ${{ inputs.opencode-variant || vars.OPENCODE_VARIANT_CODE_REVIEW || vars.OPENCODE_VARIANT }}
+          claude-model: ${{ inputs.claude-model || vars.CLAUDE_MODEL_CODE_REVIEW || vars.CLAUDE_MODEL }}
+          claude-effort: ${{ inputs.claude-effort || vars.CLAUDE_EFFORT_CODE_REVIEW || vars.CLAUDE_EFFORT }}
+          rtk: ${{ vars.AI_RTK || 'true' }}
+          skills: review-changes
+          skills-ref: ${{ inputs.ai-skills-ref }}
+          skills-local-dir: ${{ steps.prepare.outputs.skills-dir }}
+          timeout-minutes: ${{ inputs.part-timeout-minutes }}
+          openai-api-key: ${{ secrets.OPEN_AI_TOKEN || env.OPEN_AI_TOKEN }}
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY }}
+          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN }}
+          github-token: ${{ github.token }}
+          github-outbox: ${{ needs.scope.outputs.mode == 'single' && format('{0}/ai-outbox', runner.temp) || '' }}
+          opened-files: "true"
+
+      - name: Clear secrets from AWS
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: |
+          {
+            echo 'ANTHROPIC_API_KEY='
+            echo 'CLAUDE_CODE_OAUTH_TOKEN='
+            echo 'OPEN_AI_TOKEN='
+          } >> "$GITHUB_ENV"
+
+      - name: Hand over the part result
+        if: ${{ steps.prepare.outputs.stale != 'true' }}
+        uses: fbrissi/github-actions/actions/review-parts@v3
+        with:
+          command: stage
+          part: ${{ matrix.part }}
+          prefix: ${{ needs.scope.outputs.prefix }}
+          outcome: ${{ steps.review.outcome }}
+          result-file: ${{ steps.prepare.outputs.result-file }}
+          output-file: ${{ steps.review.outputs.output-file }}
+          opened-files-file: ${{ steps.review.outputs.opened-files-file }}
+
+      - name: Collect the queued review
+        id: collect
+        if: ${{ needs.scope.outputs.mode == 'single' && steps.review.outcome == 'success' }}
+        uses: fbrissi/github-actions/actions/ai-publish@v3
+        with:
+          command: collect
+          artifact: code-review-part-${{ github.run_id }}-${{ github.run_attempt }}
+          outbox: ${{ runner.temp }}/ai-outbox
+          files: ${{ steps.review.outputs.output-file }}
+
+  # A script, in a job no agent ran in, compares the results with the scope.
+  check-coverage:
+    name: Check the Review Coverage
+    needs: [start-review, scope, review-part]
+    if: ${{ inputs.review-in-parts && !cancelled() && needs.scope.result == 'success' && needs.review-part.result != 'skipped' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER_CODE_REVIEW, '{') && fromJson(vars.CI_RUNNER_CODE_REVIEW) || vars.CI_RUNNER_CODE_REVIEW || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      pull-requests: read
+    timeout-minutes: 10
+    outputs:
+      stale: ${{ steps.coverage.outputs.stale }}
+      second_pass: ${{ steps.coverage.outputs.second-pass }}
+      consolidate: ${{ steps.coverage.outputs.consolidate }}
+    steps:
+      - name: Compare the reviewed files with the scope
+        id: coverage
+        uses: fbrissi/github-actions/actions/review-parts@v3
+        with:
+          command: coverage
+          github-token: ${{ github.token }}
+          pr-number: ${{ needs.start-review.outputs.pr_number }}
+          head-sha: ${{ needs.start-review.outputs.head_sha }}
+          mode: ${{ needs.scope.outputs.mode }}
+          prefix: ${{ needs.scope.outputs.prefix }}
+          scope-artifact-id: ${{ needs.scope.outputs.scope_artifact_id }}
+
+  review-missing:
+    name: Review Missing Files
+    needs: [start-review, scope, dependency-sources, check-coverage]
+    if: >-
+      ${{ inputs.review-in-parts && !cancelled() && needs.check-coverage.result == 'success' && needs.check-coverage.outputs.second_pass == 'true' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER_CODE_REVIEW, '{') && fromJson(vars.CI_RUNNER_CODE_REVIEW) || vars.CI_RUNNER_CODE_REVIEW || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      checks: read
+      contents: read
+      id-token: write
+      pull-requests: read
+    timeout-minutes: ${{ inputs.job-timeout-minutes }}
+    environment:
+      name: ${{ inputs.environment }}
+    steps:
+      # With app-role-to-assume, the apps role must trust an environment the agent's jobs never run in.
+      - name: Check the publish environment
+        if: ${{ inputs.app-role-to-assume != '' }}
+        env:
+          PUBLISH_ENVIRONMENT: ${{ inputs.publish-environment }}
+          AGENT_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          if [ -z "$PUBLISH_ENVIRONMENT" ] || [ "${PUBLISH_ENVIRONMENT,,}" = "${AGENT_ENVIRONMENT,,}" ]; then
+            echo '::error::With app-role-to-assume, publish-environment must be set and differ from environment: the role that reads the App keys must trust only an environment no job with the agent or pull request code runs in.'
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ needs.start-review.outputs.head_repository }}
+          ref: ${{ needs.start-review.outputs.head_sha }}
+          fetch-depth: 0
+
+      - name: Prepare the review
+        id: prepare
+        uses: fbrissi/github-actions/actions/review-parts@v3
+        with:
+          command: prepare
+          github-token: ${{ github.token }}
+          pr-number: ${{ needs.start-review.outputs.pr_number }}
+          head-sha: ${{ needs.start-review.outputs.head_sha }}
+          head-ref: ${{ needs.start-review.outputs.head_ref }}
+          base-ref: ${{ needs.start-review.outputs.base_ref }}
+          base-sha: ${{ needs.start-review.outputs.base_sha }}
+          agent: missing
+          part: missing
+          mode: ${{ needs.scope.outputs.mode }}
+          prefix: ${{ needs.scope.outputs.prefix }}
+          scope-artifact-id: ${{ needs.scope.outputs.scope_artifact_id }}
+          harness: ${{ inputs.harness || vars.AI_HARNESS }}
+          opencode-model: ${{ inputs.opencode-model || vars.OPENCODE_MODEL_CODE_REVIEW || vars.OPENCODE_MODEL }}
+          instructions: ${{ inputs.instructions }}
+          base-skills-path: ${{ inputs.review-skill-source == 'base' && inputs.base-skills-path || '' }}
+          source-paths: ${{ inputs.dependency-source-paths }}
+          sources-artifact-id: ${{ needs.dependency-sources.outputs.artifact_id }}
+          sources-status: ${{ needs.dependency-sources.outputs.status }}
+
+      - name: Load secrets from AWS
+        if: ${{ steps.prepare.outputs.stale != 'true' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          map: ${{ inputs.secrets-map }}
+          keys: ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
+
+      - name: Run AI review of the missing files
+        id: review
+        if: ${{ steps.prepare.outputs.stale != 'true' }}
+        continue-on-error: true
+        uses: fbrissi/github-actions/actions/ai-harness@v3
+        with:
+          harness: ${{ inputs.harness || vars.AI_HARNESS }}
+          prompt: ${{ steps.prepare.outputs.prompt }}
+          instructions: ${{ steps.prepare.outputs.instructions }}
+          opencode-plugins: ""
+          opencode-model: ${{ inputs.opencode-model || vars.OPENCODE_MODEL_CODE_REVIEW || vars.OPENCODE_MODEL }}
+          opencode-variant: ${{ inputs.opencode-variant || vars.OPENCODE_VARIANT_CODE_REVIEW || vars.OPENCODE_VARIANT }}
+          claude-model: ${{ inputs.claude-model || vars.CLAUDE_MODEL_CODE_REVIEW || vars.CLAUDE_MODEL }}
+          claude-effort: ${{ inputs.claude-effort || vars.CLAUDE_EFFORT_CODE_REVIEW || vars.CLAUDE_EFFORT }}
+          rtk: ${{ vars.AI_RTK || 'true' }}
+          skills: review-changes
+          skills-ref: ${{ inputs.ai-skills-ref }}
+          skills-local-dir: ${{ steps.prepare.outputs.skills-dir }}
+          timeout-minutes: ${{ inputs.part-timeout-minutes }}
+          openai-api-key: ${{ secrets.OPEN_AI_TOKEN || env.OPEN_AI_TOKEN }}
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY }}
+          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN }}
+          github-token: ${{ github.token }}
+          opened-files: "true"
+
+      - name: Clear secrets from AWS
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: |
+          {
+            echo 'ANTHROPIC_API_KEY='
+            echo 'CLAUDE_CODE_OAUTH_TOKEN='
+            echo 'OPEN_AI_TOKEN='
+          } >> "$GITHUB_ENV"
+
+      - name: Hand over the part result
+        if: ${{ steps.prepare.outputs.stale != 'true' }}
+        uses: fbrissi/github-actions/actions/review-parts@v3
+        with:
+          command: stage
+          part: missing
+          prefix: ${{ needs.scope.outputs.prefix }}
+          outcome: ${{ steps.review.outcome }}
+          result-file: ${{ steps.prepare.outputs.result-file }}
+          output-file: ${{ steps.review.outputs.output-file }}
+          opened-files-file: ${{ steps.review.outputs.opened-files-file }}
+
+  consolidate-review:
+    name: Conclude Code Review
+    needs: [start-review, scope, dependency-sources, check-coverage, review-missing]
+    if: >-
+      ${{ inputs.review-in-parts && !cancelled() && needs.check-coverage.result == 'success' && needs.check-coverage.outputs.consolidate == 'true' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER_CODE_REVIEW, '{') && fromJson(vars.CI_RUNNER_CODE_REVIEW) || vars.CI_RUNNER_CODE_REVIEW || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      checks: read
+      contents: read
+      id-token: write
+      pull-requests: read
+    timeout-minutes: ${{ inputs.job-timeout-minutes }}
+    environment:
+      name: ${{ inputs.environment }}
+    outputs:
+      stale: ${{ steps.prepare.outputs.stale }}
+      result_artifact: ${{ steps.collect.outcome == 'success' && format('code-review-result-{0}-{1}', github.run_id, github.run_attempt) || '' }}
+    steps:
+      # With app-role-to-assume, the apps role must trust an environment the agent's jobs never run in.
+      - name: Check the publish environment
+        if: ${{ inputs.app-role-to-assume != '' }}
+        env:
+          PUBLISH_ENVIRONMENT: ${{ inputs.publish-environment }}
+          AGENT_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          if [ -z "$PUBLISH_ENVIRONMENT" ] || [ "${PUBLISH_ENVIRONMENT,,}" = "${AGENT_ENVIRONMENT,,}" ]; then
+            echo '::error::With app-role-to-assume, publish-environment must be set and differ from environment: the role that reads the App keys must trust only an environment no job with the agent or pull request code runs in.'
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ needs.start-review.outputs.head_repository }}
+          ref: ${{ needs.start-review.outputs.head_sha }}
+          fetch-depth: 0
+
+      - name: Prepare the review
+        id: prepare
+        uses: fbrissi/github-actions/actions/review-parts@v3
+        with:
+          command: prepare
+          github-token: ${{ github.token }}
+          pr-number: ${{ needs.start-review.outputs.pr_number }}
+          head-sha: ${{ needs.start-review.outputs.head_sha }}
+          head-ref: ${{ needs.start-review.outputs.head_ref }}
+          base-ref: ${{ needs.start-review.outputs.base_ref }}
+          base-sha: ${{ needs.start-review.outputs.base_sha }}
+          agent: consolidate
+          mode: ${{ needs.scope.outputs.mode }}
+          prefix: ${{ needs.scope.outputs.prefix }}
+          scope-artifact-id: ${{ needs.scope.outputs.scope_artifact_id }}
+          harness: ${{ inputs.harness || vars.AI_HARNESS }}
+          opencode-model: ${{ inputs.opencode-model || vars.OPENCODE_MODEL_CODE_REVIEW || vars.OPENCODE_MODEL }}
+          instructions: ${{ inputs.instructions }}
+          base-skills-path: ${{ inputs.review-skill-source == 'base' && inputs.base-skills-path || '' }}
+          source-paths: ${{ inputs.dependency-source-paths }}
+          sources-artifact-id: ${{ needs.dependency-sources.outputs.artifact_id }}
+          sources-status: ${{ needs.dependency-sources.outputs.status }}
+
+      - name: Load secrets from AWS
+        if: ${{ steps.prepare.outputs.stale != 'true' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          map: ${{ inputs.secrets-map }}
+          keys: ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
+
+      - name: Run AI consolidation
+        id: review
+        if: ${{ steps.prepare.outputs.stale != 'true' }}
+        uses: fbrissi/github-actions/actions/ai-harness@v3
+        with:
+          harness: ${{ inputs.harness || vars.AI_HARNESS }}
+          prompt: ${{ steps.prepare.outputs.prompt }}
+          instructions: ${{ steps.prepare.outputs.instructions }}
+          opencode-plugins: ""
+          opencode-model: ${{ inputs.opencode-model || vars.OPENCODE_MODEL_CODE_REVIEW || vars.OPENCODE_MODEL }}
+          opencode-variant: ${{ inputs.opencode-variant || vars.OPENCODE_VARIANT_CODE_REVIEW || vars.OPENCODE_VARIANT }}
+          claude-model: ${{ inputs.claude-model || vars.CLAUDE_MODEL_CODE_REVIEW || vars.CLAUDE_MODEL }}
+          claude-effort: ${{ inputs.claude-effort || vars.CLAUDE_EFFORT_CODE_REVIEW || vars.CLAUDE_EFFORT }}
+          rtk: ${{ vars.AI_RTK || 'true' }}
+          skills: review-changes
+          skills-ref: ${{ inputs.ai-skills-ref }}
+          skills-local-dir: ${{ steps.prepare.outputs.skills-dir }}
+          timeout-minutes: ${{ inputs.timeout-minutes }}
+          openai-api-key: ${{ secrets.OPEN_AI_TOKEN || env.OPEN_AI_TOKEN }}
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY || env.ANTHROPIC_API_KEY }}
+          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN }}
+          github-token: ${{ github.token }}
+          github-outbox: ${{ runner.temp }}/ai-outbox
+
+      - name: Clear secrets from AWS
+        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        run: |
+          {
+            echo 'ANTHROPIC_API_KEY='
+            echo 'CLAUDE_CODE_OAUTH_TOKEN='
+            echo 'OPEN_AI_TOKEN='
+          } >> "$GITHUB_ENV"
+
+      - name: Collect the queued review
+        id: collect
+        if: ${{ steps.prepare.outputs.stale != 'true' }}
+        uses: fbrissi/github-actions/actions/ai-publish@v3
+        with:
+          command: collect
+          artifact: code-review-result-${{ github.run_id }}-${{ github.run_attempt }}
+          outbox: ${{ runner.temp }}/ai-outbox
+          files: ${{ steps.review.outputs.output-file }}
+
   # With app-role-to-assume: the only job that reads the App key for the review. It never checks out or runs the pull
   # request or the agent: it validates the review the agent queued and publishes it on the reviewed head.
   publish-review:
     name: Publish Code Review
-    needs: [start-review, review]
-    if: ${{ inputs.app-role-to-assume != '' && needs.review.result == 'success' }}
+    needs: [start-review, review, scope, review-part, check-coverage, consolidate-review]
+    # With review-in-parts, one agent concluded the review: the only one of a single part, or the consolidating one.
+    if: >-
+      ${{ !cancelled() && (!inputs.review-in-parts && inputs.app-role-to-assume != '' && needs.review.result == 'success'
+      || inputs.review-in-parts && needs.check-coverage.result == 'success' && needs.check-coverage.outputs.stale != 'true'
+      && (needs.check-coverage.outputs.consolidate == 'false' && needs.review-part.outputs.result_artifact != '' || needs.consolidate-review.result == 'success' && needs.consolidate-review.outputs.stale != 'true')) }}
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER_CODE_REVIEW, '{') && fromJson(vars.CI_RUNNER_CODE_REVIEW) || vars.CI_RUNNER_CODE_REVIEW || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       id-token: write
     timeout-minutes: 10
+    # With review-in-parts only. The verdict is also the last line of `files/ai-harness-output` in the published result.
+    outputs:
+      stale: ${{ steps.conclude.outputs.stale == 'true' || steps.moved.outputs.stale == 'true' }}
+      verdict: ${{ steps.conclude.outputs.verdict }}
+      record: ${{ steps.conclude.outputs.record }}
     environment:
       name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || inputs.app-role-to-assume == '' && inputs.environment || '' }}
     steps:
@@ -810,6 +1486,22 @@ jobs:
           permission-issues: read
           permission-pull-requests: write
 
+      # Checks the coverage again from the results themselves, so nothing an agent's job did decides what is published.
+      - name: Decide what may be published
+        id: conclude
+        if: ${{ inputs.review-in-parts }}
+        uses: fbrissi/github-actions/actions/review-parts@v3
+        with:
+          command: conclude
+          github-token: ${{ steps.app-token.outputs.token }}
+          app-private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
+          pr-number: ${{ needs.start-review.outputs.pr_number }}
+          head-sha: ${{ needs.start-review.outputs.head_sha }}
+          prefix: ${{ needs.scope.outputs.prefix }}
+          scope-artifact-id: ${{ needs.scope.outputs.scope_artifact_id }}
+          agent-artifact: ${{ needs.check-coverage.outputs.consolidate == 'true' && needs.consolidate-review.outputs.result_artifact || needs.review-part.outputs.result_artifact }}
+          artifact: code-review-final-${{ github.run_id }}-${{ github.run_attempt }}
+
       - name: Clear secrets from AWS
         if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
@@ -818,10 +1510,11 @@ jobs:
       # edited comment must also be the App's own (ai-publish checks both with the token before it sends anything).
       - name: Publish the review
         id: publish
+        if: ${{ steps.conclude.outputs.stale != 'true' }}
         uses: fbrissi/github-actions/actions/ai-publish@v3
         with:
           command: publish
-          artifact: code-review-result-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact: code-review-${{ inputs.review-in-parts && 'final' || 'result' }}-${{ github.run_id }}-${{ github.run_attempt }}
           github-token: ${{ steps.app-token.outputs.token }}
           app-slug: ${{ steps.app-token.outputs.app-slug }}
           pr-number: ${{ needs.start-review.outputs.pr_number }}
@@ -833,19 +1526,34 @@ jobs:
             PATCH repos/{repo}/issues/comments/{id}
             POST graphql mutation=resolveReviewThread,addPullRequestReviewThreadReply
 
+      # The head can still move between the check above and the publish, which then sends nothing.
+      - name: Check whether the head moved
+        id: moved
+        if: ${{ failure() && inputs.review-in-parts && steps.publish.outcome == 'failure' }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_NUMBER: ${{ needs.start-review.outputs.pr_number }}
+          HEAD_SHA: ${{ needs.start-review.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          head="$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" | jq -r '.head.sha')"
+          if [ -n "$head" ] && [ "$head" != "$HEAD_SHA" ]; then echo 'stale=true' >> "$GITHUB_OUTPUT"; fi
+
       - name: Setup GitHub CLI
+        if: ${{ steps.conclude.outputs.stale != 'true' }}
         uses: fbrissi/github-actions/actions/setup-gh@v3
         with:
           min-version: 2.48.0
 
       - name: Verify published review
+        if: ${{ steps.conclude.outputs.stale != 'true' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          HARNESS: ${{ needs.review.outputs.harness }}
+          HARNESS: ${{ needs.review.outputs.harness || inputs.harness || vars.AI_HARNESS || 'claude' }}
           OUTPUT_FILE: ${{ steps.publish.outputs.dir }}/files/ai-harness-output
           PR_NUMBER: ${{ needs.start-review.outputs.pr_number }}
           HEAD_SHA: ${{ needs.start-review.outputs.head_sha }}
-          REVIEW_STARTED_AT: ${{ needs.review.outputs.started_at }}
+          REVIEW_STARTED_AT: ${{ needs.review.outputs.started_at || needs.scope.outputs.started_at }}
         run: |
           set -euo pipefail
           touch "$OUTPUT_FILE"
@@ -878,7 +1586,7 @@ jobs:
 
   finish-review:
     name: Finish Code Review
-    needs: [start-review, review, publish-review]
+    needs: [start-review, review, scope, check-coverage, consolidate-review, publish-review]
     if: ${{ always() && !cancelled() && needs.start-review.result == 'success' }}
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER_CODE_REVIEW, '{') && fromJson(vars.CI_RUNNER_CODE_REVIEW) || vars.CI_RUNNER_CODE_REVIEW || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
@@ -888,7 +1596,10 @@ jobs:
       name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || '' }}
     # With app-role-to-assume, the review counts only once publish-review published it.
     env:
-      REVIEW_RESULT: ${{ needs.review.result == 'success' && (inputs.app-role-to-assume == '' || needs.publish-review.result == 'success') && 'success' || 'failure' }}
+      REVIEW_RESULT: ${{ (inputs.review-in-parts || needs.review.result == 'success') && (!inputs.review-in-parts && inputs.app-role-to-assume == '' || needs.publish-review.result == 'success') && 'success' || 'failure' }}
+      # With review-in-parts: the head moved during the review, so the result was discarded and nothing else starts.
+      REVIEW_STALE: ${{ needs.check-coverage.outputs.stale == 'true' || needs.consolidate-review.outputs.stale == 'true' || needs.publish-review.outputs.stale == 'true' }}
+      REVIEW_PERSON: ${{ needs.scope.outputs.reason }}
     steps:
       # With app-role-to-assume, the apps role must trust an environment the agent's jobs never run in.
       - name: Check the publish environment
@@ -906,10 +1617,13 @@ jobs:
         env:
           CHECK_RUN_ID: ${{ needs.start-review.outputs.check_run_id }}
           CHECK_NAME: ${{ inputs.check-name }}
+          REVIEW_RECORD: ${{ needs.publish-review.outputs.record }}
         with:
           script: |
-            const conclusion = process.env.REVIEW_RESULT === 'success' ? 'success' : 'failure';
+            const stale = process.env.REVIEW_STALE === 'true';
+            const conclusion = stale ? 'cancelled' : process.env.REVIEW_RESULT === 'success' ? 'success' : 'failure';
             const checkName = process.env.CHECK_NAME;
+            const failure = process.env.REVIEW_PERSON || 'The AI harness failed before completing the pull request review.';
 
             await github.rest.checks.update({
               owner: context.repo.owner,
@@ -919,15 +1633,16 @@ jobs:
               conclusion,
               completed_at: new Date().toISOString(),
               output: {
-                title: conclusion === 'success' ? `${checkName} completed` : `${checkName} failed`,
+                title: conclusion === 'success' ? `${checkName} completed` : stale ? `${checkName} discarded` : `${checkName} failed`,
                 summary: conclusion === 'success'
                   ? 'The AI harness completed the pull request review.'
-                  : 'The AI harness failed before completing the pull request review.',
+                  : stale ? 'The pull request got new commits during the review, so its result was discarded.' : failure,
+                ...(conclusion === 'success' && process.env.REVIEW_RECORD ? { text: process.env.REVIEW_RECORD } : {}),
               },
             });
 
       - name: Load secrets from AWS
-        if: ${{ success() && (env.REVIEW_RESULT != 'success') && (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
+        if: ${{ success() && (env.REVIEW_RESULT != 'success' && env.REVIEW_STALE != 'true') && (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
         uses: fbrissi/github-actions/actions/aws-secrets@v3
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
@@ -939,7 +1654,7 @@ jobs:
       # Nothing reruns a failed review on its own, and the join waits for it, so the requester is told how to resume it.
       - name: Generate GitHub App token
         id: app-token
-        if: ${{ env.REVIEW_RESULT != 'success' }}
+        if: ${{ env.REVIEW_RESULT != 'success' && env.REVIEW_STALE != 'true' }}
         continue-on-error: true
         uses: actions/create-github-app-token@v3
         with:
@@ -961,8 +1676,8 @@ jobs:
           github-token: ${{ steps.app-token.outputs.token }}
           task: code-review
           pr: ${{ needs.start-review.outputs.pr_number }}
-          marker: "<!-- code-review failed head=${{ needs.start-review.outputs.head_sha }} -->"
+          marker: "<!-- code-review ${{ env.REVIEW_PERSON != '' && 'person' || 'failed' }} head=${{ needs.start-review.outputs.head_sha }} -->"
           blocker: >-
-            The code review of this commit failed before it finished (a harness, model, or API error; see the run linked
+            ${{ env.REVIEW_PERSON || 'The code review of this commit failed before it finished (a harness, model, or API error; see the run linked
             below), so the review and QA cannot be joined. Fix the cause if it is not transient, then resume to review
-            again.
+            again.' }}

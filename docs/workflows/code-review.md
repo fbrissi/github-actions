@@ -78,6 +78,61 @@ Harness and model settings come from the [variables](../configuration.md#variabl
 `environment`) unless the matching input is set. The dispatching job needs `actions: write`. Do not add a `concurrency` group to the caller: the reusable workflow
 already cancels an older review of the same pull request.
 
+## Review in parts
+
+One agent that reads a large pull request may miss files. With `review-in-parts: true`, a script decides what must be
+reviewed, splits it into parts, and checks that every file was covered. It is off by default, and without it nothing
+changes. The caller grants the same permissions either way.
+
+```yaml
+    with:
+      pr-number: ${{ inputs.pr_number }}
+      review-in-parts: true
+      app-role-to-assume: arn:aws:iam::123456789012:role/apps # only when the secrets come from AWS
+```
+
+| Job | What it does | Agent | Credentials |
+|---|---|---|---|
+| Read the Last Complete Review | Checks the settings and reads the signed record of the last complete review. | no | App key |
+| Plan the Review | [`review-scope`](../../actions/review-scope/README.md) lists and splits the files. | no | none |
+| Fetch Dependency Sources | Runs `install-command` and packs `dependency-source-paths` as plain data. | no | none |
+| Review Part | Reviews the files of one part, at most `max-parallel-parts` at a time. | one per part | model |
+| Check the Review Coverage | Compares the valid part results with the list. | no | none |
+| Review Missing Files | Reviews only what is missing, once. | at most one | model |
+| Conclude Code Review | Checks the interaction between the parts and queues one review. | one | model |
+| Publish Code Review | Checks the coverage again, then publishes one review and signs its record. | no | App key |
+
+- **Small pull requests.** With one part, the agent that reviews it also concludes: one agent run, as without the input.
+  Several parts take one run each plus one to conclude, and one more only when files are missing. With the default limit
+  of 12 parts that is at most 14 runs. Each run also reads the shared context again, so the cost grows a little faster
+  than the number of parts.
+- **Time.** Parts run in groups of `max-parallel-parts`, each run up to `part-timeout-minutes`. At the defaults, 12 parts
+  are three groups: up to 45 minutes, plus 15 for missing files and 25 to conclude.
+- **Coverage.** A file counts when a valid result of the part it was assigned to lists it. A failed run or an invalid
+  result covers nothing. Files still missing after the second pass make the review `partial`: it is published as a
+  comment with a `Not covered:` line, never as an approval. When the harness reports which files it opened, a file that
+  was listed but not opened also gets the second pass; after it, that is only a warning in the job summary.
+- **New commits during the review.** The result is discarded, nothing is published, no other agent starts, and the check
+  run ends as `cancelled`.
+- **A person decides** when there are more parts than the limit, or when the pull request changes no file. No agent
+  starts, the check run fails, and the handoff comment says why. `maxParts` is in
+  [the scope configuration](../../actions/review-scope/README.md#project-configuration) of the base branch.
+- **After a new push,** files unchanged since the last complete review are left out. Its record is kept in the check run,
+  signed with a key derived from the App key, so another workflow cannot forge one. Only a review that covered every file
+  leaves a record. A rotated App key makes the next review read everything once.
+- **Verdict.** The agent that concludes ends with `review-verdict: approve`, `changes`, or `partial`. A review that
+  contradicts it is not published. The `verdict` output of the publish job and the last line of the published
+  `ai-harness-output` hold the final one, after the coverage check.
+
+Limits:
+
+- It needs a `review-changes` skill with part mode, from `ai-skills` or `base`; `prompt`, `opencode-command`,
+  `opencode-plugins`, `node-cache`, and `save-dependency-cache` do not apply.
+- With AWS secrets it refuses to run without `app-role-to-assume`: a single role would let every part read the App key.
+- A release pull request is reviewed in full: approvals of its source pull requests are not used yet.
+- Without `app-role-to-assume`, an `AGENT_APP_PRIVATE_KEY` stored only in `environment` publishes the review, but, as
+  without parts, is not available to the job that writes the handoff comment.
+
 ## Dependency sources
 
 The reviewer judges a call into a package better when it can read that package. `install-command` puts the sources on
@@ -137,7 +192,16 @@ A repository with several ecosystems joins the commands and lists every path:
 
 ### What the install can reach
 
-The install runs in the review job, on the pull request's checkout. It is **not** isolated from the rest of the job:
+With [`review-in-parts`](#review-in-parts), the install has a job of its own without secrets, environment, OIDC token, or
+stored git credential. The agents get its directories as plain files, without links or execute permission, outside the
+checkout; a pack with any other entry is refused. What remains exposed:
+
+- The job's `GITHUB_TOKEN`, which only reads contents, and the runner's own token, which can write artifacts and caches
+  of the run, are in the memory of the runner.
+- On a self-hosted runner that is not ephemeral, the install shares the machine with later jobs.
+- The text of a dependency can still try to mislead the agent that reads it.
+
+Without it, the install runs in the review job, on the pull request's checkout. It is **not** isolated from the rest of the job:
 
 - Its environment has no secrets and no OIDC token request variables, and the review App key and token are loaded
   only after it. With `install-policy: optional`, variables and `PATH` entries it sets do not reach later steps.
@@ -172,6 +236,9 @@ reviews the fork in a job with the model credentials, so review only pull reques
 | `review-skill-source` | `ai-skills` | `ai-skills` (at `ai-skills-ref`), `base` (the PR base commit, for the skills repository itself), or `none`. |
 | `ai-skills-ref` | `v1` | `fbrissi/ai-skills` tag or SHA used with `ai-skills`. |
 | `base-skills-path` | `.rulesync/skills` | Skills directory read from the base commit with `base`. |
+| `review-in-parts` | `false` | Reviews in parts with a scripted coverage check. See [Review in parts](#review-in-parts). |
+| `max-parallel-parts` | `4` | With `review-in-parts`, how many parts are reviewed at the same time. |
+| `part-timeout-minutes` | `15` | With `review-in-parts`, harness run timeout of one part and of the second pass. `timeout-minutes` limits the concluding run. |
 | `check-name` | `Code Review` | Check run name. |
 | `environment` | `code-review` | Environment of the review job; its secrets are visible to the job. |
 | `runs-on` | `CI_RUNNER_CODE_REVIEW`, then `CI_RUNNER`, then `ubuntu-latest` | Runner label of every job, or a JSON `runs-on` value (`{"group":"..."}`). |

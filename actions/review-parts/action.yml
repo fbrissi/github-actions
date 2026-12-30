@@ -1,0 +1,313 @@
+name: Review Parts
+description: >-
+  The scripted side of code-review.yml with `review-in-parts`: reads and signs the record of the last complete review,
+  plans who reviews what, hands dependency sources over as data, builds the prompt of each agent, compares what the
+  agents reviewed with the scope, and decides what may be published. No command runs pull request code.
+author: Filipe Bojikian Rissi
+
+inputs:
+  command:
+    description: "`read-record`, `fetch`, `plan`, `pack-sources`, `prepare`, `stage`, `coverage`, or `conclude`."
+    required: true
+  github-token:
+    description: "`read-record`, `prepare`, `coverage`, `conclude`: token that reads the pull request (and the check runs for `read-record`)."
+    required: false
+    default: ""
+  app-private-key:
+    description: "`read-record`, `conclude`: private key of the review App, which signs the review record. Only for jobs that never run an agent or pull request code."
+    required: false
+    default: ""
+  pr-number:
+    description: Pull request number.
+    required: false
+    default: ""
+  head-sha:
+    description: Head commit under review. When the pull request has another head, the `stale` output is `true` and nothing else is done.
+    required: false
+    default: ""
+  head-ref:
+    description: "`fetch`, `prepare`: head branch name."
+    required: false
+    default: ""
+  base-ref:
+    description: "`fetch`, `prepare`: base branch name."
+    required: false
+    default: ""
+  base-sha:
+    description: "`fetch`, `prepare`: base commit."
+    required: false
+    default: ""
+  check-name:
+    description: "`read-record`: name of the check run that holds the record."
+    required: false
+    default: Code Review
+  record:
+    description: "`fetch`: the `record` output of `read-record`."
+    required: false
+    default: ""
+  scope-path:
+    description: "`plan`: `scope-path` of review-scope."
+    required: false
+    default: ""
+  record-path:
+    description: "`plan`: `record-path` of review-scope."
+    required: false
+    default: ""
+  mode:
+    description: "`prepare`, `coverage`: the `mode` output of `plan`."
+    required: false
+    default: ""
+  prefix:
+    description: "`prepare`, `stage`, `coverage`, `conclude`: the `prefix` output of `plan`, which starts the name of every part result."
+    required: false
+    default: ""
+  scope-artifact-id:
+    description: "`prepare`, `coverage`, `conclude`: the `scope-artifact-id` output of `plan`."
+    required: false
+    default: ""
+  agent:
+    description: "`prepare`: `part`, `missing` (the second pass), or `consolidate`."
+    required: false
+    default: part
+  part:
+    description: "`prepare`, `stage`: part id; `missing` for the second pass."
+    required: false
+    default: ""
+  harness:
+    description: "`prepare`: harness of the agent."
+    required: false
+    default: ""
+  opencode-model:
+    description: "`prepare`: model of the `opencode` harness, which needs one."
+    required: false
+    default: ""
+  instructions:
+    description: "`prepare`: per-run instructions of the caller."
+    required: false
+    default: ""
+  base-skills-path:
+    description: "`prepare`: skills directory read from the base commit. Empty extracts none."
+    required: false
+    default: ""
+  source-paths:
+    description: "`pack-sources`, `prepare`: directories with dependency sources, one per line, relative to the checkout or starting with `~/`."
+    required: false
+    default: ""
+  sources-artifact-id:
+    description: "`prepare`: the `sources-artifact-id` output of `pack-sources`. Empty when there are no sources."
+    required: false
+    default: ""
+  sources-status:
+    description: "`prepare`: `installed`, `cached`, `fork`, `none`, or `failed`."
+    required: false
+    default: ""
+  outcome:
+    description: "`stage`: outcome of the harness step."
+    required: false
+    default: ""
+  result-file:
+    description: "`stage`: the `result-file` output of `prepare`."
+    required: false
+    default: ""
+  output-file:
+    description: "`stage`: output file of the harness."
+    required: false
+    default: ""
+  opened-files-file:
+    description: "`stage`: opened files file of the harness."
+    required: false
+    default: ""
+  agent-artifact:
+    description: "`conclude`: artifact `ai-publish` `collect` uploaded for the agent that concluded the review."
+    required: false
+    default: ""
+  artifact:
+    description: "`conclude`: name of the artifact with what may be published, for `ai-publish` `publish`."
+    required: false
+    default: ""
+
+outputs:
+  stale:
+    description: "`true` when the pull request has another head: discard the review and start nothing else."
+    value: ${{ steps.run.outputs.stale }}
+  record:
+    description: "`read-record`: the record of the last complete review (JSON), or empty. `conclude`: the signed text for the check run, or empty."
+    value: ${{ steps.run.outputs.record }}
+  previous-review-path:
+    description: "`fetch`: file with the record, for review-scope."
+    value: ${{ steps.run.outputs.previous-review-path }}
+  mode:
+    description: "`plan`: `single`, `parts`, or `person`."
+    value: ${{ steps.run.outputs.mode }}
+  reason:
+    description: "`plan`: why a person has to decide, with `person`."
+    value: ${{ steps.run.outputs.reason }}
+  parts:
+    description: "`plan`: JSON array of the part ids, for a job matrix."
+    value: ${{ steps.run.outputs.parts }}
+  prefix:
+    description: "`plan`: start of the name of every part result."
+    value: ${{ steps.run.outputs.prefix }}
+  started-at:
+    description: "`plan`: when the review started."
+    value: ${{ steps.run.outputs.started-at }}
+  scope-artifact-id:
+    description: "`plan`: artifact with the scope and its record."
+    value: ${{ steps.upload-scope.outputs.artifact-id }}
+  sources-artifact-id:
+    description: "`pack-sources`: artifact with the sources."
+    value: ${{ steps.upload-sources.outputs.artifact-id }}
+  prompt:
+    description: "`prepare`: prompt of the agent."
+    value: ${{ steps.run.outputs.prompt }}
+  instructions:
+    description: "`prepare`: instructions of the agent."
+    value: ${{ steps.run.outputs.instructions }}
+  result-file:
+    description: "`prepare`: file the agent writes its part result to."
+    value: ${{ steps.run.outputs.result-file }}
+  skills-dir:
+    description: "`prepare`: skills directory of the base commit, with `base-skills-path`."
+    value: ${{ steps.run.outputs.skills-dir }}
+  second-pass:
+    description: "`coverage`: `true` when files need one more pass."
+    value: ${{ steps.run.outputs.second-pass }}
+  consolidate:
+    description: "`coverage`: `true` when a consolidating agent must conclude the review."
+    value: ${{ steps.run.outputs.consolidate }}
+  verdict:
+    description: "`conclude`: `approve`, `changes`, or `partial`, after the coverage check."
+    value: ${{ steps.run.outputs.verdict }}
+
+runs:
+  using: composite
+  steps:
+    - name: Prepare the directory
+      id: dir
+      shell: bash
+      run: |
+        set -euo pipefail
+        dir="$RUNNER_TEMP/review-parts"
+        rm -rf "$dir"
+        mkdir -p "$dir"
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
+        if command -v node >/dev/null 2>&1; then
+          echo 'setup=false' >> "$GITHUB_OUTPUT"
+        else
+          echo 'setup=true' >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Setup Node
+      if: ${{ steps.dir.outputs.setup == 'true' }}
+      uses: actions/setup-node@v7
+      with:
+        node-version: 24
+
+    - name: Download the scope
+      if: ${{ inputs.scope-artifact-id != '' }}
+      uses: actions/download-artifact@v8
+      with:
+        artifact-ids: ${{ inputs.scope-artifact-id }}
+        path: ${{ steps.dir.outputs.dir }}/scope
+
+    # Untrusted data: prepare checks every entry before it writes a file.
+    - name: Download the dependency sources
+      if: ${{ inputs.command == 'prepare' && inputs.sources-artifact-id != '' }}
+      continue-on-error: true
+      uses: actions/download-artifact@v8
+      with:
+        artifact-ids: ${{ inputs.sources-artifact-id }}
+        path: ${{ steps.dir.outputs.dir }}/sources-pack
+
+    - name: Download the part results
+      if: ${{ inputs.command == 'coverage' || inputs.command == 'conclude' || inputs.command == 'prepare' && inputs.agent != 'part' }}
+      uses: actions/download-artifact@v8
+      with:
+        pattern: ${{ inputs.prefix }}*
+        path: ${{ steps.dir.outputs.dir }}/parts
+
+    - name: Download the agent result
+      if: ${{ inputs.command == 'conclude' }}
+      uses: actions/download-artifact@v8
+      with:
+        name: ${{ inputs.agent-artifact }}
+        path: ${{ steps.dir.outputs.dir }}/agent
+
+    - name: Run ${{ inputs.command }}
+      id: run
+      shell: bash
+      env:
+        COMMAND: ${{ inputs.command }}
+        DIRECTORY: ${{ steps.dir.outputs.dir }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        APP_PRIVATE_KEY: ${{ inputs.app-private-key }}
+        PR_NUMBER: ${{ inputs.pr-number }}
+        HEAD_SHA: ${{ inputs.head-sha }}
+        HEAD_REF: ${{ inputs.head-ref }}
+        BASE_REF: ${{ inputs.base-ref }}
+        BASE_SHA: ${{ inputs.base-sha }}
+        CHECK_NAME: ${{ inputs.check-name }}
+        RECORD: ${{ inputs.record }}
+        SCOPE_PATH: ${{ inputs.scope-path }}
+        RECORD_PATH: ${{ inputs.record-path }}
+        MODE: ${{ inputs.mode }}
+        PREFIX: ${{ inputs.prefix }}
+        AGENT: ${{ inputs.agent }}
+        PART: ${{ inputs.part }}
+        HARNESS: ${{ inputs.harness }}
+        OPENCODE_MODEL: ${{ inputs.opencode-model }}
+        INSTRUCTIONS: ${{ inputs.instructions }}
+        BASE_SKILLS_PATH: ${{ inputs.base-skills-path }}
+        SOURCE_PATHS: ${{ inputs.source-paths }}
+        SOURCES_STATUS: ${{ inputs.sources-status }}
+        OUTCOME: ${{ inputs.outcome }}
+        RESULT_FILE: ${{ inputs.result-file }}
+        OUTPUT_FILE: ${{ inputs.output-file }}
+        OPENED_FILES_FILE: ${{ inputs.opened-files-file }}
+      run: node "$GITHUB_ACTION_PATH/main.mjs"
+
+    - name: Upload the scope
+      id: upload-scope
+      if: ${{ inputs.command == 'plan' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: review-scope-${{ github.run_id }}-${{ github.run_attempt }}
+        path: |
+          ${{ steps.dir.outputs.dir }}/scope.json
+          ${{ steps.dir.outputs.dir }}/record.json
+        if-no-files-found: error
+        retention-days: 1
+
+    - name: Upload the dependency sources
+      id: upload-sources
+      if: ${{ inputs.command == 'pack-sources' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: review-sources-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ steps.dir.outputs.dir }}/sources
+        compression-level: 0
+        if-no-files-found: error
+        retention-days: 1
+
+    - name: Upload the part result
+      if: ${{ inputs.command == 'stage' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.prefix }}${{ inputs.part }}
+        path: ${{ steps.dir.outputs.dir }}
+        overwrite: true
+        if-no-files-found: error
+        retention-days: 1
+
+    - name: Upload what may be published
+      if: ${{ inputs.command == 'conclude' && steps.run.outputs.stale != 'true' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ steps.dir.outputs.dir }}/final
+        if-no-files-found: error
+        retention-days: 1
+
+branding:
+  icon: git-pull-request
+  color: purple
