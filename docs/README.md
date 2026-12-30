@@ -64,3 +64,4 @@ Reference for the reusable workflows and composite actions of this repository. S
 | `terraform-run` | [README](../actions/terraform-run/README.md) |
 | `terraform-cloud-wait` | [README](../actions/terraform-cloud-wait/README.md) |
 | `terraform-permissions` | [README](../actions/terraform-permissions/README.md) |
+| `workflow-permissions` | [README](../actions/workflow-permissions/README.md) |

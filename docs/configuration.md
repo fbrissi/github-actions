@@ -100,7 +100,8 @@ and its follow-up job and the pause check keeps `CI_RUNNER`. Workflows that are 
 Reusable workflows can only use the permissions the calling job grants. Set `permissions: {}` at the top of callers
 and grant per job. Since v3, every workflow that takes secrets has jobs that request `id-token: write` (for
 [Secrets from AWS Secrets Manager](#secrets-from-aws-secrets-manager)), so the caller job must grant it even when it
-keeps passing GitHub secrets; GitHub refuses to start the run otherwise:
+keeps passing GitHub secrets; GitHub refuses to start the run otherwise. The
+[`workflow-permissions`](../actions/workflow-permissions/README.md) action checks your callers for this in CI:
 
 | Workflow | Caller job permissions |
 |---|---|

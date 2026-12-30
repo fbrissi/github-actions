@@ -54,6 +54,7 @@ delivery, issue, dependency, social content, and release flows is in [docs/flows
 | [`terraform-run`](actions/terraform-run/README.md) | Composite action | Plans, applies a saved plan, or unlocks one root with an S3 backend after assuming an AWS role through OIDC. |
 | [`terraform-cloud-wait`](actions/terraform-cloud-wait/README.md) | Composite action | Waits for the HCP Terraform apply of a commit. |
 | [`terraform-permissions`](actions/terraform-permissions/README.md) | Composite action | Checks a Cloudflare permission manifest and the real token. |
+| [`workflow-permissions`](actions/workflow-permissions/README.md) | Composite action | Fails when a job grants a reusable workflow less than its jobs request, through nested workflows; GitHub would refuse the whole run without a word on the pull request. |
 | [`actions-runner`](images/actions-runner/README.md) | Container image | Public self-hosted runner image for ARC scale sets with the common CI tools preinstalled and pinned. |
 
 How the pieces fit: each caller in your repository calls one reusable workflow, which runs the composite actions. Dashed arrows are `workflow_dispatch` events that start the next run.
