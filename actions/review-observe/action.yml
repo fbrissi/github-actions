@@ -1,0 +1,182 @@
+name: Review Observe
+description: >-
+  Records what the v4 review rules would decide next to what a v3 gate decided, without acting on it. It only reads
+  GitHub, has a time limit, and never fails. Every record is an artifact of the run; `report.mjs` collects them.
+author: Filipe Bojikian Rissi
+
+inputs:
+  command:
+    description: "`gate` (after a pr-gate command), `agent` (after an agent run of the code review), `coverage` (after review-parts `conclude`), `review` (when the code review ended), or `fix` (after pr-gate `fix-record`)."
+    required: true
+  github-token:
+    description: "`gate`: token that reads the pull request. What it cannot read is recorded as unknown."
+    required: false
+    default: ${{ github.token }}
+  decision-file:
+    description: "`gate`: the `decision-file` of the pr-gate step."
+    required: false
+    default: ""
+  review-workflow:
+    description: "`gate`: file name of the code review caller, when the gate has no such input or another value. Empty uses the gate's."
+    required: false
+    default: ""
+  review-check-name:
+    description: "`gate`: check run name of the code review, when the gate has no such input or another value. Empty uses the gate's."
+    required: false
+    default: ""
+  pr-number:
+    description: "`agent`, `review`, `fix`: pull request number."
+    required: false
+    default: ""
+  head-sha:
+    description: "`agent`, `review`, `fix`: head commit that was reviewed, or that the fix pass started from."
+    required: false
+    default: ""
+  base-sha:
+    description: "`agent`: base commit, for the size of the change."
+    required: false
+    default: ""
+  role:
+    description: "`agent`: `review`, `part`, `missing`, or `consolidate`."
+    required: false
+    default: review
+  part:
+    description: "`agent`: id of the part."
+    required: false
+    default: ""
+  harness:
+    description: "`agent`: the harness that ran."
+    required: false
+    default: ""
+  outcome:
+    description: "`agent`, `fix`: outcome of the harness step."
+    required: false
+    default: ""
+  output-file:
+    description: "`agent`, `fix`: output file of the harness. Only the verdict, and whether every finding is settled, leave it."
+    required: false
+    default: ""
+  usage-file:
+    description: "`agent`: the `usage-file` of the harness step."
+    required: false
+    default: ""
+  prefix:
+    description: "`coverage`: the `prefix` output of review-parts `plan`."
+    required: false
+    default: ""
+  kind:
+    description: "`fix`: the `kind` output of `fix-gate`; a `conflict` round is not recorded."
+    required: false
+    default: ""
+  result:
+    description: "`review`: `success` when the review succeeded."
+    required: false
+    default: ""
+  stale:
+    description: "`review`: `true` when the head moved and the review was discarded."
+    required: false
+    default: ""
+  verdict:
+    description: "`review`: verdict of the review, or empty."
+    required: false
+    default: ""
+  causes:
+    description: "`review`: the `causes` output of `agent` or `coverage`."
+    required: false
+    default: ""
+  in-parts:
+    description: "`review`: `true` with `review-in-parts`."
+    required: false
+    default: ""
+  mode:
+    description: "`review`: the `mode` output of review-parts `plan`."
+    required: false
+    default: ""
+  parts:
+    description: "`review`: the `parts` output of review-parts `plan`."
+    required: false
+    default: ""
+  started-at:
+    description: "`review`: when the review started."
+    required: false
+    default: ""
+
+outputs:
+  verdict:
+    description: "`agent`: `approve`, `changes`, `partial`, or empty."
+    value: ${{ steps.run.outputs.verdict }}
+  causes:
+    description: "`agent`, `coverage`: words that say why the review is partial or has no verdict."
+    value: ${{ steps.run.outputs.causes }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check Node
+      id: node
+      shell: bash
+      run: |
+        if command -v node >/dev/null 2>&1; then
+          echo 'setup=false' >> "$GITHUB_OUTPUT"
+        else
+          echo 'setup=true' >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Setup Node
+      if: ${{ steps.node.outputs.setup == 'true' }}
+      uses: actions/setup-node@v7
+      with:
+        node-version: 24
+
+    - name: Observe the ${{ inputs.command }}
+      id: run
+      shell: bash
+      env:
+        COMMAND: ${{ inputs.command }}
+        GITHUB_TOKEN: ${{ inputs.command == 'gate' && inputs.github-token || '' }}
+        DECISION_FILE: ${{ inputs.decision-file }}
+        REVIEW_WORKFLOW: ${{ inputs.review-workflow }}
+        REVIEW_CHECK_NAME: ${{ inputs.review-check-name }}
+        PR_NUMBER: ${{ inputs.pr-number }}
+        HEAD_SHA: ${{ inputs.head-sha }}
+        BASE_SHA: ${{ inputs.base-sha }}
+        ROLE: ${{ inputs.role }}
+        PART: ${{ inputs.part }}
+        HARNESS: ${{ inputs.harness }}
+        OUTCOME: ${{ inputs.outcome }}
+        OUTPUT_FILE: ${{ inputs.output-file }}
+        USAGE_FILE: ${{ inputs.usage-file }}
+        PREFIX: ${{ inputs.prefix }}
+        KIND: ${{ inputs.kind }}
+        RESULT: ${{ inputs.result }}
+        STALE: ${{ inputs.stale }}
+        VERDICT: ${{ inputs.verdict }}
+        CAUSES: ${{ inputs.causes }}
+        IN_PARTS: ${{ inputs.in-parts }}
+        MODE: ${{ inputs.mode }}
+        PARTS: ${{ inputs.parts }}
+        STARTED_AT: ${{ inputs.started-at }}
+      run: node "$GITHUB_ACTION_PATH/main.mjs"
+
+    # Only numbers and fixed words (records.mjs). A repository that allows fewer days keeps it for those.
+    - name: Upload the record
+      if: ${{ steps.run.outputs.artifact != '' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.run.outputs.artifact }}
+        path: ${{ runner.temp }}/review-observe/record.json
+        if-no-files-found: ignore
+        retention-days: 30
+
+    - name: Upload the proof of the verdict
+      if: ${{ steps.run.outputs.proof != '' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.run.outputs.proof }}
+        path: ${{ runner.temp }}/review-observe/record.json
+        if-no-files-found: ignore
+        retention-days: 30
+
+branding:
+  icon: eye
+  color: purple
