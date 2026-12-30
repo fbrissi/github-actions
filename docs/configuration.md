@@ -120,7 +120,7 @@ keeps passing GitHub secrets; GitHub refuses to start the run otherwise. The
 | `branch-update-command.yml` | `contents: write`, `id-token: write`, `pull-requests: write` |
 | `release-note.yml` | `contents: read` |
 | `release.yml` | `actions: write`, `contents: write` |
-| `terraform.yml` | `contents: read`, `id-token: write`, `pull-requests: write`, `statuses: write` |
+| `terraform.yml` | `checks: read`, `contents: read`, `id-token: write`, `pull-requests: write`, `statuses: write` |
 | `terraform-permissions.yml` | `contents: read`, `id-token: write` |
 | `social-content-generate.yml`, `social-content-adjust.yml`, `social-content-publish.yml` | `contents: read`, `id-token: write`, `issues: write` |
 

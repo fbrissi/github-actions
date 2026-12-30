@@ -89,6 +89,15 @@ on:
         required: false
         type: string
         default: ""
+      apply-force-users:
+        description: >-
+          GitHub logins, one per line or comma separated, that may run `/apply --force <reason>` in an emergency; they must
+          be repository admins too. It skips only the checks gate, never the approval, the plan, or the up-to-date
+          branch, and the reply records who, why, and which checks. List the people who can bypass the merge rules.
+          Empty uses the `TF_APPLY_FORCE_USERS` variable; both empty turn it off.
+        required: false
+        type: string
+        default: ""
       environment-prefix:
         description: Applies and unlocks run in the environment `<prefix><root name>`.
         required: false
@@ -119,6 +128,7 @@ jobs:
     timeout-minutes: 5
     if: ${{ github.event_name == 'pull_request' || (github.event_name == 'issue_comment' && github.event.issue.pull_request && (startsWith(github.event.comment.body, '/plan') || startsWith(github.event.comment.body, '/apply') || startsWith(github.event.comment.body, '/unlock'))) }}
     permissions:
+      checks: read
       contents: read
       pull-requests: write
       statuses: write
@@ -140,6 +150,7 @@ jobs:
           ignored-checks: ${{ inputs.ignored-checks }}
           apply-approvers: ${{ inputs.apply-approvers }}
           apply-without-approval: ${{ inputs.apply-without-approval }}
+          apply-force-users: ${{ inputs.apply-force-users || vars.TF_APPLY_FORCE_USERS }}
 
   plan:
     name: Terraform / plan ${{ matrix.root.name }}

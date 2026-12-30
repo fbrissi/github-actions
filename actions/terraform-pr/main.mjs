@@ -10,7 +10,8 @@ import { createClient } from '../ai-delivery/github.mjs';
 const NAMES = [
   'command', 'roots', 'always-plan-pattern', 'required-approvals', 'pr-number', 'sha', 'root', 'kind', 'outcome',
   'text-file', 'summary-file', 'body-file', 'marker', 'state', 'description', 'context', 'output-file', 'max-chars',
-  'plan-sha256', 'ignored-checks', 'require-green-checks', 'apply-approvers', 'apply-without-approval'
+  'plan-sha256', 'ignored-checks', 'require-green-checks', 'apply-approvers', 'apply-without-approval',
+  'apply-force-users'
 ];
 
 export const envName = (name) => `TERRAFORM_PR_${name.toUpperCase().replaceAll('-', '_')}`;
@@ -74,12 +75,19 @@ export function changedRoots(roots, files, alwaysPattern = '') {
   return roots.filter((root) => files.some((file) => [root.dir, ...root.paths].some((dir) => inside(file, dir))));
 }
 
-// First line of a comment: `/plan [root...]`, `/apply [root...]`, or `/unlock <root> <lock-id>`.
+// The dash phones type for `--` is accepted too.
+const FORCE = /^(?:--|\u2014)force$/;
+
+// First line of a comment: `/plan [root...]`, `/apply [root...] [--force <reason>]`, or `/unlock <root> <lock-id>`.
+// Everything after `--force` is the reason.
 export function parseCommand(body = '') {
   const line = body.replace(/\r/g, '').split('\n')[0].trim();
   const match = COMMAND.exec(line);
   if (!match) return null;
-  return { verb: match[1], args: (match[2] ?? '').split(/\s+/).filter(Boolean) };
+  const args = (match[2] ?? '').split(/\s+/).filter(Boolean);
+  const at = match[1] === 'apply' ? args.findIndex((arg) => FORCE.test(arg)) : -1;
+  if (at < 0) return { verb: match[1], args };
+  return { verb: match[1], args: args.slice(0, at), force: { reason: args.slice(at + 1).join(' ') } };
 }
 
 const reject = (reason) => ({ outputs: { mode: 'skip', roots: '[]' }, reply: `Terraform: ${reason}`, notice: reason });
@@ -136,6 +144,30 @@ export async function approverGate(ctx, api, number, sha, verb, commenter) {
   const from = others.length === 1 ? `@${others[0]}` : `one of ${others.map((name) => `@${name}`).join(', ')}`;
   return `\`/${verb}\` by @${commenter} needs an approval of \`${sha.slice(0, 7)}\` from ${from}.`;
 }
+
+async function isAdmin(api, repo, user) {
+  const { data } = await api.request('GET', `/repos/${repo}/collaborators/${encodeURIComponent(user)}/permission`);
+  return data?.permission === 'admin';
+}
+
+// `/apply --force <reason>`: only a repository admin in `apply-force-users` skips the checks gate, and nothing else.
+// GitHub shows who may bypass a ruleset only to its administrators, so the list is explicit. It may come from a
+// repository variable, which anyone with write access can edit, so the list alone is not enough.
+// Returns the rejection reason, or an empty string.
+export async function forceGate(api, ctx, roots, commenter, reason) {
+  const users = parseLogins(ctx['apply-force-users']);
+  if (users.length === 0) return '`/apply --force` is off: `apply-force-users` lists nobody.';
+  if (!users.includes(String(commenter ?? '').toLowerCase())) return `@${commenter} cannot use \`/apply --force\`; only ${users.map((name) => `@${name}`).join(', ')} can.`;
+  if (!(await isAdmin(api, ctx.repo, commenter))) return `@${commenter} needs admin permission on the repository to use \`/apply --force\`.`;
+  if (!reason) return 'usage: `/apply [root...] --force <reason>`.';
+  // `--force stacks fix` would apply every root instead of one.
+  const first = reason.split(' ')[0];
+  if (roots.length > 1 && roots.some((root) => root.name === first)) return `the reason starts with the root \`${first}\`; roots go before \`--force\`: \`/apply ${first} --force <reason>\`.`;
+  return '';
+}
+
+// The reason inside a code span: no mention, link, or markup of the comment runs in the reply.
+const quoteReason = (reason) => `\`${reason.replace(/[`\p{C}]/gu, ' ').trim().slice(0, MAX_REASON)}\``;
 
 // Commits of the base branch that the head does not have.
 async function behindBy(api, repo, pr) {
@@ -202,6 +234,8 @@ export async function context(ctx, api, event) {
     return { outputs: output('plan', selected, pr.number, sha), queue: { kind: 'plan', roots: selected, sha }, reply: `Terraform: planning ${selected.map((root) => `\`${root.name}\``).join(', ')} on \`${sha.slice(0, 7)}\` (queued behind other runs of the same root). ${ctx.runUrl}` };
   }
 
+  const refused = command.force ? await forceGate(api, ctx, roots, user.login, command.force.reason) : '';
+  if (refused) return reject(refused);
   const denied = await approverGate(ctx, api, pr.number, sha, 'apply', user.login);
   if (denied) return reject(denied);
   const required = Number(ctx['required-approvals'] || '0');
@@ -214,7 +248,7 @@ export async function context(ctx, api, event) {
   if (behind > 0) return reject(`the head is ${behind} commit(s) behind \`${pr.base.ref}\`; update the branch (the push plans it again) so the plan cannot revert what \`${pr.base.ref}\` already applied.`);
   const statuses = latestStatuses(await api.paginate(`/repos/${ctx.repo}/commits/${sha}/statuses`));
   const checks = await checksGate(ctx, api, sha, statuses);
-  if (checks.reason) return reject(checks.reason);
+  if (checks.reason && !command.force) return reject(checks.reason);
   const planned = (root) => statuses.get(PLAN_CONTEXT(root.name));
   // An apply deletes its saved plan, so a root already applied on this head is never applied again from it.
   // A newer plan of the same head re-opens it.
@@ -236,11 +270,13 @@ export async function context(ctx, api, event) {
   const unhashed = selected.filter((root) => !planHash(planned(root)));
   if (unhashed.length) return reject(`the plan status of ${unhashed.map((root) => `\`${root.name}\``).join(', ')} has no plan hash; run \`/plan\` again.`);
   const withHash = selected.map((root) => ({ ...root, 'plan-sha256': planHash(planned(root)) }));
-  const note = checks.note ? ` ${checks.note}` : '';
+  const forced = command.force
+    ? `Forced by @${user.login}, reason: ${quoteReason(command.force.reason)}. ${checks.reason ? `Checks gate skipped: ${checks.reason}` : 'The checks gate had nothing to skip.'}`
+    : '';
   return {
     outputs: output('apply', withHash, pr.number, sha), queue: { kind: 'apply', roots: selected, sha },
-    reply: `Terraform: applying ${selected.map((root) => `\`${root.name}\``).join(', ')} from the plan of \`${sha.slice(0, 7)}\` (queued behind other runs of the same root).${note} ${ctx.runUrl}`,
-    summary: checks.note ? [checks.note] : undefined
+    reply: `Terraform: applying ${selected.map((root) => `\`${root.name}\``).join(', ')} from the plan of \`${sha.slice(0, 7)}\` (queued behind other runs of the same root). ${ctx.runUrl}${forced ? `\n\n${forced}` : ''}`,
+    summary: forced ? [forced] : undefined
   };
 }
 
@@ -250,6 +286,7 @@ const OWN_CHECK_RUN = /(?:^|\s\/\s)Terraform \/ (?:context|(?:plan|check|apply|u
 const OWN_STATUS = /^terraform(?:\/(?:plan|apply)\/.+)?$/;
 const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']);
 const MAX_LISTED = 10;
+const MAX_REASON = 300;
 
 // Opt-in flag: only `true`, `1`, `yes`, or `on` turn it on (empty is off).
 export const enabled = (value) => /^(?:true|1|yes|on)$/i.test(String(value ?? '').trim());
@@ -300,7 +337,8 @@ const listNames = (names) => {
 };
 
 // `/apply` waits for the other checks of the head: a check run that is not completed or did not pass, or a
-// failing or pending status, refuses it. Without read access to check runs (403), only statuses are checked.
+// failing or pending status, refuses it. So does a token without read access to check runs (403): the gate cannot
+// tell that they are green.
 async function checksGate(ctx, api, sha, statuses) {
   if (!enabled(ctx['require-green-checks'])) return {};
   let ignored;
@@ -309,20 +347,19 @@ async function checksGate(ctx, api, sha, statuses) {
   } catch (error) {
     return { reason: error.message };
   }
-  let checkRuns = [];
-  let note = '';
+  let checkRuns;
   try {
     checkRuns = await listCheckRuns(api, ctx.repo, sha);
   } catch (error) {
     if (error.status !== 403) throw error;
-    note = 'Check runs were not verified (the token cannot read checks); only commit statuses were.';
+    return { reason: '`/apply` cannot read the check runs of the head; the token needs `checks: read`.' };
   }
   const { running, failed } = blockingChecks(checkRuns, statuses, ignored);
-  if (!running.length && !failed.length) return { note };
+  if (!running.length && !failed.length) return {};
   const parts = [];
   if (failed.length) parts.push(`failed: ${listNames(failed)}`);
   if (running.length) parts.push(`still running: ${listNames(running)}`);
-  return { reason: `\`/apply\` needs the other checks of \`${sha.slice(0, 7)}\` to pass first; ${parts.join('; ')}.${note ? ` ${note}` : ''}` };
+  return { reason: `\`/apply\` needs the other checks of \`${sha.slice(0, 7)}\` to pass first; ${parts.join('; ')}.` };
 }
 
 const rootList = (roots) => roots.map((root) => root.name).join(', ');

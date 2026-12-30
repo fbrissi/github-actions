@@ -351,15 +351,12 @@ describe('/apply checks gate', () => {
     assert.match((await apply({}, { 'ignored-checks': '(' })).reply, /invalid regular expression/);
   });
 
-  it('falls back to statuses when the token cannot read check runs', async () => {
+  it('refuses when the token cannot read check runs', async () => {
     const gated = ctxFor('issue_comment', { 'require-green-checks': 'true' });
     const forbidden = ['GET', /\/check-runs/, () => { throw Object.assign(new Error('403'), { status: 403 }); }];
-    const ok = await context(gated, fakeApi([forbidden, ...routes({ statuses: planned })]), commentEvent('/apply'));
-    assert.equal(ok.outputs.mode, 'apply');
-    assert.match(ok.reply, /Check runs were not verified/);
-    const failing = [...planned, { context: 'ext/scan', state: 'failure' }];
-    const denied = await context(gated, fakeApi([forbidden, ...routes({ statuses: failing })]), commentEvent('/apply'));
-    assert.match(denied.reply, /failed: `ext\/scan`\. Check runs were not verified/);
+    const denied = await context(gated, fakeApi([forbidden, ...routes({ statuses: planned })]), commentEvent('/apply'));
+    assert.equal(denied.outputs.mode, 'skip');
+    assert.match(denied.reply, /the token needs `checks: read`/);
     const broken = ['GET', /\/check-runs/, () => { throw Object.assign(new Error('500'), { status: 500 }); }];
     await assert.rejects(context(gated, fakeApi([broken, ...routes({ statuses: planned })]), commentEvent('/apply')), /500/);
   });
@@ -386,6 +383,83 @@ describe('/apply checks gate', () => {
     assert.equal(enabled('0'), false);
     assert.deepEqual(parseIgnored(' a , b\n\nc ').map(String), ['/a/', '/b/', '/c/']);
     assert.deepEqual(blockingChecks([], new Map(), []), { running: [], failed: [] });
+  });
+});
+
+describe('/apply --force', () => {
+  const planned = [{ context: 'terraform/plan/org', state: 'success', description: `1 to add · sha256:${HASH}` }];
+  const red = [{ name: 'ci / audit', status: 'completed', conclusion: 'failure' }, { name: 'ci / e2e', status: 'in_progress' }];
+  const owner = { login: 'Owner', type: 'User' };
+  const dev = { login: 'dev', type: 'User' };
+  const force = async (body, { user = owner, ctx = {}, ...options } = {}) => {
+    const api = fakeApi(routes({ role: 'admin', statuses: planned, checkRuns: red, ...options }));
+    const result = await context(ctxFor('issue_comment', { 'require-green-checks': 'true', 'apply-force-users': '@owner', ...ctx }), api, commentEvent(body, user));
+    return result;
+  };
+
+  it('parses roots before the flag and the reason after it, for /apply only', () => {
+    assert.deepEqual(parseCommand('/apply org stacks --force site is down'), { verb: 'apply', args: ['org', 'stacks'], force: { reason: 'site is down' } });
+    assert.deepEqual(parseCommand('/apply \u2014force down'), { verb: 'apply', args: [], force: { reason: 'down' } });
+    assert.deepEqual(parseCommand('/apply --force\nreason below'), { verb: 'apply', args: [], force: { reason: '' } });
+    assert.deepEqual(parseCommand('/apply --forced x'), { verb: 'apply', args: ['--forced', 'x'] });
+    assert.deepEqual(parseCommand('/plan --force x'), { verb: 'plan', args: ['--force', 'x'] });
+  });
+
+  it('applies over failed and running checks and records who, why, and what it skipped', async () => {
+    const result = await force('/apply --force site is down');
+    assert.equal(result.outputs.mode, 'apply');
+    assert.deepEqual(JSON.parse(result.outputs.roots).map((root) => root.name), ['org']);
+    assert.match(result.reply, /Forced by @Owner, reason: `site is down`\. Checks gate skipped: .*failed: `ci \/ audit`; still running: `ci \/ e2e`/);
+    assert.match(result.summary[0], /Forced by @Owner/);
+  });
+
+  it('is off without a list, and refuses anyone who is not on it, admins included', async () => {
+    assert.match((await force('/apply --force down', { ctx: { 'apply-force-users': '' } })).reply, /is off/);
+    const result = await force('/apply --force down', { user: dev, checkRuns: [] });
+    assert.equal(result.outputs.mode, 'skip');
+    assert.match(result.reply, /@dev cannot use `\/apply --force`; only @owner can/);
+  });
+
+  it('refuses a listed login that is not an admin, since write access can edit the variable', async () => {
+    for (const role of ['write', 'maintain']) {
+      const result = await force('/apply --force down', { role });
+      assert.equal(result.outputs.mode, 'skip');
+      assert.match(result.reply, /@Owner needs admin permission/);
+    }
+  });
+
+  it('needs a reason, and roots before the flag', async () => {
+    assert.match((await force('/apply --force')).reply, /usage/);
+    assert.match((await force('/apply --force org down')).reply, /roots go before `--force`/);
+  });
+
+  it('skips no other gate', async () => {
+    const skipped = async (options, pattern) => {
+      const result = await force('/apply --force down', options);
+      assert.equal(result.outputs.mode, 'skip');
+      assert.match(result.reply, pattern);
+    };
+    await skipped({ role: 'read' }, /needs write/);
+    await skipped({ behind: 2 }, /behind/);
+    await skipped({ statuses: [] }, /no successful plan/);
+    await skipped({ statuses: [{ ...planned[0], state: 'failure' }] }, /no successful plan/);
+    await skipped({ ctx: { 'required-approvals': '1' } }, /needs 1 approval/);
+    await skipped({ ctx: { 'apply-approvers': 'lead' } }, /needs an approval/);
+  });
+
+  it('works when the check runs cannot be read, and says when nothing was skipped', async () => {
+    const forbidden = ['GET', /\/check-runs/, () => { throw Object.assign(new Error('403'), { status: 403 }); }];
+    const ctx = ctxFor('issue_comment', { 'require-green-checks': 'true', 'apply-force-users': 'owner' });
+    const result = await context(ctx, fakeApi([forbidden, ...routes({ role: 'admin', statuses: planned })]), commentEvent('/apply --force down', owner));
+    assert.equal(result.outputs.mode, 'apply');
+    assert.match(result.reply, /Checks gate skipped: .*checks: read/);
+    assert.match((await force('/apply --force down', { checkRuns: [] })).reply, /had nothing to skip/);
+  });
+
+  it('keeps the reason inside its code span', async () => {
+    const { reply } = await force(`/apply --force a\`b @team ${'x'.repeat(500)}`);
+    assert.match(reply, /reason: `a b @team x+`\. /);
+    assert.ok(reply.length < 900);
   });
 });
 
