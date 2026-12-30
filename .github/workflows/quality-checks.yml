@@ -64,6 +64,20 @@ jobs:
       - name: Parse action metadata
         run: python3 -c 'import sys, yaml; [yaml.safe_load(open(path)) for path in sys.argv[1:]]' actions/*/action.yml
 
+  workflow-permissions:
+    name: Quality / workflow-permissions
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The workflows call each other by the major tag, which this change becomes once released.
+      - uses: ./actions/workflow-permissions
+        with:
+          own-references: checkout
+
   release-note:
     name: Quality / release-note
     if: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' }}
@@ -73,7 +87,7 @@ jobs:
 
   quality-checks:
     name: Quality Checks
-    needs: [actionlint, shellcheck, node-tests, release-note]
+    needs: [actionlint, shellcheck, node-tests, workflow-permissions, release-note]
     if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
@@ -84,10 +98,11 @@ jobs:
           ACTIONLINT_RESULT: ${{ needs.actionlint.result }}
           SHELLCHECK_RESULT: ${{ needs.shellcheck.result }}
           NODE_TESTS_RESULT: ${{ needs.node-tests.result }}
+          WORKFLOW_PERMISSIONS_RESULT: ${{ needs.workflow-permissions.result }}
           RELEASE_NOTE_RESULT: ${{ needs.release-note.result }}
         run: |
           set -euo pipefail
-          for result in "$ACTIONLINT_RESULT" "$SHELLCHECK_RESULT" "$NODE_TESTS_RESULT"; do
+          for result in "$ACTIONLINT_RESULT" "$SHELLCHECK_RESULT" "$NODE_TESTS_RESULT" "$WORKFLOW_PERMISSIONS_RESULT"; do
             if [ "$result" != 'success' ]; then
               echo "A quality job ended with: $result"
               exit 1
