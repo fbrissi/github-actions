@@ -310,6 +310,20 @@ jobs:
           max-conflict-rounds: ${{ inputs.fix-max-conflict-rounds }}
           escalation-label: ${{ inputs.fix-escalation-label }}
           ignore-authors: ${{ inputs.fix-ignore-authors }}
+          decision-file: ${{ vars.AI_REVIEW_OBSERVE == 'true' && format('{0}/pr-gate-decision.json', runner.temp) || '' }}
+
+      # Opt-in with the AI_REVIEW_OBSERVE variable (docs/workflows/review-observation.md): records, and never acts. The
+      # decision above is already made, and a failure here changes nothing.
+      - name: Record what v4 would decide
+        if: ${{ vars.AI_REVIEW_OBSERVE == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: fbrissi/github-actions/actions/review-observe@v3
+        with:
+          command: gate
+          decision-file: ${{ format('{0}/pr-gate-decision.json', runner.temp) }}
+          review-workflow: ${{ vars.AI_REVIEW_OBSERVE_WORKFLOW }}
+          review-check-name: ${{ vars.AI_REVIEW_OBSERVE_CHECK_NAME }}
 
   decide:
     name: Run Merge Decision
