@@ -341,8 +341,9 @@ export function originsOf(name, version, source) {
   const own = squash(name.slice(name.lastIndexOf('/') + 1));
   const add = (scheme, host, path) => {
     const parts = path.split('/').filter((part) => part && part !== 'repos');
-    const at = `${scheme.toLowerCase()}://${host.slice(host.lastIndexOf('@') + 1).toLowerCase()}`;
-    if (CODE_HOST.test(host.toLowerCase())) origins.add([at, ...parts.slice(0, 1)].join('/'));
+    const bare = host.slice(host.lastIndexOf('@') + 1).toLowerCase();
+    const at = `${scheme.toLowerCase()}://${bare}`;
+    if (CODE_HOST.test(bare)) origins.add([at, ...parts.slice(0, 1)].join('/'));
     else origins.add(parts.length === 0 || squash(path).includes(own) ? at : [at, ...parts.slice(0, 2)].join('/'));
   };
   for (const [, scheme, host, path] of text.matchAll(/([a-z][a-z0-9+.-]*):\/\/([^/\s"'#?,)}\]\\]+)([^\s"'#?,)}\]\\]*)/gi)) add(scheme, host, path);
