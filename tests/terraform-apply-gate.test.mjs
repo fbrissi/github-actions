@@ -1,5 +1,6 @@
-// The `/apply` gates run in the context job: it must be able to read check runs (a private repository hides them
-// without `checks: read`, and the gate would refuse every apply), and every gate input must reach the action.
+// The `/apply` gates run in the context job: it must be able to read check runs and workflow runs (a private repository
+// hides them without `checks: read` and `actions: read`, and the gate would refuse every apply), and every gate input
+// must reach the action.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { it } from 'node:test';
@@ -8,8 +9,8 @@ const workflow = readFileSync(new URL('../.github/workflows/terraform.yml', impo
 const action = readFileSync(new URL('../actions/terraform-pr/action.yml', import.meta.url), 'utf8');
 const context = workflow.slice(workflow.indexOf('\n  context:\n    name:'), workflow.indexOf('\n  plan:\n    name:'));
 
-it('the context job reads check runs', () => {
-  assert.match(context, /\n {4}permissions:\n {6}checks: read\n/);
+it('the context job reads check runs and workflow runs', () => {
+  assert.match(context, /\n {4}permissions:\n {6}actions: read\n {6}checks: read\n/);
 });
 
 it('every gate input reaches the action and its script', () => {

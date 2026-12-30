@@ -1,7 +1,8 @@
 # PR Feedback Dispatch
 
 `.github/workflows/pr-feedback-dispatch.yml` needs no secrets and never checks out code. It skips fork pull
-requests, whose `GITHUB_TOKEN` is read-only.
+requests, whose `GITHUB_TOKEN` is read-only. When the dispatch fails, a second job comments on the pull request with the
+reason and how to resume (`pull-requests: write`).
 
 ```yaml
 # .github/workflows/pr-feedback.yml
@@ -21,7 +22,7 @@ jobs:
     uses: fbrissi/github-actions/.github/workflows/pr-feedback-dispatch.yml@v4
     permissions:
       actions: write
-      pull-requests: read
+      pull-requests: write
     with:
       ignore-authors: my-fixer-app[bot]
 ```

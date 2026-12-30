@@ -106,7 +106,7 @@ keeps passing GitHub secrets; GitHub refuses to start the run otherwise. The
 | Workflow | Caller job permissions |
 |---|---|
 | `code-review.yml` | `checks: write`, `contents: read`, `id-token: write`, `pull-requests: read` |
-| `pr-feedback-dispatch.yml` | `actions: write`, `pull-requests: read` |
+| `pr-feedback-dispatch.yml` | `actions: write`, `pull-requests: write` |
 | `qa.yml` | `actions: write`, `checks: write`, `contents: read`, `id-token: write`, `pull-requests: write` |
 | `pr-fix.yml` | `checks: write`, `id-token: write`, `issues: read`, `pull-requests: read` |
 | `merge-decision.yml` | `actions: read`, `checks: read`, `contents: read`, `id-token: write`, `issues: read`, `pull-requests: read`, `statuses: read` |
@@ -120,7 +120,7 @@ keeps passing GitHub secrets; GitHub refuses to start the run otherwise. The
 | `branch-update-command.yml` | `contents: write`, `id-token: write`, `pull-requests: write` |
 | `release-note.yml` | `contents: read` |
 | `release.yml` | `actions: write`, `contents: write` |
-| `terraform.yml` | `checks: read`, `contents: read`, `id-token: write`, `pull-requests: write`, `statuses: write` |
+| `terraform.yml` | `actions: read`, `checks: read`, `contents: read`, `id-token: write`, `pull-requests: write`, `statuses: write` |
 | `terraform-permissions.yml` | `contents: read`, `id-token: write` |
 | `social-content-generate.yml`, `social-content-adjust.yml`, `social-content-publish.yml` | `contents: read`, `id-token: write`, `issues: write` |
 

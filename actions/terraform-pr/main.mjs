@@ -6,6 +6,8 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { createClient } from '../ai-delivery/github.mjs';
+import { newestPerWorkflow } from '../pr-gate/main.mjs';
+import { paginateKey } from '../pr-gate/review-facts.mjs';
 
 const NAMES = [
   'command', 'roots', 'always-plan-pattern', 'required-approvals', 'pr-number', 'sha', 'root', 'kind', 'outcome',
@@ -337,8 +339,9 @@ const listNames = (names) => {
 };
 
 // `/apply` waits for the other checks of the head: a check run that is not completed or did not pass, or a
-// failing or pending status, refuses it. So does a token without read access to check runs (403): the gate cannot
-// tell that they are green.
+// failing or pending status, refuses it. Only the newest run of a job counts, as in the merge gate, so a cancelled run
+// that a newer one replaced blocks nothing; the workflow of a check run is only known from its workflow run. A token that
+// cannot read either (403) refuses too: the gate cannot tell that the checks are green.
 async function checksGate(ctx, api, sha, statuses) {
   if (!enabled(ctx['require-green-checks'])) return {};
   let ignored;
@@ -349,10 +352,11 @@ async function checksGate(ctx, api, sha, statuses) {
   }
   let checkRuns;
   try {
-    checkRuns = await listCheckRuns(api, ctx.repo, sha);
+    checkRuns = newestPerWorkflow(await listCheckRuns(api, ctx.repo, sha),
+      await paginateKey(api, `/repos/${ctx.repo}/actions/runs?head_sha=${sha}`, 'workflow_runs'));
   } catch (error) {
     if (error.status !== 403) throw error;
-    return { reason: '`/apply` cannot read the check runs of the head; the token needs `checks: read`.' };
+    return { reason: '`/apply` cannot read the checks of the head; the token needs `checks: read` and `actions: read`.' };
   }
   const { running, failed } = blockingChecks(checkRuns, statuses, ignored);
   if (!running.length && !failed.length) return {};

@@ -96,4 +96,4 @@ Not covered, because GitHub then starts no job that could post, or stops it:
   run shows it.
 - A pull request that is not open, or a join of a fork's pull request (its token cannot write).
 - The jobs of a caller of its own: the join after the code review needs its own handoff job (see
-  [Review and QA in separate jobs](review-and-qa.md)). `pr-feedback-dispatch.yml` has none.
+  [Review and QA in separate jobs](review-and-qa.md)).

@@ -8,8 +8,8 @@ merging a pull request that adds one tags the release and moves the major tag.
 
 ## v4.0.0
 
-**Breaking: PR Fix callers must grant `actions: read` and Terraform callers `checks: read`, the gates decide by the recorded review verdict, reviews run in
-parts, a single AWS role is refused, the deprecated inputs are gone, and the internal references moved to `@v4` and to
+**Breaking: PR Fix callers must grant `actions: read`, Terraform callers `actions: read` and `checks: read`, and PR
+Feedback Dispatch callers `pull-requests: write`; the gates decide by the recorded review verdict, reviews run in parts, a single AWS role is refused, the deprecated inputs are gone, and the internal references moved to `@v4` and to
 `fbrissi/ai-skills` `v2`.** Nothing changes for a caller that stays on `@v3`, which is frozen and gets security fixes
 only.
 
@@ -42,9 +42,12 @@ only.
   With GitHub secrets only, `AGENT_APP_PRIVATE_KEY` still works, now without a warning.
 - **`terraform.yml` and the `terraform-pr` action refuse `/apply` while another check of the head is not green**
   (`require-green-checks` is `true` by default). Their own checks never count; `ignored-checks` leaves out others.
-- **`terraform.yml` requests `checks: read`.** A caller job that does not grant it fails to start. Before, the gate could
+- **`terraform.yml` requests `actions: read` and `checks: read`.** A caller job that does not grant them fails to start. Before, the gate could
   not see the check runs of a private repository and applied over red ones, with only a note in the reply. A token that
-  cannot read them is now refused.
+  cannot read them is now refused. Only the newest run of each job counts, so a cancelled run that a newer one replaced
+  no longer blocks `/apply`.
+- **`pr-feedback-dispatch.yml` requests `pull-requests: write`,** to comment when the dispatch fails. A caller job that
+  grants only `read` fails to start.
 - **Removed inputs and outputs:** `prompt-append` (`pr-fix.yml`, `merge-decision.yml`), `context` (`ai-task.yml` and the
   `ai-task` action), `agent-app-id` with the `AGENT_APP_ID` variable (`code-review.yml`), and the `attached` output of
   the `qa-evidence` action. A caller that still passes a removed workflow input fails to start.
@@ -54,7 +57,7 @@ only.
 - **`/apply [root...] --force <reason>` in `terraform.yml`:** for emergencies, repository admins listed in the
   `TF_APPLY_FORCE_USERS` variable (or the `apply-force-users` input) skip the checks gate, and only that gate. The reply
   records who, why, and which checks. An empty list, the default, turns it off. See [Forced apply](docs/workflows/terraform.md#forced-apply).
-- **Handoff when a gate or join fails:** the pull request gets a comment that says why and how to resume, instead of
+- **Handoff when a gate, join, or feedback dispatch fails:** the pull request gets a comment that says why and how to resume, instead of
   stopping in silence.
 - `merge-decision.yml` and `pr-fix.yml`: optional `review-check-name` and `review-workflow`, and `qa-check-name` in
   `merge-decision.yml`, for callers with other names or without an AI review.
@@ -88,7 +91,8 @@ only.
 
 ### Migrating from v3
 
-1. Add `actions: read` to the `permissions` of the caller job of `pr-fix.yml`. It can be merged while still on v3.
+1. Add `actions: read` to the `permissions` of the caller job of `pr-fix.yml`, and change `pull-requests` to `write` in
+   the one of `pr-feedback-dispatch.yml`. It can be merged while still on v3.
 2. Change every `fbrissi/github-actions/...@v3` reference to `@v4` (or pin `@v4.0.0`) in one commit, and remove any
    `ai-skills-ref` or `skills-ref` pinned to `v1`.
 3. Code Review with a custom `prompt` or its own `opencode-command`: set `review-in-parts: false`.
@@ -101,7 +105,7 @@ only.
    It can be done while still on v3.
 6. Replace `prompt-append` and `context` with `instructions`, `agent-app-id` and `AGENT_APP_ID` with `agent-client-id` or
    the `AGENT_APP_CLIENT_ID` variable, and `attached` with `count`.
-7. Terraform: add `checks: read` to the `permissions` of the caller job (it can be merged while still on v3), and list in the
+7. Terraform: add `actions: read` and `checks: read` to the `permissions` of the caller job (it can be merged while still on v3), and list in the
    `TF_APPLY_FORCE_USERS` variable the admins who can bypass the merge rules. Add to `ignored-checks` every check that waits for the apply, or set `require-green-checks: "false"`.
 8. Review the open pull requests again: a review made on v3 has no verdict, so a person would have to decide.
 

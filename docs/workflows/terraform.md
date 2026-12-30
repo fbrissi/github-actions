@@ -32,6 +32,7 @@ jobs:
   terraform:
     uses: fbrissi/github-actions/.github/workflows/terraform.yml@v4
     permissions:
+      actions: read
       checks: read
       contents: read
       id-token: write
@@ -138,8 +139,9 @@ the gate off (`require-green-checks: "false"`). `/plan` and `/unlock` are not ga
 A check that itself waits for the apply (for example one that polls the `terraform` status) would block `/apply` for
 good: name it in `ignored-checks`.
 
-The context job reads the check runs with `checks: read`, which the caller job must grant. An action caller whose token
-cannot read them is refused, since the gate cannot tell that they are green.
+Only the newest run of each job of a workflow counts, so a cancelled run that a newer one replaced does not block. The
+context job reads the check runs with `checks: read` and their workflow with `actions: read`; the caller job must grant
+both. An action caller whose token cannot read them is refused, since the gate cannot tell that the checks are green.
 
 ### Forced apply
 
@@ -220,4 +222,4 @@ Variables hold only non-sensitive values (bucket, region, role ARNs, secret IDs)
 
 ## Permissions
 
-`checks: read`, `contents: read`, `id-token: write`, `pull-requests: write`, `statuses: write`.
+`actions: read`, `checks: read`, `contents: read`, `id-token: write`, `pull-requests: write`, `statuses: write`.

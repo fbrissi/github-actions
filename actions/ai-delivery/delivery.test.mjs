@@ -440,7 +440,7 @@ describe('project status options', () => {
   });
 
   it('parses owner/number projects', () => {
-    assert.deepEqual(parseProject('oliblish-dev/1'), { owner: 'oliblish-dev', number: 1 });
+    assert.deepEqual(parseProject('octo-org/1'), { owner: 'octo-org', number: 1 });
     assert.equal(parseProject('octo'), null);
   });
 });
@@ -460,9 +460,9 @@ describe('unlabeledState', () => {
 
 describe('profile project', () => {
   it('reads the project, field, and indented options of a delivery profile', () => {
-    const text = ['## Status', '- Status labels: defaults', '- Project: oliblish-dev/1', '- Project status field: Status', '- Project status options:',
+    const text = ['## Status', '- Status labels: defaults', '- Project: octo-org/1', '- Project status field: Status', '- Project status options:',
       '    - needs-business-refinement=Backlog', '  - in-review=In review', '', '## Triage', '- Priority field: Priority'].join('\n');
-    assert.deepEqual(parseProfileProject(text), { project: 'oliblish-dev/1', field: 'Status', options: 'needs-business-refinement=Backlog\nin-review=In review' });
+    assert.deepEqual(parseProfileProject(text), { project: 'octo-org/1', field: 'Status', options: 'needs-business-refinement=Backlog\nin-review=In review' });
   });
 
   it('ignores template placeholders', () => {

@@ -39,7 +39,8 @@ const pr = (overrides = {}) => ({
 });
 const ctxFor = (eventName, overrides = {}) => ({ repo: REPO, eventName, roots: ROOTS, 'always-plan-pattern': '^\\.github/workflows/', 'required-approvals': '0', runUrl: 'https://run', ...overrides });
 const commentEvent = (body, user = { login: 'filipe', type: 'User' }) => ({ action: 'created', issue: { number: 7, pull_request: {} }, comment: { body, user } });
-const routes = ({ role = 'write', roles = {}, files = ['org/main.tf'], statuses = [], reviews = [], pull = pr(), behind = 0, checkRuns = [] } = {}) => [
+const routes = ({ role = 'write', roles = {}, files = ['org/main.tf'], statuses = [], reviews = [], pull = pr(), behind = 0, checkRuns = [], workflowRuns = [] } = {}) => [
+  ['GET', /\/actions\/runs\?head_sha=/, { workflow_runs: workflowRuns }],
   ['GET', /\/commits\/[0-9a-f]{40}\/check-runs/, { total_count: checkRuns.length, check_runs: checkRuns }],
   ['GET', /\/collaborators\/([^/]+)\/permission$/, (match) => ({ role_name: roles[match[1]] ?? role, permission: roles[match[1]] ?? role })],
   ['GET', /\/branches\/main$/, { commit: { sha: BASE } }],
@@ -349,6 +350,30 @@ describe('/apply checks gate', () => {
     assert.equal((await apply({ checkRuns }, { 'ignored-checks': 'flaky$' })).outputs.mode, 'skip');
     assert.equal((await apply({ checkRuns }, { 'require-green-checks': 'false' })).outputs.mode, 'apply');
     assert.match((await apply({}, { 'ignored-checks': '(' })).reply, /invalid regular expression/);
+  });
+
+  it('counts only the newest run of each job of a workflow', async () => {
+    const run = (id, suite, conclusion, name = 'ci / test') => ({
+      id, name, status: 'completed', conclusion, app: { id: 1 }, check_suite: { id: suite }, started_at: `2026-01-0${id}T00:00:00Z`
+    });
+    const workflowRuns = [
+      { check_suite_id: 10, path: '.github/workflows/ci.yml' }, { check_suite_id: 11, path: '.github/workflows/ci.yml' },
+      { check_suite_id: 12, path: '.github/workflows/other.yml' }
+    ];
+    const mode = async (checkRuns, runs = workflowRuns) => (await apply({ checkRuns, workflowRuns: runs })).outputs.mode;
+    assert.equal(await mode([run(1, 10, 'cancelled'), run(2, 11, 'success')]), 'apply', 'a replaced run');
+    assert.equal(await mode([run(1, 10, 'success'), run(2, 11, 'failure')]), 'skip', 'the newest run failed');
+    assert.equal(await mode([run(1, 10, 'success'), { ...run(2, 11, null), status: 'queued' }]), 'skip', 'the newest run is queued');
+    assert.equal(await mode([run(1, 10, 'failure'), run(2, 12, 'success')]), 'skip', 'the same job name in another workflow');
+    assert.equal(await mode([run(1, 10, 'failure'), run(2, 11, 'success')], []), 'skip', 'unknown workflows');
+  });
+
+  it('refuses when the token cannot read workflow runs', async () => {
+    const gated = ctxFor('issue_comment', { 'require-green-checks': 'true' });
+    const forbidden = ['GET', /\/actions\/runs/, () => { throw Object.assign(new Error('403'), { status: 403 }); }];
+    const denied = await context(gated, fakeApi([forbidden, ...routes({ statuses: planned })]), commentEvent('/apply'));
+    assert.equal(denied.outputs.mode, 'skip');
+    assert.match(denied.reply, /`actions: read`/);
   });
 
   it('refuses when the token cannot read check runs', async () => {

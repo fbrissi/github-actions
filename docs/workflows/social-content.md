@@ -1,6 +1,6 @@
 # Social Content
 
-Three reusable workflows run the social content flow of `fbrissi/ai-skills` (`v1`, `docs/social-content.md`
+Three reusable workflows run the social content flow of `fbrissi/ai-skills` (`v2`, `docs/social-content.md`
 there): an agent per platform (`facebook-content`, `instagram-content`, `youtube-content`, `linkedin-content`,
 `x-content`, `threads-content`) generates a batch and opens
 a review issue, writers ask for changes with `/adjust` or approve with `/aprove`, and deterministic publishers (no

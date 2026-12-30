@@ -1,4 +1,4 @@
-// A gate that fails starts no other job, so each gate (PR Fix, merge decision, and both joins) has a job that hands the
+// A gate that fails starts no other job, so each gate (PR Fix, merge decision, both joins, and the feedback dispatch) has a job that hands the
 // pull request to a person. It starts only for a failure, needs nothing callers do not already grant, and leaves one
 // comment per commit that no gate, join, or quality failure reads as a marker of its own.
 import assert from 'node:assert/strict';
@@ -21,6 +21,7 @@ const GATES = [
   { workflow: 'pr-fix.yml', gate: 'merge', job: 'gate-failed', stage: 'merge-decision', marker: 'pr-fix merge-dispatch-failed', resumes: 'decide.yml', app: true },
   { workflow: 'merge-decision.yml', gate: 'gate', job: 'gate-failed', stage: 'merge-decision', marker: 'merge-decision gate-failed', resumes: 'caller.yml', app: true },
   { workflow: 'quality-join.yml', gate: 'join', job: 'join-failed', stage: 'qa', marker: 'quality-join failed', resumes: 'my-qa.yml', app: false },
+  { workflow: 'pr-feedback-dispatch.yml', gate: 'dispatch', job: 'dispatch-failed', stage: 'merge-decision', marker: 'feedback-dispatch failed', resumes: 'decide.yml', app: false },
   { workflow: 'qa.yml', gate: 'join-qa', job: 'join-failed', stage: 'qa', marker: 'quality-join failed', resumes: 'my-qa.yml', app: false }
 ];
 
@@ -128,9 +129,10 @@ describe('concurrency of the join handoff', () => {
   });
 
   it('leaves a pull request from a fork alone, where the token cannot write', () => {
-    const job = jobsOf(readWorkflow('quality-join.yml'))['join-failed'];
     const fork = { ...github, event: { pull_request: { number: 7, head: { repo: { full_name: 'other/app' } } } } };
-    assert.equal(starts(job, { github: fork, needs: { join: { result: 'failure' } } }), false);
+    for (const [workflow, gate, id] of [['quality-join.yml', 'join', 'join-failed'], ['pr-feedback-dispatch.yml', 'dispatch', 'dispatch-failed']]) {
+      assert.equal(starts(jobsOf(readWorkflow(workflow))[id], { github: fork, needs: { [gate]: { result: 'failure' } } }), false, workflow);
+    }
   });
 });
 
@@ -138,7 +140,7 @@ describe('gate handoffs and the other markers', () => {
   it('change no decision of the gates, the join, or the quality failure', async () => {
     const comments = [];
     for (const gate of GATES) await runHandoff(gate, comments);
-    assert.equal(comments.length, 4, 'both joins share one comment');
+    assert.equal(comments.length, 5, 'both joins share one comment');
     const pr = {
       number: 7, state: 'open', draft: false, labels: [], mergeable: true, user: { login: 'agent[bot]', type: 'Bot' },
       head: { ref: 'ai/login', sha: HEAD, repo: { full_name: REPO } }, base: { ref: 'release/1', sha: 'b'.repeat(40) }
@@ -198,7 +200,7 @@ describe('permissions the documented callers grant', () => {
   for (const [workflow, doc] of [
     ['pr-fix.yml', 'docs/workflows/pr-fix.md'], ['pr-fix.yml', 'docs/configuration.md'], ['pr-fix.yml', 'docs/delivery/branch-model.md'],
     ['merge-decision.yml', 'docs/workflows/merge-decision.md'], ['merge-decision.yml', 'docs/delivery/branch-model.md'],
-    ['quality-join.yml', 'docs/workflows/review-and-qa.md'], ['qa.yml', 'docs/workflows/review-and-qa.md']
+    ['quality-join.yml', 'docs/workflows/review-and-qa.md'], ['pr-feedback-dispatch.yml', 'docs/workflows/pr-feedback-dispatch.md'], ['qa.yml', 'docs/workflows/review-and-qa.md']
   ]) {
     it(`cover every job of ${workflow} (${doc})`, () => {
       const blocks = [...readFileSync(join(root, doc), 'utf8').matchAll(new RegExp(`workflows/${workflow.replace('.', '\\.')}@v\\d+\\n {4}permissions:\\n((?: {6}[a-z-]+: \\w+\\n)+)`, 'g'))];
