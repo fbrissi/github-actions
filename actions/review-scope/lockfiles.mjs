@@ -37,7 +37,7 @@ function npm(text) {
       if (at < 0) continue; // The project itself and its workspaces.
       const name = path.slice(at + 'node_modules/'.length);
       if (entry.link) add(name, `link:${entry.resolved ?? ''}`);
-      else add(name, entry.version, [entry.name ?? '', entry.resolved ?? '', entry.integrity ?? '']);
+      else add(name, entry.version, [entry.resolved ?? '', entry.integrity ?? '', ...(entry.name ? [`npm-name:${entry.name}`] : [])].join('\n'));
     }
     return packages;
   }
@@ -52,12 +52,21 @@ function npm(text) {
   return packages;
 }
 
+// What a Composer entry says besides its version and origin. Composer writes it into the installed autoloader and plugin
+// list without comparing it with the package it downloads, so it counts like code.
+const COMPOSER_INFO = new Set(['name', 'version', 'source', 'dist', 'time', 'description', 'keywords', 'homepage', 'license', 'authors', 'support', 'funding', 'abandoned', 'notification-url']);
+const composerLoads = (entry) => [entry.type ?? '', entry.autoload ?? {}, entry['include-path'] ?? [], entry['target-dir'] ?? '', entry.bin ?? [], entry.extra?.class ?? '', entry['transport-options'] ?? {}];
+
 function composer(text) {
   const { packages, add } = collector();
   const lock = object(JSON.parse(text), 'the lockfile object');
   if (!Array.isArray(lock.packages)) throw new Error('`packages` is missing');
   for (const entry of [...lock.packages, ...(lock['packages-dev'] ?? [])]) {
-    add(entry.name, entry.version, [entry.source?.url, entry.source?.reference, entry.dist?.url, entry.dist?.reference, entry.dist?.shasum].map((value) => value ?? ''));
+    add(entry.name, entry.version, [
+      entry.source?.url, entry.source?.reference, entry.dist?.url, entry.dist?.reference, entry.dist?.shasum,
+      `composer-loads:${hash(JSON.stringify(composerLoads(entry)))}`,
+      `composer-entry:${hash(JSON.stringify(Object.entries(entry).filter(([key]) => !COMPOSER_INFO.has(key))))}`
+    ].map((value) => value ?? ''));
   }
   return packages;
 }
@@ -330,34 +339,65 @@ const clean = (value) => {
 };
 
 // Where a version comes from: the scheme and host of each URL its lockfile entry names. A host alone says too little when
-// anybody can publish there, so a code host keeps the owner, and a URL that does not name the package keeps the start
-// of its path (a registry that serves `foo` from the address of `bar`).
+// anybody can publish there, so a code host keeps the owner, and a URL that does not name exactly this package keeps the
+// start of its path (a registry that serves `foo` from the address of `foo-evil` or `@evil/foo`).
 const CODE_HOST = /(?:^|\.|\/\/)(?:github|githubusercontent|gitlab|bitbucket|codeberg)\./;
-const squash = (text) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
+const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const decoded = (text) => {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+};
+
+function namesPackage(path, name, version) {
+  const segments = decoded(path).split('/').filter(Boolean);
+  const wanted = name.toLowerCase().split('/');
+  const isNameAt = (end) => end >= wanted.length && wanted.every((part, index) => segments[end - wanted.length + index].toLowerCase().replace(/\.git$/, '') === part)
+    && !(wanted.length === 1 && segments[end - 2]?.startsWith('@'));
+  // An npm registry: `<name>/-/<file>`.
+  const dash = segments.indexOf('-');
+  if (dash >= 0) return isNameAt(dash);
+  if (segments.some((_, index) => isNameAt(index + 1))) return true;
+  if (!name.startsWith('@') && segments.some((segment) => segment.startsWith('@'))) return false;
+  // A file `<name>-<version>`, where Python and `npm pack` write the separators of the name in their own way.
+  const words = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean).map(escaped);
+  const rest = new RegExp(`^${words.join('[-_.]+')}[-_]v?(\\d.*)$`, 'iu').exec(segments.at(-1) ?? '')?.[1];
+  const start = /^\d+(?:\.\d+)?/.exec(version.replace(/^v/, ''))?.[0];
+  return rest !== undefined && start !== undefined && rest.startsWith(start) && !/^\d/.test(rest.slice(start.length));
+}
 
 export function originsOf(name, version, source) {
   const origins = new Set();
   const text = `${version}\n${source}`;
-  const own = squash(name.slice(name.lastIndexOf('/') + 1));
   const add = (scheme, host, path) => {
     const parts = path.split('/').filter((part) => part && part !== 'repos');
     const bare = host.slice(host.lastIndexOf('@') + 1).toLowerCase();
     const at = `${scheme.toLowerCase()}://${bare}`;
-    if (CODE_HOST.test(bare)) origins.add([at, ...parts.slice(0, 1)].join('/'));
-    else origins.add(parts.length === 0 || squash(path).includes(own) ? at : [at, ...parts.slice(0, 2)].join('/'));
+    if (CODE_HOST.test(bare) && bare !== 'npm.pkg.github.com') origins.add([at, ...parts.slice(0, 1)].join('/'));
+    else origins.add(parts.length === 0 || namesPackage(path, name, version) ? at : [at, ...parts.slice(0, 2)].join('/'));
   };
   for (const [, scheme, host, path] of text.matchAll(/([a-z][a-z0-9+.-]*):\/\/([^/\s"'#?,)}\]\\]+)([^\s"'#?,)}\]\\]*)/gi)) add(scheme, host, path);
   for (const [, host, path] of text.matchAll(/(?:^|[\s"'@])[\w.-]+@([\w-]+(?:\.[\w-]+)+):(?!\/\/)([^\s"'#?,)}\]\\]+)/g)) add('ssh', host, path);
-  // Yarn Berry: the entry of one name resolved to the package of another.
+  // Origins without a host: a file of the repository, and the short form of a code host.
+  if (/(?:^|[\s"'@])file:/m.test(text)) origins.add('file:');
+  for (const [, host, owner] of text.matchAll(/(?:^|[\s"'@])(github|gitlab|bitbucket|gist):(?!\/\/)([^\s"'#?,)}\]\\/]+)/gm)) origins.add(`${host}:${owner}`);
+  // The entry of one name resolved to the package of another: Yarn Berry, and npm, which then writes the real name.
   for (const [, real] of text.matchAll(/"(@?[^@"\s]+)@npm:/g)) if (real !== name) origins.add(`npm:${real}`);
+  for (const [, real] of text.matchAll(/^npm-name:(\S+)$/gm)) if (real !== name) origins.add(`npm:${real}`);
   return origins;
 }
 
+const composerTag = (source, tag) => new RegExp(`composer-${tag}:\\w+`).exec(source)?.[0];
+const withoutTags = (source) => source.replace(/composer-(?:loads|entry):\w+/g, '');
+
 // The packages whose versions differ between two parsed lockfiles. `from` or `to` is null for a package or version that
 // was added or removed; a version kept with another URL, checksum, or revision is reported as `(source changed)`.
-// `origin` is where the new versions come from, or null when the lockfile does not say. `unknown` lists the changes
-// whose origin is new: one no package of the lockfile had or, on a code host, another owner than the package had. The
-// owner of a package that was not there is only reported: on a code host, almost every new package has a new one.
+// `origin` is where the new versions come from, or null when the lockfile does not say. `unknown` lists the changes a
+// list of versions does not explain, each with `why`: an origin that no package of the lockfile had, another owner on a
+// code host, or no origin where there was one; or, for Composer, other changes to what is loaded or run. The owner of a
+// package that was not there is only reported: on a code host, almost every new package has a new one.
 export function compareLockfiles(before, after, lockfile) {
   const changes = [];
   const unknown = [];
@@ -366,12 +406,19 @@ export function compareLockfiles(before, after, lockfile) {
   const known = new Set([...before].flatMap(([name, versions]) => [...originsIn(name, versions)].map(hostOf)));
   const report = (name, from, to, versions) => {
     const origins = originsIn(name, versions);
-    const own = originsIn(name, before.get(name) ?? new Map());
+    const old = before.get(name) ?? new Map();
+    const own = originsIn(name, old);
     const change = { name: clean(name), from, to, origin: origins.size ? clean([...origins].sort(byText).join(', ')) : null, lockfile };
     changes.push(change);
-    // A lockfile that did not exist, or named no origin, has nothing to compare with.
-    const isNew = (origin) => !own.has(origin) && (!known.has(hostOf(origin)) || (own.size > 0 && CODE_HOST.test(origin)));
-    if (known.size && [...origins].some(isNew)) unknown.push(change);
+    // A lockfile that did not exist has nothing to compare with, nor has a new package when no other named an origin. A
+    // package that was there may only move to a plain host the lockfile already used.
+    const isNew = (origin) => !own.has(origin) && (!known.has(hostOf(origin)) || (old.size > 0 && !/^[^/]+:\/\/[^/]+$/.test(origin)));
+    const hasNone = ([version, source]) => originsOf(name, version, source).size === 0;
+    const loads = new Set([...old.values()].map((source) => composerTag(source, 'loads')));
+    if ((known.size || old.size) && [...origins].some(isNew)) unknown.push({ ...change, why: `from ${change.origin}` });
+    else if (old.size && ![...old].some(hasNone) && versions.some(hasNone)) unknown.push({ ...change, why: 'without the origin it had' });
+    else if (old.size && versions.some(([, source]) => !loads.has(composerTag(source, 'loads')))) unknown.push({ ...change, why: 'with another autoload, type, bin, or plugin class' });
+    else if (versions.some(([version, source]) => old.has(version) && withoutTags(old.get(version)) === withoutTags(source))) unknown.push({ ...change, why: 'with other metadata for the same version and origin' });
   };
   for (const name of [...new Set([...before.keys(), ...after.keys()])].sort(byText)) {
     const old = before.get(name) ?? new Map();

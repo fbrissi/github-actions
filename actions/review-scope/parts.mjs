@@ -84,7 +84,7 @@ function unitsOf(files) {
 }
 
 const byUnit = (a, b) => byText(a.anchor, b.anchor) || byText(a.files[0].path, b.files[0].path);
-const linesOf = (files) => files.reduce((sum, file) => sum + file.additions + file.deletions, 0);
+const linesOf = (files) => files.reduce((sum, file) => sum + (file.lines ?? file.additions + file.deletions), 0);
 
 function group(units) {
   const files = units.flatMap((unit) => unit.files);

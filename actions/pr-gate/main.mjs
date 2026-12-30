@@ -140,11 +140,13 @@ async function reviewFacts(ctx, api, pr, { comments, trusted, checkNames = new S
     review = await readReview(api, repo, pr, await trustedCheckRun(api, repo, head, name, ctx['review-workflow'] || 'code-review.yml', branch));
     if (review.status === 'none' && checkNames.has(name)) review = { status: 'untrusted' };
   }
+  const reviews = await readReviews(api, repo, pr, ignored);
   return {
     pull: { state: pr.state, draft: pr.draft, author: pr.user?.login },
     head,
     review,
-    reviews: await readReviews(api, repo, pr, ignored),
+    // An approval does not say which base branch it saw: after a change of it, only one that follows a new review counts.
+    reviews: review.rebased ? reviews.map((item) => ({ ...item, mayWrite: false })) : reviews,
     fix: readFixPass(comments, head)
   };
 }

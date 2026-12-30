@@ -5,7 +5,8 @@
 
 const VERDICT_LINE = /^review-verdict: (approve|changes|partial)$/gm;
 const COMMIT_LINE = /^reviewed-commit: ([0-9a-f]{40})$/gm;
-const PROOF = /^code-review-verdict-(\d+)-([0-9a-f]{40})-(\d+)-(approve|changes|partial)$/;
+const BASE_LINE = /^reviewed-base: (\S+)$/gm;
+const PROOF = /^code-review-verdict-(\d+)-([0-9a-f]{40})-([0-9a-f]{12})-(\d+)-(approve|changes|partial)$/;
 
 const only = (text, pattern) => {
   const found = [...String(text ?? '').matchAll(pattern)];
@@ -14,15 +15,19 @@ const only = (text, pattern) => {
 
 // The verdict of a completed `Code Review` check: what its output says, confirmed by the artifact its run uploaded. Any
 // workflow of the repository, one on a pull request branch included, can create or edit a check run as the same GitHub
-// Actions App and point it at a real review run, but only the review run itself can upload its artifacts.
-export function confirmedVerdict({ output = '', artifacts = [], head = '', number = 0 } = {}) {
+// Actions App and point it at a real review run, but only the review run itself can upload its artifacts. `attempt` is
+// the run's own attempt: the number in an artifact name is only a claim. `baseKey` is the hash of `base` in that name.
+// `rebased` means that the pull request got another base branch since the review.
+export function confirmedVerdict({ output = '', artifacts = [], head = '', number = 0, attempt = 0, base = '', baseKey = '' } = {}) {
   const verdict = only(output, VERDICT_LINE);
   const commit = only(output, COMMIT_LINE);
+  const reviewedBase = only(output, BASE_LINE);
+  if (reviewedBase && reviewedBase !== base) return { verdict: '', rebased: true, problem: `the code review is for the base branch ${reviewedBase}, not ${base}, so an approval counts only after a new review` };
   if (!verdict) return { verdict: '', problem: 'the code review recorded no valid verdict' };
   if (commit !== head) return { verdict: '', problem: `the code review verdict is for ${commit ? commit.slice(0, 7) : 'an unknown commit'}, not this commit` };
-  const proofs = artifacts.map((name) => PROOF.exec(name)).filter((match) => match && Number(match[1]) === Number(number) && match[2] === head);
-  const attempt = Math.max(0, ...proofs.map((match) => Number(match[3])));
-  const confirmed = [...new Set(proofs.filter((match) => Number(match[3]) === attempt).map((match) => match[4]))];
+  if (!reviewedBase) return { verdict: '', problem: 'the code review verdict names no base branch' };
+  const proofs = artifacts.map((name) => PROOF.exec(name)).filter((match) => match && Number(match[1]) === Number(number) && match[2] === head && match[3] === baseKey);
+  const confirmed = [...new Set(proofs.filter((match) => Number(match[4]) === Number(attempt)).map((match) => match[5]))];
   if (confirmed.length !== 1 || confirmed[0] !== verdict) return { verdict: '', problem: 'the code review verdict of the check does not match its review run' };
   return { verdict, problem: '' };
 }
@@ -158,7 +163,8 @@ export function decideReview({ pull, head, holds = [], checks, review, qa, revie
   const older = requested.filter((item) => item.commit !== head);
   if (older.length > 0) return answer('person', 'changes-requested', `changes requested by ${names(older)} on an earlier commit`);
   if (!approver && !usable) {
-    const next = 'approve this commit, or reply `/ai-resume code-review` to review it again';
+    const again = 'reply `/ai-resume code-review` to review it again';
+    const next = review.rebased ? again : `approve this commit, or ${again}`;
     return review.verdict === 'partial'
       ? answer('person', 'review-partial', `the code review of ${head} is partial; ${next}`)
       : answer('person', 'review-missing', `${review.problem || 'the code review recorded no valid verdict'} (${head}); ${next}`);

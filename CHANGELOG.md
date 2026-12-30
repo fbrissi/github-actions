@@ -21,7 +21,9 @@ only.
   `partial`; the workflow records it with the reviewed commit, and the quality join, PR Fix, Merge Decision, and PR
   Recheck read only that. A partial or missing verdict goes to a person. An approval by a person with write access, on
   the same commit and after the review, overrides the verdict and bot comments, but never a request for changes, failed
-  QA, a red or pending check, an open thread, or a hold. See [Review verdict](docs/workflows/review-verdict.md).
+  QA, a red or pending check, an open thread, or a hold. After a change of the base branch, the verdict no
+  longer counts, nor does an approval in its place, until a new review. See
+  [Review verdict](docs/workflows/review-verdict.md).
 - **The merge decision waits for QA** when no `AI QA` check has reported on the commit; before, a missing check counted as
   no QA. A repository without a QA workflow sets `qa-check-name: ""`. The input of `pr-fix.yml` now defaults to `AI QA`
   instead of empty, so its passes also fix failed QA.
@@ -30,11 +32,18 @@ only.
 - **`code-review.yml` reviews in parts by default** (`review-in-parts: true`). A script decides which files must be
   reviewed; up to 3000 lines and 100 files go to one agent, and above that they are split, with one agent per part. A
   script checks that every file was covered, one second pass reads what is missing, and one review is published. Files
-  still missing end in a comment, never an approval. The next push leaves out files unchanged since the last complete
-  review, and a release pull request leaves out files already approved in their source pull request. It refuses a
-  custom `prompt` and ignores `opencode-command` and `opencode-plugins`; `review-in-parts: false` keeps the single
-  review. New inputs `max-parallel-parts` and `part-timeout-minutes`. See
-  [Review in parts](docs/workflows/code-review.md#review-in-parts).
+  still missing end in a comment, never an approval, and so do files no agent can read in full (binary content, a very
+  long line, more than 1 MiB of changes) until the [scope
+  configuration](actions/review-scope/README.md#files-that-cannot-be-read-in-full) of the base branch excludes them. A
+  dense file counts one line for every 100 bytes, and an approval cannot pass over a confirmed critical or high finding
+  without a reason. The next push leaves out files unchanged since the last complete review, and a release pull request
+  leaves out files already approved in their source pull request. It refuses a custom `prompt` and ignores
+  `opencode-command` and `opencode-plugins`; `review-in-parts: false` keeps the single review. New inputs
+  `max-parallel-parts` and `part-timeout-minutes`. See [Review in parts](docs/workflows/code-review.md#review-in-parts).
+- **The agents of `code-review.yml` load no configuration from the pull request:** settings, hooks, plugins, skills,
+  agents, commands, and guides of the checkout are off, also with `review-in-parts: false`. They read `AGENTS.md` and
+  `CLAUDE.md` as data. A review that used a project skill or command sets `review-skill-source: base` or
+  `opencode-plugins`.
 - **Skills come from `fbrissi/ai-skills` `v2` by default** (`ai-skills-ref`, `skills-ref`), which prints the lines above.
 - **A single AWS role is refused.** `aws-role-to-assume` without `app-role-to-assume` fails the first job of
   `ai-complement.yml`, `ai-task.yml`, `branch-update.yml`, `branch-update-command.yml`, `code-review.yml`,
@@ -75,7 +84,8 @@ only.
   reason each.
 - **`workflow-permissions` action:** fails in CI when a job grants a reusable workflow less than its jobs request,
   through nested workflows, before GitHub refuses the run. Quality Checks runs it here.
-- **`ai-harness`:** optional `opened-files` input, which lists the repository files the agent opened with its read tool.
+- **`ai-harness`:** optional `opened-files` input, which lists the repository files the agent opened with its read tool,
+  and `project-settings: false`, which keeps the harness from loading the configuration in the checkout.
 
 ### Changed
 

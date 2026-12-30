@@ -13,13 +13,21 @@ import { splitParts } from './parts.mjs';
 
 export const DEFAULT_LIMITS = { maxLines: 3000, maxFiles: 100, maxParts: 12 };
 // Raise it when the exclusion rules change in code: a review made under other rules then never excludes a file.
-const POLICY_VERSION = 1;
+const POLICY_VERSION = 2;
 // Only what nothing runs: a name or a header does not prove that a generator wrote a file, so generated code stays in the
 // review unless the project excludes it on the base branch.
 const GENERATED = ['**/*.js.map', '**/*.css.map'];
 // Formats a reviewer cannot read and nothing executes. Other binary files (programs, archives, a source file with a NUL
 // byte) stay in the review.
 const ASSETS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'ico', 'icns', 'bmp', 'tif', 'tiff', 'psd', 'woff', 'woff2', 'ttf', 'otf', 'eot', 'mp3', 'mp4', 'm4a', 'wav', 'ogg', 'webm', 'mov', 'avi', 'flac', 'pdf']);
+// Binary files the reading tool of a harness can still show.
+const SHOWN = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'pdf']);
+// A changed line counts as one more line for every this many bytes, about three times the average of source code.
+const LINE_BYTES = 100;
+// What an agent can read in full. Claude Code returns at least 25000 tokens for one read, and a token is at least one
+// byte; OpenCode cuts every line at 2000 characters, so its callers pass less.
+const MAX_LINE_BYTES = 25_000;
+const MAX_CHANGE_BYTES = 1024 * 1024;
 const REGULAR = new Set(['100644', '100755']);
 const NONE = '000000';
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -101,6 +109,38 @@ export function createGit(directory) {
       return new Set(fields(['diff-tree', '-r', '-z', '--name-only', '--no-renames', ...diffFlags, from, to]));
     },
     blob: (sha) => run(['cat-file', 'blob', sha]),
+    // The size of a text change: the bytes of its added and removed lines, and of the longest one.
+    changeSize({ oldMode, newMode, oldSha, newSha }) {
+      let bytes = 0;
+      let longest = 0;
+      const count = (content, from, to) => {
+        for (let start = from; start < to;) {
+          const found = content.indexOf(10, start);
+          const end = found < 0 || found > to ? to : found;
+          bytes += end - start;
+          longest = Math.max(longest, end - start);
+          start = end + 1;
+        }
+      };
+      try {
+        if (oldMode === NONE || newMode === NONE) {
+          const content = run(['cat-file', 'blob', newMode === NONE ? oldSha : newSha]);
+          count(content, 0, content.length);
+          return { bytes, longest };
+        }
+        const patch = run([plain, 'diff', '--text', '-U0', ...diffFlags, oldSha, newSha]);
+        for (let start = Math.max(0, patch.indexOf('\n@@')); start < patch.length;) {
+          const found = patch.indexOf(10, start);
+          const end = found < 0 ? patch.length : found;
+          if (patch[start] === 0x2b || patch[start] === 0x2d) count(patch, start + 1, end);
+          start = end + 1;
+        }
+        return { bytes, longest };
+      } catch (error) {
+        if (error.code !== 'ENOBUFS') throw error;
+        return { bytes: Infinity, longest: Infinity };
+      }
+    },
     // Git's own test, a NUL in the first 8000 bytes, without reading a large blob whole.
     isBinary(sha) {
       let start;
@@ -172,7 +212,8 @@ export function readContext(env) {
     configPath: env.REVIEW_SCOPE_CONFIG_PATH || '.github/review-scope.json',
     previousReviewPath: env.REVIEW_SCOPE_PREVIOUS_REVIEW_PATH || '',
     sourceReviewsPath: env.REVIEW_SCOPE_SOURCE_REVIEWS_PATH || '',
-    limits: { maxLines: limit('MAX_LINES'), maxFiles: limit('MAX_FILES'), maxParts: limit('MAX_PARTS') }
+    limits: { maxLines: limit('MAX_LINES'), maxFiles: limit('MAX_FILES'), maxParts: limit('MAX_PARTS') },
+    maxLineBytes: limit('MAX_LINE_BYTES')
   };
 }
 
@@ -400,6 +441,23 @@ function sourceReviews(git, ctx, rules, mergeBases, notices) {
   }
 }
 
+// Why an agent cannot read the whole change of a file, or null, and how many lines the change counts for.
+function measure(git, entry, maxLineBytes) {
+  const lines = entry.additions + entry.deletions;
+  const isBlob = (mode) => mode !== NONE && mode !== '160000';
+  if (entry.oldSha === entry.newSha || ![entry.oldMode, entry.newMode].every((mode) => mode === NONE || isBlob(mode))) return { lines, unreadable: null };
+  const deleted = entry.newMode === NONE;
+  if (entry.binary) {
+    const extension = /\.([^./]+)$/.exec(entry.path)?.[1].toLowerCase();
+    return { lines, unreadable: deleted || SHOWN.has(extension) ? null : 'binary content' };
+  }
+  const { bytes, longest } = git.changeSize(entry);
+  // Nobody has to read what a deleted file held line by line.
+  if (!deleted && longest > maxLineBytes) return { lines, unreadable: `a line longer than ${maxLineBytes} bytes` };
+  if (!deleted && bytes > MAX_CHANGE_BYTES) return { lines, unreadable: `more than ${MAX_CHANGE_BYTES} changed bytes` };
+  return { lines: deleted ? lines : Math.max(lines, Math.ceil(bytes / LINE_BYTES)), unreadable: null };
+}
+
 export function buildScope(ctx, git = createGit(ctx.directory)) {
   for (const sha of [ctx.base, ctx.head]) if (!git.hasCommit(sha)) throw new Error(`Commit ${sha} is not in the clone.`);
   const mergeBases = git.mergeBases(ctx.base, ctx.head);
@@ -434,8 +492,8 @@ export function buildScope(ctx, git = createGit(ctx.directory)) {
       const seen = new Set();
       dependencies.push(...changes.filter((change) => !seen.has(JSON.stringify(change)) && seen.add(JSON.stringify(change))));
       if (unknown.length) {
-        const names = [...new Set(unknown.map(({ name, origin }) => `${name} from ${origin}`))];
-        notices.push(`The lockfile ${JSON.stringify(entry.path)} stays in the review because packages come from a new origin: ${oneLine(names.slice(0, 5).join('; '))}${names.length > 5 ? `; and ${names.length - 5} more` : ''}.`);
+        const names = [...new Set(unknown.map(({ name, why }) => `${name} ${why}`))];
+        notices.push(`The lockfile ${JSON.stringify(entry.path)} stays in the review because packages come from a new origin or changed in a way their versions do not show: ${oneLine(names.slice(0, 5).join('; '))}${names.length > 5 ? `; and ${names.length - 5} more` : ''}.`);
         return null;
       }
       return changes.length ? `${rule.reason}: its package changes are in \`dependencies\`` : `${rule.reason}: no package version or source changed`;
@@ -467,14 +525,18 @@ export function buildScope(ctx, git = createGit(ctx.directory)) {
       }
     }
     const modeOnly = entry.letter === 'M' && entry.oldSha === entry.newSha;
+    const { lines, unreadable } = measure(git, entry, ctx.maxLineBytes ?? MAX_LINE_BYTES);
     files.push({
       path,
       status: modeOnly ? 'mode-changed' : STATUS[entry.letter] ?? 'modified',
       ...(previousPath === null ? {} : { previousPath }),
       additions: entry.additions,
-      deletions: entry.deletions
+      deletions: entry.deletions,
+      ...(lines > entry.additions + entry.deletions ? { lines } : {}),
+      ...(unreadable ? { unreadable } : {})
     });
-    if (entry.binary) notices.push(`${JSON.stringify(path)} has binary content and stays in the review: its lines are not counted.`);
+    if (unreadable) notices.push(`${JSON.stringify(path)} cannot be read in full by an agent (${unreadable}), so the review stays partial. If it needs no review, exclude it in the configuration of the base branch.`);
+    else if (entry.binary) notices.push(`${JSON.stringify(path)} has binary content and stays in the review: its lines are not counted.`);
     if (entry.position > 0) notices.push(`${JSON.stringify(path)} differs only from the merge base ${mergeBases[entry.position]}, not from ${mergeBases[0]}.`);
   }
 

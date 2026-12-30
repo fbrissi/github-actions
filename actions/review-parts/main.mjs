@@ -35,10 +35,11 @@ export const verdictOf = (text) => VERDICT.exec(plainLines(text).at(-1).trim())?
 
 async function pullRequest(api, env) {
   const { data } = await api.request('GET', `/repos/${env.GITHUB_REPOSITORY}/pulls/${env.PR_NUMBER}`);
-  return { data, stale: data.head.sha !== env.HEAD_SHA };
+  // A review is of the change against one base branch: the branch may move forward, the pull request may not get another.
+  return { data, stale: data.head.sha !== env.HEAD_SHA || Boolean(env.BASE_REF) && data.base.ref !== env.BASE_REF };
 }
 
-const staleNotice = (env) => `::notice::Pull request #${env.PR_NUMBER} moved from ${env.HEAD_SHA}: this review is discarded.`;
+const staleNotice = (env) => `::notice::Pull request #${env.PR_NUMBER} moved from ${env.HEAD_SHA} or got another base branch: this review is discarded.`;
 
 // --- Trusted job with the App key ----------------------------------------------------------------------------------
 
@@ -249,12 +250,21 @@ const withoutNotCovered = (text) => text.split('\n').filter((line) => !/^\W*not 
 
 // What may be published. The coverage computed here decides, never the text of an agent: with a file left, no approval
 // goes out and the verdict is `partial`. An agent that contradicts itself publishes nothing.
-export function settle({ requests, output, missing, repo, pull }) {
+//
+// An approval also stops at a critical or high finding that its reviewer confirmed, unless the text of the concluding
+// agent names the id of the finding next to a reason: dropping it in silence is not a conclusion.
+export function settle({ requests, output, missing, unreadable = new Map(), findings = [], repo, pull }) {
   const agentVerdict = verdictOf(output) ?? fail('The agent gave no `review-verdict:` line, so nothing is published.');
   const reviews = requests.filter(isReview);
   if (reviews.length > 1) fail(`The agent queued ${reviews.length} reviews instead of one, so nothing is published.`);
   for (const review of reviews) if (typeof review.body?.body === 'string') review.body.body = withoutVerdict(review.body.body);
-  if (!missing.length) {
+  const said = [...plainLines(output), ...String(reviews[0]?.body?.body ?? '').split('\n')];
+  const isSettled = ({ id }) => said.some((line) => {
+    const at = line.search(new RegExp(`(?<![\\w-])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`));
+    return at >= 0 && (line.slice(0, at) + line.slice(at + id.length)).match(/\p{L}{2,}/gu)?.length >= 3;
+  });
+  const open = agentVerdict === 'approve' ? findings.filter((finding) => finding.confirmed && ['critical', 'high'].includes(finding.severity) && !isSettled(finding)) : [];
+  if (!missing.length && !open.length) {
     if (reviews.length && isApproval(reviews[0].body) !== (agentVerdict === 'approve')) fail(`The agent's verdict is ${agentVerdict}, but the review it queued says otherwise, so nothing is published.`);
     return { requests, output, verdict: agentVerdict };
   }
@@ -266,9 +276,18 @@ export function settle({ requests, output, missing, repo, pull }) {
   }
   if (review.body.event === 'APPROVE' && !review.body.body) review.body.body = '★★★★★';
   review.body.event = 'COMMENT';
-  review.body.body = [withoutNotCovered(review.body.body ?? ''), `Not covered: ${listed(missing)} (no reviewer returned a valid result for them after two passes)`].filter(Boolean).join('\n\n');
+  const left = missing.filter((path) => !unreadable.has(path));
+  const reasons = [
+    ...(left.length ? [`${listed(left)} (no reviewer returned a valid result for them after two passes)`] : []),
+    ...(unreadable.size ? [`${listed([...unreadable.keys()])} (no agent can read them in full: ${[...new Set(unreadable.values())].join(', ')})`] : [])
+  ];
+  const notes = [
+    ...(missing.length ? [`Not covered: ${reasons.join('; ')}`] : []),
+    ...(open.length ? [`Confirmed by a reviewer, but neither published nor refused with a reason: ${open.slice(0, LIST_LIMIT).map(({ id, severity, path, title }) => `${code(id)} (${severity}) in ${code(path)}: ${code(title)}`).join('; ')}`] : [])
+  ];
+  review.body.body = [withoutNotCovered(review.body.body ?? ''), ...notes].filter(Boolean).join('\n\n');
   const text = withoutNotCovered(plainLines(output).slice(0, -1).join('\n'));
-  return { requests: result, output: `${text}\nNot covered: ${listed(missing)}\nreview-verdict: partial\n`, verdict: 'partial' };
+  return { requests: result, output: `${[text, ...notes].join('\n')}\nreview-verdict: partial\n`, verdict: 'partial' };
 }
 
 export async function conclude(env, api, log = console.log) {
@@ -294,6 +313,8 @@ export async function conclude(env, api, log = console.log) {
     requests: entries.map((entry) => entry.value),
     output: read(join(agent, 'files', OUTPUT_NAME)),
     missing: covered.missing,
+    unreadable: covered.unreadable,
+    findings: covered.results.flatMap((result) => result.findings),
     repo: env.GITHUB_REPOSITORY,
     pull: env.PR_NUMBER
   });

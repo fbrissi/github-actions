@@ -95,6 +95,13 @@ inputs:
       condensed output, and write its token savings to the job summary. `false` skips it.
     required: false
     default: "true"
+  project-settings:
+    description: >-
+      `false` keeps the harness from loading the configuration in the checkout: settings with their hooks, plugins,
+      skills, agents, commands, and the guides (`CLAUDE.md`, `AGENTS.md`). For an agent that must not take instructions
+      from the change it judges. What this action installs is still loaded.
+    required: false
+    default: "true"
   timeout-minutes:
     description: Maximum harness run time in minutes.
     required: false
@@ -171,8 +178,16 @@ runs:
         OUTPUT_FILE: ${{ inputs.output-file }}
         RTK: ${{ inputs.rtk }}
         OPENED_FILES: ${{ inputs.opened-files }}
+        PROJECT_SETTINGS: ${{ inputs.project-settings }}
       run: |
         set -euo pipefail
+        case "${PROJECT_SETTINGS:-true}" in
+          true | false) ;;
+          *)
+            echo "::error::project-settings must be 'true' or 'false', got '${PROJECT_SETTINGS}'."
+            exit 1
+            ;;
+        esac
         harness="${HARNESS:-claude}"
         case "$harness" in
           opencode | claude) ;;
@@ -249,10 +264,17 @@ runs:
       shell: bash
       env:
         OPENCODE_PLUGINS: ${{ inputs.opencode-plugins }}
+        PROJECT_SETTINGS: ${{ inputs.project-settings }}
       run: |
         set -euo pipefail
+        scope=()
+        if [ "$PROJECT_SETTINGS" = 'false' ]; then
+          # Without --global, the plugin is added to the configuration of the checkout, which is not loaded then.
+          scope=(--global)
+          export OPENCODE_DISABLE_PROJECT_CONFIG=1
+        fi
         for plugin in $OPENCODE_PLUGINS; do
-          timeout --foreground --kill-after=30s 5m opencode plugin "$plugin"
+          timeout --foreground --kill-after=30s 5m opencode plugin ${scope[@]+"${scope[@]}"} "$plugin"
         done
 
     - name: Setup Node
@@ -322,6 +344,7 @@ runs:
         AI_INSTRUCTIONS: ${{ inputs.instructions }}
         AI_OUTPUT_FILE: ${{ steps.resolve.outputs.output-file }}
         AI_OPENED_FILES_FILE: ${{ steps.resolve.outputs.opened-files-file }}
+        AI_PROJECT_SETTINGS: ${{ inputs.project-settings }}
         AI_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
         OPENCODE_COMMAND: ${{ inputs.opencode-command }}
         OPENCODE_MODEL: ${{ inputs.opencode-model }}

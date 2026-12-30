@@ -19,7 +19,7 @@ const roundComments = (head = OLD) => [1, 2, 3].map((round) => bot(`<!-- pr-fix 
 const checkRun = (id, name, conclusion = 'success') => ({
   id, name, status: 'completed', conclusion, started_at: AT, external_id: String(id), app: { id: 1 }, check_suite: { id }, html_url: `https://example.test/${id}`
 });
-const reviewed = (verdict, head = HEAD) => ({ ...checkRun(502, 'Code Review'), output: { summary: `Done.\n\nreview-verdict: ${verdict}\nreviewed-commit: ${head}` } });
+const reviewed = (verdict, head = HEAD) => ({ ...checkRun(502, 'Code Review'), output: { summary: `Done.\n\nreview-verdict: ${verdict}\nreviewed-commit: ${head}\nreviewed-base: release/1` } });
 const CHECKS = [checkRun(501, 'Quality Checks'), reviewed('approve'), checkRun(503, 'AI QA')];
 
 // A repository with one pull request, which records what the jobs write.
@@ -38,9 +38,9 @@ function repository({ checks = CHECKS, comments = roundComments(), reviews = [],
     ['POST', /^\/issues\/7\/comments$/, {}],
     ['GET', /^\/actions\/runs$/, { workflow_runs: [{ check_suite_id: 501, event: 'pull_request', path: '.github/workflows/quality-checks.yml' }] }],
     ['GET', /^\/actions\/runs\/(\d+)$/, ([, id]) => ({
-      path: `.github/workflows/${id === '503' ? 'qa' : 'code-review'}.yml`, head_branch: 'main', event: 'workflow_dispatch', repository: { full_name: REPO }
+      path: `.github/workflows/${id === '503' ? 'qa' : 'code-review'}.yml`, head_branch: 'main', event: 'workflow_dispatch', run_attempt: 1, repository: { full_name: REPO }
     })],
-    ['GET', /^\/actions\/runs\/502\/artifacts$/, { artifacts: uploaded ? [{ name: `code-review-verdict-7-${HEAD}-1-${uploaded}` }] : [] }],
+    ['GET', /^\/actions\/runs\/502\/artifacts$/, { artifacts: uploaded ? [{ name: `code-review-verdict-7-${HEAD}-c216c692b188-1-${uploaded}` }] : [] }],
     ['GET', /^\/collaborators\/[^/]+\/permission$/, { permission, role_name: permission }],
     ['GET', /^\/actions\/workflows\/[^/]+\/runs$/, { workflow_runs: [] }],
     ['GET', /^\/commits\/a{40}\/check-runs$/, (match, path) => {

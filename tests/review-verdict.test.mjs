@@ -2,6 +2,7 @@
 // the artifact and the check output that record it, and the module that confirms it.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +11,7 @@ import { confirmedVerdict } from '../actions/pr-gate/review-verdict.mjs';
 import { jobsOf, readWorkflow, render } from './workflow-helpers.mjs';
 
 const HEAD = 'a'.repeat(40);
+const KEY = createHash('sha256').update('release/1').digest('hex').slice(0, 12);
 const jobs = jobsOf(readWorkflow('code-review.yml'));
 const block = (job, marker, key) => {
   const step = jobs[job].block.split(/\n(?= {6}- )/).find((item) => item.includes(marker));
@@ -41,7 +43,7 @@ function read(output) {
 async function finish(verdict, result = 'success') {
   let update;
   const github = { rest: { checks: { update: async (values) => { update = values; } } } };
-  const env = { CHECK_RUN_ID: '5', CHECK_NAME: 'Code Review', HEAD_SHA: HEAD, VERDICT: verdict, REVIEW_RESULT: result };
+  const env = { CHECK_RUN_ID: '5', CHECK_NAME: 'Code Review', HEAD_SHA: HEAD, BASE_REF: 'release/1', VERDICT: verdict, REVIEW_RESULT: result };
   const AsyncFunction = (async () => {}).constructor;
   await new AsyncFunction('github', 'context', 'process', block('finish-review', 'CHECK_RUN_ID:', 'script'))(github, { repo: { owner: 'acme', repo: 'app' } }, { env });
   return update;
@@ -60,15 +62,28 @@ describe('review verdict', () => {
   it('is recorded so that the gates confirm it, for the reviewed commit and pull request only', async () => {
     const upload = jobs['finish-review'].steps.find((step) => step.name === 'Upload the review verdict').with.name;
     const name = render(upload, {
-      needs: { 'start-review': { outputs: { pr_number: '7', head_sha: HEAD } } }, env: { VERDICT: 'changes' }, github: { run_attempt: 2 }
+      needs: { 'start-review': { outputs: { pr_number: '7', head_sha: HEAD } } }, env: { VERDICT: 'changes' }, steps: { verdict: { outputs: { base_key: KEY } } }, github: { run_attempt: 2 }
     });
     const { conclusion, output } = await finish('changes');
     assert.equal(conclusion, 'success');
     assert.match(output.summary, /^The AI harness completed the pull request review\./);
-    const confirm = (values) => confirmedVerdict({ output: output.summary, artifacts: [name], head: HEAD, number: 7, ...values }).verdict;
+    const confirm = (values) => confirmedVerdict({ output: output.summary, artifacts: [name], head: HEAD, number: 7, attempt: 2, base: 'release/1', baseKey: KEY, ...values }).verdict;
     assert.equal(confirm(), 'changes');
-    assert.equal(confirm({ number: 8 }), '');
+    for (const other of [{ number: 8 }, { attempt: 3 }, { base: 'main' }]) assert.equal(confirm(other), '');
     assert.equal(confirm({ artifacts: [] }), '');
+  });
+
+  it('names the artifact with the hash the gates compute from the base branch', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'verdict-'));
+    try {
+      const run = spawnSync('bash', ['-eo', 'pipefail', '-c', block('finish-review', 'name: Write the review verdict', 'run')], {
+        env: { PATH: process.env.PATH, VERDICT: 'approve', BASE_REF: 'release/1', RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, 'gh') }, encoding: 'utf8'
+      });
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(readFileSync(join(dir, 'gh'), 'utf8'), `base_key=${KEY}\n`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('records no verdict for a review without a valid line, or that failed', async () => {

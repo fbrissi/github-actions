@@ -13,17 +13,26 @@ disagree about the same facts. Star grades are for people: no gate reads them.
 2. [`code-review.yml`](code-review.md), not the agent, reads that line. Anything else than an exact last line is no
    verdict.
 3. When the review succeeded, the job that completes the check, which never runs the agent, uploads an artifact named
-   `code-review-verdict-<pr>-<head sha>-<run attempt>-<verdict>` and writes `review-verdict: <verdict>` and
-   `reviewed-commit: <head sha>` in the check output.
+   `code-review-verdict-<pr>-<head sha>-<base hash>-<run attempt>-<verdict>` and writes `review-verdict: <verdict>`,
+   `reviewed-commit: <head sha>`, and `reviewed-base: <base branch>` in the check output. The base hash is the first 12
+   characters of the SHA-256 of the base branch name.
 
 A gate trusts the verdict only when all of this holds:
 
 - The check has the name `review-check-name`, and its run is `review-workflow`, dispatched on the default branch of this
   repository. When several runs reviewed the head, the newest run counts, whatever the dates of the checks say.
-- The recorded commit is the current head.
-- The artifacts of that run name the same pull request, commit, and verdict. Any workflow with `checks: write`, one on a
-  pull request branch included, can create or edit a check run as the same GitHub Actions App, so neither the name, the
-  App, nor the text of a check proves anything. Only the run itself can upload its artifacts.
+- The recorded commit is the current head, and the recorded base branch is the current one. That the base branch moved
+  forward does not matter.
+- An artifact of the run's latest attempt names the same pull request, commit, base branch, and verdict. Without one
+  there is no verdict: after "Re-run failed jobs" of a caller whose review had already ended, run the review again.
+
+Any workflow with `checks: write`, one on a pull request branch included, can create or edit a check run as the same
+GitHub Actions App, so neither the name, the App, nor the text of a check proves anything. Only the run itself can upload its artifacts.
+
+What remains: every job of the run can upload artifacts, so code that runs in it (an install script of the pull request,
+or a hijacked agent) might name one like a verdict. It counts only when that attempt uploaded no other verdict, and when
+somebody also writes the matching text in a check run that succeeded, which takes `checks: write`. The verdict is not
+signed: the quality join, the recheck, and the feedback dispatcher have no App key to check a signature with.
 
 The conclusion of the QA check has no such proof: a workflow of the repository with `checks: write` can still edit it.
 
@@ -73,6 +82,10 @@ and:
 - it is on the current head, so a new push ends it;
 - it was submitted after the code review completed, so a new review ends it;
 - it was not dismissed;
+- the pull request still has the base branch the code review recorded. After a change of the base branch, review again
+  and approve after that. Without a code review (`review-check-name: ""`), or when the base branch was changed and
+  changed back, a gate cannot tell. Nor can the count of approvals the base needs: after a new review that ends in
+  `approve`, an approval from before the change still counts there, unless it was dismissed;
 - the person can write to the repository, is not a bot, and is not the author of the pull request.
 
 It never overrides rows 1 to 8 and 14, a request for changes by anyone, failed QA, or a comment by another person.

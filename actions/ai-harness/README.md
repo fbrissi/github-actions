@@ -68,6 +68,7 @@ narrowest tokens that work.
 | `github-token` | `""` | Exposed as `GITHUB_TOKEN`/`GH_TOKEN` (with `GH_REPO` set to the current repository); with it, [`setup-gh`](../setup-gh/README.md) installs `gh` first when the runner lacks it. Omit it when the task must not reach GitHub. |
 | `github-outbox` | `""` | Directory for the GitHub changes the agent queues instead of making them. When set, the agent gets the [`ai-outbox`](#github-outbox) command and the prompt says GitHub is read-only in this run; [`ai-publish`](../ai-publish/README.md) sends the queued requests from a later job. |
 | `opened-files` | `false` | `true` lists the repository files the agent opened with the harness's read tool in `opened-files-file` (see [Opened files](#opened-files)). `false` changes nothing in how the harness runs. |
+| `project-settings` | `true` | `false` keeps the harness from loading the configuration in the checkout (see [Project settings](#project-settings)). |
 | `export-session` | `false` | `true` prints the OpenCode session to the job log after the run. Off by default: the transcript holds what the agent read, and the log of a public repository is public. |
 
 ## OIDC and the GitHub outbox
@@ -139,6 +140,20 @@ ends its turn would then lose the work while the step passed. The `claude` harne
   text as before;
 - the step fails when Claude Code exits non-zero, prints no JSON result, ends with a result other than `success` or
   with `is_error`, or reports that it stopped background tasks still running.
+
+## Project settings
+
+A harness loads configuration from the directory it runs in, and some of it runs commands (hooks, plugins). Set
+`project-settings: "false"` for an agent that judges a change it must not take instructions from, such as a reviewer:
+
+- Claude Code runs with `--setting-sources user`: no `.claude/` of the checkout (settings, hooks, skills, agents,
+  commands) and no `CLAUDE.md`.
+- OpenCode runs with `OPENCODE_DISABLE_PROJECT_CONFIG` and `OPENCODE_DISABLE_EXTERNAL_SKILLS`: no `opencode.json`, no
+  `.opencode/`, no `AGENTS.md` or `CLAUDE.md`, and no `.claude/` or `.agents/` skills. `opencode-plugins` are installed in
+  the user configuration instead of the checkout.
+
+Skills, agents, plugins, and rtk that this action installs still work. The agent can still read every file, so name the
+guides in the prompt when it needs them. Other values than `true` and `false` fail the step.
 
 ## Opened files
 

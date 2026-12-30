@@ -76,14 +76,16 @@ export function readResult(root, prefix, id, assigned) {
 export const partsOf = (scope) => (scope.parts.length ? scope.parts : [{ id: '1', files: [], lines: 0 }]);
 
 // `missing` files are in no valid result. `unopened` files are in one, but the harness did not see the agent open them.
-// That proves nothing, so they get the second pass too and, after it, only a warning.
+// That proves nothing, so they get the second pass too and, after it, only a warning. `unreadable` files are missing
+// whatever a result says, and a second pass would not change it.
 export function coverage(scope, root, prefix) {
   const deleted = new Set(scope.files.filter((file) => file.status === 'deleted').map((file) => file.path));
+  const unreadable = new Map(scope.files.filter((file) => file.unreadable).map((file) => [file.path, file.unreadable]));
   const compare = ({ result, opened }, assigned) => {
     const declared = new Set(result?.filesReviewed ?? []);
     return {
-      missing: assigned.filter((path) => !declared.has(path)),
-      unopened: opened ? assigned.filter((path) => declared.has(path) && !opened.has(path) && !deleted.has(path)) : []
+      missing: assigned.filter((path) => !declared.has(path) && !unreadable.has(path)),
+      unopened: opened ? assigned.filter((path) => !unreadable.has(path) && declared.has(path) && !opened.has(path) && !deleted.has(path)) : []
     };
   };
   const parts = partsOf(scope);
@@ -102,7 +104,8 @@ export function coverage(scope, root, prefix) {
   }
   return {
     secondPass,
-    missing,
+    missing: [...missing, ...unreadable.keys()],
+    unreadable,
     unopened,
     results: entries.filter((entry) => entry.result).map((entry) => entry.result),
     invalid: entries.filter((entry) => !entry.result).map(({ id, reason }) => ({ part: id, reason }))

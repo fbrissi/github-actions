@@ -23,10 +23,10 @@ const pr = {
 function fakeApi({ comments = [], reviews = [] } = {}) {
   const posted = [];
   const dispatched = [];
-  const run = (workflow) => ({ path: `.github/workflows/${workflow}`, head_branch: 'main', event: 'workflow_dispatch', repository: { full_name: 'octo/app' } });
+  const run = (workflow) => ({ path: `.github/workflows/${workflow}`, head_branch: 'main', event: 'workflow_dispatch', run_attempt: 1, repository: { full_name: 'octo/app' } });
   const check = (id, name) => ({ id, name, status: 'completed', conclusion: 'success', external_id: String(id), started_at: '2026-01-01T00:00:00Z' });
   // The review recorded its verdict in the check, and its own run uploaded the proof.
-  const reviewed = { ...check(11, 'Code Review'), output: { summary: `Done.\n\nreview-verdict: approve\nreviewed-commit: ${HEAD}` } };
+  const reviewed = { ...check(11, 'Code Review'), output: { summary: `Done.\n\nreview-verdict: approve\nreviewed-commit: ${HEAD}\nreviewed-base: main` } };
   const get = {
     '/repos/octo/app': { default_branch: 'main' },
     '/repos/octo/app/pulls/7': pr,
@@ -35,7 +35,7 @@ function fakeApi({ comments = [], reviews = [] } = {}) {
     '/repos/octo/app/pulls/7/reviews': reviews,
     '/repos/octo/app/actions/runs': { workflow_runs: [] },
     '/repos/octo/app/actions/runs/11': run('code-review.yml'),
-    '/repos/octo/app/actions/runs/11/artifacts': { artifacts: [{ name: `code-review-verdict-7-${HEAD}-1-approve` }] },
+    '/repos/octo/app/actions/runs/11/artifacts': { artifacts: [{ name: `code-review-verdict-7-${HEAD}-0d6e4079e367-1-approve` }] },
     '/repos/octo/app/collaborators/person/permission': { permission: 'write' },
     '/repos/octo/app/actions/runs/21': run('qa.yml'),
     [`/repos/octo/app/commits/${HEAD}/check-runs?check_name=Code%20Review`]: { check_runs: [reviewed] },

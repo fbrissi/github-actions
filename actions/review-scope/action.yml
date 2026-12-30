@@ -39,6 +39,10 @@ inputs:
     description: Above this number of parts, `over-limit` is `true` and a person must decide. Empty uses the configuration, then `12`.
     required: false
     default: ""
+  max-line-bytes:
+    description: Longest changed line, in bytes, that the reviewer's reading tool shows in full. A file with a longer one is marked `unreadable`. Empty uses `25000`; use `2000` for OpenCode.
+    required: false
+    default: ""
   output-directory:
     description: Directory outside the clone for `scope.json` and `record.json`. Empty uses `review-scope` in the runner's temporary directory.
     required: false
@@ -86,6 +90,7 @@ runs:
         REVIEW_SCOPE_MAX_LINES: ${{ inputs.max-lines }}
         REVIEW_SCOPE_MAX_FILES: ${{ inputs.max-files }}
         REVIEW_SCOPE_MAX_PARTS: ${{ inputs.max-parts }}
+        REVIEW_SCOPE_MAX_LINE_BYTES: ${{ inputs.max-line-bytes }}
         REVIEW_SCOPE_OUTPUT_DIRECTORY: ${{ inputs.output-directory }}
       run: node "$GITHUB_ACTION_PATH/main.mjs"
 

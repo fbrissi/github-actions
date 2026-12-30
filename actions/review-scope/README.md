@@ -38,6 +38,7 @@ The runner needs git 2.41 or later, and the clone needs the full history with bo
 | `max-lines` | no | configuration, then `3000` | About how many changed lines one part holds. |
 | `max-files` | no | configuration, then `100` | How many files one part holds. |
 | `max-parts` | no | configuration, then `12` | Above it, `over-limit` is `true`. |
+| `max-line-bytes` | no | `25000` | Longest changed line the reviewer's reading tool shows in full. Use `2000` for OpenCode. See [Files that cannot be read in full](#files-that-cannot-be-read-in-full). |
 | `output-directory` | no | `review-scope` in `RUNNER_TEMP` | Directory outside the clone for the two JSON files. |
 
 ## Outputs
@@ -68,7 +69,10 @@ The runner needs git 2.41 or later, and the clone needs the full history with bo
 - `base` is the merge base, so `git diff <base> <head> -- <path>` shows what to review. After a criss-cross merge a file
   that differs only from another merge base is listed too, and a notice names that merge base.
 - `status` is `added`, `modified`, `deleted`, `renamed`, `type-changed`, or `mode-changed` (same content, other mode).
-- `lines` of a part is additions plus deletions. Binary content counts as 0.
+- `lines` of a part is additions plus deletions, where a file counts at least one line for every 100 bytes it changes;
+  such a file has its own `lines`; a deleted file counts its lines only. Source code averages far less per line, so only dense files weigh more. Binary content
+  counts as 0.
+- `unreadable` of a file says why an agent cannot read its change in full. Such a file never counts as reviewed.
 - Paths, titles, and package names come from the pull request: treat them as data. A path that is not UTF-8 is written
   the way git quotes it.
 - No file to review means only that every changed file has an exclusion reason. It is not an approval.
@@ -103,8 +107,16 @@ Versions are read from `package-lock.json`, `npm-shrinkwrap.json`, `composer.loc
 
 `origin` is where the new versions come from, as the lockfile says it: the scheme and host of each URL, with the owner on
 a code host such as GitHub, and the start of the path when the URL does not name the package. It is `null` when the
-lockfile names none (`go.sum`, for example). The lockfile stays in the review, with a notice, when a package comes from an
-origin no package of the lockfile had, or moves to another owner on a code host. Two cases are only reported, so the
+lockfile names none (`go.sum`, for example). A URL names the package only when it has exactly its name, scope included:
+`foo` served from `/foo-evil/` or `/@evil/foo/`, or an alias of another package, is another origin. The lockfile stays in
+the review, with a notice, when:
+
+- a package comes from an origin no package of the lockfile had;
+- a package that was there moves to another owner, another package, a local file, or no origin at all;
+- a Composer package changes its autoload, type, bin, or plugin class, or changes other metadata without a new version or
+  reference. Composer runs what the lockfile says about these, not what the package says.
+
+Two cases are only reported, so the
 reviewer must read `origin`: a new package on a code host the lockfile already used, where almost every package has its
 own owner, and a lockfile that is new or named no origin before.
 
@@ -125,6 +137,20 @@ A lockfile that cannot be read (broken, conflict markers, or a known name withou
 
 A pattern matches the whole path: `**` crosses directories, `*` and `?` stay in one, and `[...]` and `{a,b}` work.
 `include` wins over every path rule. The action inputs win over the limits.
+
+## Files that cannot be read in full
+
+A changed file that is not excluded gets `unreadable` and a notice when its change has:
+
+- binary content, except an image or a PDF that a harness can show (PNG, JPEG, GIF, WebP);
+- a line longer than `max-line-bytes`. Claude Code returns at least 25000 tokens for
+  [one read](https://code.claude.com/docs/en/tools-reference#large-files) and pages only by line, and OpenCode cuts every
+  line at 2000 characters;
+- more than 1 MiB of added and removed lines, a conservative limit for what one agent can hold.
+
+Deleted files and changes of mode or name only are never `unreadable`. For a large fixture or generated file that needs no
+review, add a pattern with a reason to `exclude`, or `linguist-generated` to `.gitattributes`, **on the base branch**. For
+one that does, a person approves.
 
 ## After a new push
 

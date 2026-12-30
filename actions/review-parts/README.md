@@ -19,7 +19,7 @@ the command does. [`review-scope`](../review-scope/README.md) decides what is re
 
 The inputs of each command are described in [`action.yml`](action.yml).
 
-`stale` is `true` when the pull request has another head. The caller then discards the review and starts nothing else.
+`stale` is `true` when the pull request has another head or base branch. The caller then discards the review and starts nothing else.
 
 ## Part result
 
@@ -44,7 +44,10 @@ ignored. The second pass has the part id `missing`.
   review. An approval with another verdict, or `approve` with another review, publishes nothing.
 - With files left after the second pass, the review becomes a comment with one `Not covered:` line, which replaces any
   the agent wrote, the verdict becomes
-  `partial`, and no record is signed.
+  `partial`, and no record is signed. Files that the scope marks as `unreadable` always count as left and get no second
+  pass.
+- The same happens to an approval while a valid part result holds a `confirmed` critical or high finding, unless one line
+  of the output or of the review body has the `id` of the finding and at least three words of reason.
 - The `verdict` output and the last line of `files/ai-harness-output` in the artifact are the final verdict. The line is
   removed from the review body.
 

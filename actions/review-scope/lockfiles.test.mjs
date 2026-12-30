@@ -58,6 +58,17 @@ describe('lockfiles', () => {
       ['foo', 'https://registry.npmjs.org/foo/-/foo-1.0.1.tgz', ['https://registry.npmjs.org']],
       ['@x/foo', 'https://user:secret@registry.npmjs.org/@x/foo/-/foo-1.0.1.tgz', ['https://registry.npmjs.org']],
       ['foo', 'https://registry.npmjs.org/bar/-/bar-1.0.1.tgz', ['https://registry.npmjs.org/bar/-']],
+      ['foo', 'https://registry.npmjs.org/foo-evil/-/foo-evil-1.0.1.tgz', ['https://registry.npmjs.org/foo-evil/-']],
+      ['foo', 'https://registry.npmjs.org/foo-evil/-/foo-1.0.1.tgz', ['https://registry.npmjs.org/foo-evil/-']],
+      ['foo', 'https://registry.npmjs.org/@evil/foo/-/foo-1.0.1.tgz', ['https://registry.npmjs.org/@evil/foo']],
+      ['@x/foo', 'https://registry.npmjs.org/foo/-/foo-1.0.1.tgz', ['https://registry.npmjs.org/foo/-']],
+      ['@x/foo', 'https://npm.example.com/repository/npm/@x%2ffoo/-/foo-1.0.1.tgz', ['https://npm.example.com']],
+      ['@x/foo', 'https://npm.pkg.github.com/download/@x/foo/1.0.1/abc', ['https://npm.pkg.github.com']],
+      ['ruamel.yaml', 'https://files.pythonhosted.org/packages/ab/cd/ef/ruamel_yaml-1.0.1-py3-none-any.whl', ['https://files.pythonhosted.org']],
+      ['foo', 'https://files.pythonhosted.org/packages/ab/cd/ef/foo_evil-1.0.1.tar.gz', ['https://files.pythonhosted.org/packages/ab']],
+      ['foo', 'file:vendor/x.tgz', ['file:']],
+      ['foo', 'github:evil/foo#abc', ['github:evil']],
+      ['foo', 'npm-name:evil', ['npm:evil']],
       ['bar', 'git+ssh://git@evil.example/bar.git#abc', ['git+ssh://evil.example']],
       ['bar', 'git+ssh://git@github.com/someone/bar.git#abc', ['git+ssh://github.com/someone']],
       ['bar', 'https://user:secret@gitlab.com/someone/bar.tgz', ['https://gitlab.com/someone']],
@@ -84,6 +95,48 @@ describe('lockfiles', () => {
     const ssh = (owner) => lock({ s: ['1.0.0', `git+ssh://git@github.com/${owner}/s.git#1`] });
     assert.deepEqual(compareLockfiles(ssh('acme'), ssh('mallory'), 'x').unknown.map(({ origin }) => origin), ['git+ssh://github.com/mallory'], 'another owner over SSH');
     assert.deepEqual(compareLockfiles(new Map(), before, 'x').unknown, [], 'a new lockfile has nothing to compare with');
+  });
+
+  // Per format: the source of `foo` in an ordinary update, then what must keep the lockfile in the review.
+  const url = (path) => `https://registry.npmjs.org/${path}.tgz`;
+  const swaps = [url('foo-evil/-/foo-evil-1.0.1'), url('@evil/foo/-/foo-1.0.1'), 'file:vendor/x.tgz', 'github:evil/foo#abc', ''];
+  const npmLock = (version, resolved, extra = {}) => JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/foo': { version, ...(resolved ? { resolved } : {}), ...extra } } });
+  const classic = (version, resolved) => `"foo@^1.0.0":\n  version "${version}"\n${resolved ? `  resolved "${resolved}"\n` : ''}`;
+  const berry = (version, resolution) => `__metadata:\n  version: 8\n\n"foo@npm:^1.0.0":\n  version: ${version}\n  resolution: "${resolution}"\n`;
+  const pnpmLock = (version, tarball) => `lockfileVersion: '9.0'\npackages:\n  foo@${version}:\n    resolution: {integrity: sha512-a${tarball ? `, tarball: ${tarball}` : ''}}\n`;
+  const bunLock = (version, registry) => `{"packages": {"foo": ["foo@${version}", "${registry}", {}, "sha512-a"]}}`;
+  const uvLock = (version, file) => `version = 1\n[[package]]\nname = "foo"\nversion = "${version}"\n${file ? `wheels = [\n  { url = "https://files.pythonhosted.org/packages/${file}", hash = "sha256:a" },\n]\n` : ''}`;
+  const composerLock = (version, owner, extra = {}) => JSON.stringify({ packages: [{ name: 'acme/foo', version, ...(owner ? { dist: { url: `https://api.github.com/repos/${owner}/foo/zipball/${version}` } } : {}), ...extra }] });
+  for (const [path, lock, ordinary, moved] of [
+    ['package-lock.json', npmLock, (version) => url(`foo/-/foo-${version}`), swaps],
+    ['yarn.lock', classic, (version) => url(`foo/-/foo-${version}`), swaps],
+    ['berry/yarn.lock', berry, (version) => `foo@npm:${version}`, ['foo-evil@npm:1.0.1', '@evil/foo@npm:1.0.1', 'foo@file:vendor/x.tgz#a', 'foo@https://github.com/evil/foo.git#commit=a']],
+    ['pnpm-lock.yaml', pnpmLock, (version) => url(`foo/-/foo-${version}`), swaps],
+    ['bun.lock', bunLock, (version) => url(`foo/-/foo-${version}`), swaps],
+    ['uv.lock', uvLock, (version) => `ab/${version}/foo-${version}-py3-none-any.whl`, ['ab/cd/foo_evil-1.0.1-py3-none-any.whl', '']],
+    ['composer.lock', composerLock, () => 'acme', ['evil', '']]
+  ]) {
+    it(`tells an ordinary update of ${path} from a package that is replaced`, () => {
+      const unknown = (version, source) => compareLockfiles(parseLockfile(path, lock('1.0.0', ordinary('1.0.0'))), parseLockfile(path, lock(version, source)), path).unknown.length;
+      assert.equal(unknown('1.0.1', ordinary('1.0.1')), 0);
+      for (const source of moved) for (const version of ['1.0.0', '1.0.1']) assert.equal(unknown(version, source), 1, `${version} ${source}`);
+    });
+  }
+
+  it('sees an npm alias without a URL', () => {
+    const compare = (extra) => compareLockfiles(parseLockfile('package-lock.json', npmLock('1.0.0', '')), parseLockfile('package-lock.json', npmLock('1.0.1', '', extra)), 'x').unknown.map(({ why }) => why);
+    assert.deepEqual([compare({}), compare({ name: 'evil' })], [[], ['from npm:evil']]);
+  });
+
+  it('sees what a Composer entry changes besides its version and origin', () => {
+    const entry = { type: 'library', autoload: { 'psr-4': { 'Foo\\': 'src/' } }, require: { php: '>=8.1' }, time: '2026-01-01' };
+    const compare = (version, extra) => compareLockfiles(parseLockfile('composer.lock', composerLock('1.0.0', 'acme', entry)), parseLockfile('composer.lock', composerLock(version, 'acme', { ...entry, ...extra })), 'x').unknown.map(({ why }) => why);
+    assert.deepEqual(compare('1.0.1', { require: { php: '>=8.2' }, time: '2026-02-01', description: 'New' }), [], 'an ordinary update');
+    assert.deepEqual(compare('1.0.0', { funding: [] }), [], 'information only');
+    for (const extra of [{ autoload: { files: ['src/evil.php'] } }, { type: 'composer-plugin' }, { bin: ['bin/foo'] }, { extra: { class: 'Evil' } }]) {
+      for (const version of ['1.0.0', '1.0.1']) assert.match(compare(version, extra).join(), /^with another autoload/, JSON.stringify(extra));
+    }
+    assert.match(compare('1.0.0', { require: {} }).join(), /same version and origin/);
   });
 
   it('reads scoped packages of yarn and pnpm', () => {

@@ -169,6 +169,14 @@ describe('code-review in parts keeps credentials apart', () => {
     assert.doesNotMatch(jobs['publish-review'], /actions\/ai-harness@|install-command|push-branch|actions\/checkout@/);
   });
 
+  it('keeps the configuration of the pull request away from every agent that reviews it', () => {
+    for (const job of ['review', ...AGENTS]) assert.match(jobs[job], /actions\/ai-harness@[^]*\n {10}project-settings: "false"\n/, job);
+  });
+
+  it('compares the base branch before every agent and before it publishes', () => {
+    for (const job of [...AGENTS, 'check-coverage', 'publish-review']) assert.match(jobs[job], /\n {10}base-ref: \$\{\{ needs\.start-review\.outputs\.base_ref \}\}\n/, job);
+  });
+
   it('writes the record only for a successful review', () => {
     assert.match(jobs['finish-review'], /conclusion === 'success' && process\.env\.REVIEW_RECORD \? \{ text: process\.env\.REVIEW_RECORD \}/);
   });
