@@ -6,13 +6,14 @@ Versioning, the variables every workflow reads from the calling repository, the 
 
 Releases follow [Semantic Versioning](https://semver.org/) and are cut from [CHANGELOG.md](../CHANGELOG.md): every
 pull request adds a `## vX.Y.Z` heading, and merging it creates the `vX.Y.Z` tag and GitHub release and moves the
-major tag (`v3` for 3.x) to it.
+major tag (`v4` for 4.x) to it.
 
-- `@v3` follows every compatible release. This is what the examples use; `@v2` and `@v1` stay on their last releases.
-- `@v3.0.0` or a full commit SHA freezes the version; Dependabot (`github-actions` ecosystem) can bump it.
+- `@v4` follows every compatible release. This is what the examples use. `@v3` is frozen and gets security fixes only;
+  `@v2` and `@v1` stay on their last releases.
+- `@v4.0.0` or a full commit SHA freezes the version; Dependabot (`github-actions` ecosystem) can bump it.
 
 Breaking input, secret, or behavior changes only ship in a new major version. The reusable workflows (which also
-run `ai-delivery`), and the `ai-task` action (which runs `ai-harness`), call this repository's own actions at the same major tag (`@v3`): a
+run `ai-delivery`), and the `ai-task` action (which runs `ai-harness`), call this repository's own actions at the same major tag (`@v4`): a
 composite action cannot reference a sibling action by a relative path once it is called from a remote ref.
 
 
@@ -149,7 +150,7 @@ With either input empty, nothing changes: no AWS call is made and only GitHub se
 ```yaml
 jobs:
   fix:
-    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v4
     permissions:
       actions: read
       checks: write
@@ -182,7 +183,7 @@ of the keys it exports, so one map serves the whole workflow; every line is stil
 ```yaml
 jobs:
   fix:
-    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v4
     permissions:
       actions: read
       checks: write
@@ -197,7 +198,7 @@ jobs:
         AGENT_APP_PRIVATE_KEY=AUTO_MERGE_APP_PRIVATE_KEY
 
   update:
-    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v4
     permissions:
       contents: write
       id-token: write
@@ -273,7 +274,7 @@ read all of it through the role.
 ```yaml
 jobs:
   qa:
-    uses: fbrissi/github-actions/.github/workflows/qa.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/qa.yml@v4
     needs: runtime-env
     permissions:
       actions: write
@@ -394,7 +395,7 @@ variables):
 ```yaml
 jobs:
   review:
-    uses: fbrissi/github-actions/.github/workflows/code-review.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/code-review.yml@v4
     permissions:
       checks: write
       contents: read

@@ -18,7 +18,7 @@ permissions:
   contents: read
   id-token: write
 steps:
-  - uses: fbrissi/github-actions/actions/aws-secrets@v3
+  - uses: fbrissi/github-actions/actions/aws-secrets@v4
     with:
       role-to-assume: arn:aws:iam::123456789012:role/github-ai
       secret-id: ci/ai

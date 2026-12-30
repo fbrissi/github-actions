@@ -16,7 +16,7 @@ narrowest tokens that work.
 ## Usage
 
 ```yaml
-- uses: fbrissi/github-actions/actions/ai-harness@v3
+- uses: fbrissi/github-actions/actions/ai-harness@v4
   id: harness
   with:
     harness: ${{ vars.AI_HARNESS }}
@@ -25,7 +25,7 @@ narrowest tokens that work.
     claude-model: ${{ vars.CLAUDE_MODEL }}
     claude-effort: ${{ vars.CLAUDE_EFFORT }}
     skills: nfse-technical-note-analysis
-    skills-ref: v1
+    skills-ref: v2
     openai-api-key: ${{ secrets.OPEN_AI_TOKEN }}
     anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
     claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -49,7 +49,7 @@ narrowest tokens that work.
 | `claude-effort` | `""` | Claude Code effort level. |
 | `skills` | `""` | Whitespace-separated skill names to install. Empty installs none. |
 | `skills-repository` | `fbrissi/ai-skills` | Repository the skills are downloaded from. |
-| `skills-ref` | `v1` | Tag or commit SHA of `skills-repository`. Use a release tag, such as the moving major tag `v1`, or a commit SHA; never a branch. |
+| `skills-ref` | `v2` | Tag or commit SHA of `skills-repository`. Use a release tag, such as the moving major tag `v2`, or a commit SHA; never a branch. |
 | `skills-path` | `.rulesync/skills` | Directory in `skills-repository` with one folder per skill. |
 | `skills-local-dir` | `""` | Local directory with one folder per skill; replaces the download when set. |
 | `agents` | `""` | Whitespace-separated agent names to install at `skills-ref`: from `agents-path` for Claude Code, from `opencode-agents-path` for OpenCode. |
@@ -96,14 +96,14 @@ works when the orchestrator is the main agent. Install the orchestrator, its wor
 name the orchestrator in `agent`:
 
 ```yaml
-- uses: fbrissi/github-actions/actions/ai-harness@v3
+- uses: fbrissi/github-actions/actions/ai-harness@v4
   with:
     harness: ${{ vars.AI_HARNESS }}
     opencode-model: ${{ vars.OPENCODE_MODEL }}
     agent: nfse-compliance
     agents: nfse-compliance developer code-reviewer qa-tester ci-investigator pr-shepherd
     skills: nfse-technical-note-analysis merge-risk quality-cycle review-changes dev pr-create pr-fix pr-checks ticket-create
-    skills-ref: v1
+    skills-ref: v2
     prompt: scan
     openai-api-key: ${{ secrets.OPEN_AI_TOKEN }}
     anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}

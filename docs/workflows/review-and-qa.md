@@ -50,7 +50,7 @@ on:
 permissions: {}
 jobs:
   join:
-    uses: fbrissi/github-actions/.github/workflows/quality-join.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/quality-join.yml@v4
     permissions:
       actions: write
       checks: read
@@ -71,7 +71,7 @@ on:
 permissions: {}
 jobs:
   qa:
-    uses: fbrissi/github-actions/.github/workflows/qa.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/qa.yml@v4
     permissions:
       actions: write
       checks: write
@@ -109,7 +109,7 @@ jobs:
       group: quality-join-${{ github.repository }}-${{ inputs.pr_number }}
       cancel-in-progress: false
     steps:
-      - uses: fbrissi/github-actions/actions/pr-gate@v3
+      - uses: fbrissi/github-actions/actions/pr-gate@v4
         with:
           command: quality-join
           pr-number: ${{ inputs.pr_number }}
@@ -129,7 +129,7 @@ jobs:
       group: quality-join-handoff-${{ github.repository }}-${{ inputs.pr_number }}
       cancel-in-progress: false
     steps:
-      - uses: fbrissi/github-actions/actions/ai-delivery@v3
+      - uses: fbrissi/github-actions/actions/ai-delivery@v4
         with:
           command: handoff
           github-token: ${{ github.token }}

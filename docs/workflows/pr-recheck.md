@@ -53,7 +53,7 @@ permissions: {}
 jobs:
   recheck:
     name: PR Recheck
-    uses: fbrissi/github-actions/.github/workflows/pr-recheck.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/pr-recheck.yml@v4
     permissions:
       actions: write
       checks: read
@@ -93,7 +93,7 @@ jobs:
       ready: ${{ steps.state.outputs.ready }}
     steps:
       - id: state
-        uses: fbrissi/github-actions/actions/pr-gate@v3
+        uses: fbrissi/github-actions/actions/pr-gate@v4
         with:
           command: pr-ready
 

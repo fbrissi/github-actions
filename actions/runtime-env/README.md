@@ -14,7 +14,7 @@ block an account that floods them.
 
 ```yaml
 steps:
-  - uses: fbrissi/github-actions/actions/runtime-env@v3
+  - uses: fbrissi/github-actions/actions/runtime-env@v4
     with:
       env: ${{ secrets.RUNTIME_ENV }}
   - run: ./scripts/start-stack.sh   # sees the exported variables

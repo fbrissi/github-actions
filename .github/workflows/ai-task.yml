@@ -191,7 +191,7 @@ on:
         description: Tag or commit SHA of fbrissi/ai-skills the skills and agents are installed from.
         required: false
         type: string
-        default: v1
+        default: v2
       jira-base-url:
         description: Jira base URL. Empty uses the `JIRA_BASE_URL` variable.
         required: false
@@ -439,7 +439,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -464,7 +464,7 @@ jobs:
         id: check
         if: ${{ steps.app-token.outcome == 'success' }}
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/ai-delivery@v3
+        uses: fbrissi/github-actions/actions/ai-delivery@v4
         with:
           command: pause-check
           github-token: ${{ steps.app-token.outputs.token }}
@@ -524,7 +524,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ inputs.task-role-to-assume == '' && inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -535,7 +535,7 @@ jobs:
       # Only the task App key, from a secret that holds nothing else, for the token step right below.
       - name: Load the task App key
         if: ${{ inputs.task-role-to-assume != '' && inputs.task-secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.task-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -613,7 +613,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup GitHub CLI
-        uses: fbrissi/github-actions/actions/setup-gh@v3
+        uses: fbrissi/github-actions/actions/setup-gh@v4
 
       - name: Configure git identity
         env:
@@ -664,7 +664,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ inputs.task != 'dependency-update' && inputs.repo-secrets-id == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -674,7 +674,7 @@ jobs:
 
       - name: Load repository secrets from AWS
         if: ${{ inputs.task != 'dependency-update' && inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != '' && inputs.runtime-env-keys != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -683,7 +683,7 @@ jobs:
           dotenv: RUNTIME_ENV
 
       - name: Load runtime environment
-        uses: fbrissi/github-actions/actions/runtime-env@v3
+        uses: fbrissi/github-actions/actions/runtime-env@v4
         with:
           # dependency-update runs new third-party package code: it never gets the runtime environment.
           env: ${{ inputs.task != 'dependency-update' && (secrets.RUNTIME_ENV || env.RUNTIME_ENV) || '' }}
@@ -707,7 +707,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -718,7 +718,7 @@ jobs:
 
       - name: Load repository secrets from AWS
         if: ${{ startsWith(inputs.task, 'issue-') && inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -727,7 +727,7 @@ jobs:
 
       - name: Run AI task
         id: task
-        uses: fbrissi/github-actions/actions/ai-task@v3
+        uses: fbrissi/github-actions/actions/ai-task@v4
         with:
           task: ${{ inputs.task }}
           source: ${{ inputs.source }}
@@ -827,7 +827,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -864,7 +864,7 @@ jobs:
 
       - name: Dispatch the requested runs
         if: ${{ steps.download-requests.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/ai-delivery@v3
+        uses: fbrissi/github-actions/actions/ai-delivery@v4
         with:
           command: dispatch-requests
           github-token: ${{ steps.app-token.outputs.token }}
@@ -883,7 +883,7 @@ jobs:
       # Also after rejected requests, which fail the step above, so the run still chains or hands off.
       - name: Chain or hand off
         if: ${{ !cancelled() && steps.app-token.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/ai-delivery@v3
+        uses: fbrissi/github-actions/actions/ai-delivery@v4
         with:
           command: follow-up
           github-token: ${{ steps.app-token.outputs.token }}

@@ -6,6 +6,79 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v4.0.0
+
+**Breaking: PR Fix callers must grant `actions: read`, the gates decide by the recorded review verdict, reviews run in
+parts, and the internal references moved to `@v4` and to `fbrissi/ai-skills` `v2`.** Nothing changes for a caller that
+stays on `@v3`, which is frozen and gets security fixes only.
+
+### Breaking
+
+- **`pr-fix.yml` requests `actions: read` in its gate.** A caller job that does not grant it fails to start, with no job
+  and no comment. Before, a missing permission made the gate treat a clean head as not clean.
+- **The review verdict decides, not the stars.** The code review ends with `review-verdict: approve`, `changes`, or
+  `partial`; the workflow records it with the reviewed commit, and the quality join, PR Fix, Merge Decision, and PR
+  Recheck read only that. A partial or missing verdict goes to a person. An approval by a person with write access, on
+  the same commit and after the review, overrides the verdict and bot comments, but never a request for changes, failed
+  QA, a red or pending check, an open thread, or a hold. See [Review verdict](docs/workflows/review-verdict.md).
+- **A fix pass that pushes nothing** reaches the merge decision only when its report marks every finding as fixed, or
+  refused with a reason. A custom prompt or skill must print the `pr-fix-findings:` lines.
+- **`code-review.yml` reviews in parts by default** (`review-in-parts: true`). A script decides which files must be
+  reviewed; up to 3000 lines and 100 files go to one agent, and above that they are split, with one agent per part. A
+  script checks that every file was covered, one second pass reads what is missing, and one review is published. Files
+  still missing end in a comment, never an approval. The next push leaves out files unchanged since the last complete
+  review, and a release pull request leaves out files already approved in their source pull request. With AWS secrets it
+  needs `app-role-to-assume`, and it refuses a custom `prompt`; `review-in-parts: false` keeps the single review. New
+  inputs `max-parallel-parts` and `part-timeout-minutes`. See
+  [Review in parts](docs/workflows/code-review.md#review-in-parts).
+- **Skills come from `fbrissi/ai-skills` `v2` by default** (`ai-skills-ref`, `skills-ref`), which prints the lines above.
+
+### Added
+
+- **Handoff when a gate or join fails:** the pull request gets a comment that says why and how to resume, instead of
+  stopping in silence.
+- `merge-decision.yml` and `pr-fix.yml`: optional `review-check-name` and `review-workflow`, and `qa-check-name` in
+  `merge-decision.yml`, for callers with other names or without an AI review.
+- **Dependency sources for the reviewer in `code-review.yml`:** `install-policy: optional` reviews even when
+  `install-command` fails or times out (`install-timeout-minutes`), tells the agent which sources are unavailable, and
+  never installs the dependencies of a pull request from a fork. `dependency-source-paths` names the directories to
+  read, in any language. The default policy, `required`, still fails the review when the install fails.
+- **`review-scope` and `review-parts` actions:** the scripts behind `review-in-parts`. `review-scope` lists the files to
+  review from the local git diff, and excludes lockfiles, binaries, generated files, and already reviewed content with a
+  reason each.
+- **`workflow-permissions` action:** fails in CI when a job grants a reusable workflow less than its jobs request,
+  through nested workflows, before GitHub refuses the run. Quality Checks runs it here.
+- **`ai-harness`:** optional `opened-files` input, which lists the repository files the agent opened with its read tool.
+
+### Changed
+
+- Dependabot no longer proposes a new major of this repository to itself.
+- Contract tests freeze the hidden comment markers that count fix rounds, merge decisions, and quality joins.
+
+### Fixed
+
+- `code-review.yml`: the publish job can resolve the threads of fixed findings. Its token could not, so a review was
+  published and its check still failed with `Resource not accessible by integration`. The token of the agent stays
+  read-only for contents.
+
+### Security
+
+- `code-review.yml` loads the review App key and token after `install-command`, so an install script can no longer read
+  them from the runner's step files. A missing App key is now reported after the install instead of before it. An
+  install of a fork's dependencies with the default policy gets a warning.
+
+### Migrating from v3
+
+1. Add `actions: read` to the `permissions` of the caller job of `pr-fix.yml`. It can be merged while still on v3.
+2. Change every `fbrissi/github-actions/...@v3` reference to `@v4` (or pin `@v4.0.0`) in one commit, and remove any
+   `ai-skills-ref` or `skills-ref` pinned to `v1`.
+3. Code Review with AWS secrets and no `app-role-to-assume`, or with a custom `prompt`: set `review-in-parts: false`.
+4. A code review caller not named `code-review.yml` sets `review-workflow`; a repository without an AI review sets
+   `review-check-name: ""`.
+5. Review the open pull requests again: a review made on v3 has no verdict, so a person would have to decide.
+
+To go back, return the references to `@v3`. The extra permission has no effect there.
+
 ## v3.14.0
 
 ### Added

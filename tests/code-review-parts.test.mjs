@@ -58,7 +58,7 @@ const agents = ({ ran }) => ran.filter((job) => AGENTS.includes(job));
 
 describe('code-review without review-in-parts', () => {
   it('is off by default', () => {
-    assert.match(text, /\n {6}review-in-parts:\n(?: {8}.*\n)*? {8}type: boolean\n {8}default: false\n/);
+    assert.match(text, /\n {6}review-in-parts:\n(?: {8}.*\n)*? {8}type: boolean\n {8}default: true\n/);
   });
 
   it('runs exactly the jobs it ran before', () => {

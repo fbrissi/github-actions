@@ -250,7 +250,7 @@ describe('aws-secrets wiring', () => {
           assert.match(job.text, /\n {4}permissions:\n(?: {6}.*\n)*? {6}id-token: write\n/);
           assert.ok(loads.length > 0, 'at least one aws-secrets step');
           for (const step of loads) {
-            assert.match(step, /uses: fbrissi\/github-actions\/actions\/aws-secrets@v3/);
+            assert.match(step, /uses: fbrissi\/github-actions\/actions\/aws-secrets@v4/);
             if (isTaskLoad(step)) continue;
             if (REPO.includes(name) && step.includes('inputs.repo-secrets-id }}')) {
               assert.ok(isRepoLoad(step), `reads only SENTRY_AUTH_TOKEN or the runtime-env-keys blob: ${step.split('\n')[1]}`);
@@ -442,14 +442,14 @@ describe('agent runs without the OIDC token request variables', () => {
     const run = readFileSync(join(root, 'actions', 'ai-harness', 'run.sh'), 'utf8');
     const unset = run.indexOf('\nunset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN\n');
     assert.ok(unset > 0 && unset < run.indexOf('case "$AI_HARNESS" in'));
-    assert.match(readFileSync(join(root, 'actions', 'ai-task', 'action.yml'), 'utf8'), /uses: fbrissi\/github-actions\/actions\/ai-harness@v3/);
+    assert.match(readFileSync(join(root, 'actions', 'ai-task', 'action.yml'), 'utf8'), /uses: fbrissi\/github-actions\/actions\/ai-harness@v4/);
   });
 });
 
 describe('split violations', () => {
   const agentJob = (steps) => `\n  review:\n    environment:\n      name: \${{ inputs.environment }}\n    steps:\n${ENV_CHECK}${steps}`;
-  const appLoad = (cond) => `      - name: Load secrets from AWS\n        if: \${{ ${cond} }}\n        uses: fbrissi/github-actions/actions/aws-secrets@v3\n        with:\n          keys: AGENT_APP_PRIVATE_KEY\n`;
-  const harness = '      - name: Run\n        uses: fbrissi/github-actions/actions/ai-harness@v3\n';
+  const appLoad = (cond) => `      - name: Load secrets from AWS\n        if: \${{ ${cond} }}\n        uses: fbrissi/github-actions/actions/aws-secrets@v4\n        with:\n          keys: AGENT_APP_PRIVATE_KEY\n`;
+  const harness = '      - name: Run\n        uses: fbrissi/github-actions/actions/ai-harness@v4\n';
 
   it('accepts an App key the agent job loads only without app-role-to-assume', () => {
     assert.deepEqual(splitViolations(agentJob(appLoad(LEGACY) + harness)), []);
@@ -471,10 +471,10 @@ describe('split violations', () => {
 });
 
 describe('task violations', () => {
-  const load = `      - name: Load the task App key\n        if: \${{ ${TASK_COND} }}\n        uses: fbrissi/github-actions/actions/aws-secrets@v3\n        with:\n          role-to-assume: \${{ inputs.task-role-to-assume }}\n          secret-id: \${{ inputs.task-secrets-id }}\n          keys: TASK_APP_PRIVATE_KEY\n`;
+  const load = `      - name: Load the task App key\n        if: \${{ ${TASK_COND} }}\n        uses: fbrissi/github-actions/actions/aws-secrets@v4\n        with:\n          role-to-assume: \${{ inputs.task-role-to-assume }}\n          secret-id: \${{ inputs.task-secrets-id }}\n          keys: TASK_APP_PRIVATE_KEY\n`;
   const token = '      - name: Generate GitHub App token\n        uses: actions/create-github-app-token@v3\n        with:\n          private-key: ${{ env.TASK_APP_PRIVATE_KEY }}\n';
   const clear = "      - name: Clear secrets from AWS\n        run: echo 'TASK_APP_PRIVATE_KEY=' >> \"$GITHUB_ENV\"\n";
-  const harness = '      - name: Run\n        uses: fbrissi/github-actions/actions/ai-harness@v3\n';
+  const harness = '      - name: Run\n        uses: fbrissi/github-actions/actions/ai-harness@v4\n';
   const job = (steps, env = TASK_ENV) => `\n  task:\n    environment:\n      ${env}\n    steps:\n      - ${TASK_CHECK}\n${steps}`;
 
   it('accepts the key loaded for the token step and cleared right after, in task-environment', () => {
@@ -484,7 +484,7 @@ describe('task violations', () => {
   it('refuses another environment, a missing clear, a key that reaches the agent, and the apps secret', () => {
     assert.deepEqual(taskViolations(job(load + token + clear + harness, 'name: ${{ inputs.environment }}')), ['does not run in task-environment with the task role']);
     assert.deepEqual(taskViolations(job(load + token + harness + clear)), ['does not clear the task App key right after the token step']);
-    assert.match(taskViolations(job(load + token + clear + harness.replace('@v3\n', '@v3\n        env:\n          K: ${{ env.TASK_APP_PRIVATE_KEY }}\n')))[0], /reaches: Run/);
+    assert.match(taskViolations(job(load + token + clear + harness.replace('@v4\n', '@v4\n        env:\n          K: ${{ env.TASK_APP_PRIVATE_KEY }}\n')))[0], /reaches: Run/);
     assert.match(taskViolations(job(load.replace('inputs.task-secrets-id }}', 'inputs.app-secrets-id }}') + token + clear))[0], /reads the App keys secret/);
     assert.deepEqual(taskViolations(job(load + token + clear).replace(`      - ${TASK_CHECK}\n`, '')), ['does not check the task environment before any key or agent']);
   });
@@ -537,7 +537,7 @@ describe('task mode dispatch requests', () => {
     assert.match(download, /uses: actions\/download-artifact@v8\n/);
     const dispatch = step(job, 'Dispatch the requested runs');
     assert.match(dispatch, /if: \$\{\{ steps\.download-requests\.outcome == 'success' \}\}/);
-    assert.match(dispatch, /uses: fbrissi\/github-actions\/actions\/ai-delivery@v3\n/);
+    assert.match(dispatch, /uses: fbrissi\/github-actions\/actions\/ai-delivery@v4\n/);
     for (const line of ['command: dispatch-requests', 'result: ${{ needs.task.result }}', 'implement-workflow: ${{ inputs.implement-workflow }}',
       'max-parallel: ${{ inputs.max-parallel }}', 'max-auto-dispatches: ${{ inputs.max-auto-dispatches }}', 'request-id: ${{ needs.task.outputs.dispatch-requests }}']) {
       assert.ok(dispatch.includes(`\n          ${line}\n`), line);
@@ -596,7 +596,7 @@ describe('environment guards', { skip: !modernBash && 'needs bash 4 or newer' },
 });
 
 describe('internal references', () => {
-  it('use @v3 everywhere outside the changelog', () => {
+  it('use @v4 everywhere outside the changelog', () => {
     const files = [];
     const walk = (path) => {
       for (const entry of readdirSync(path, { withFileTypes: true })) {
@@ -607,7 +607,7 @@ describe('internal references', () => {
       }
     };
     walk(root);
-    const stale = files.filter((file) => /fbrissi\/github-actions[^\s@'"`)]*@v2(?![.\d])/.test(readFileSync(file, 'utf8')));
+    const stale = files.filter((file) => /fbrissi\/github-actions[^\s@'"`)]*@v[23](?![.\d])/.test(readFileSync(file, 'utf8')));
     assert.deepEqual(stale, []);
   });
 });

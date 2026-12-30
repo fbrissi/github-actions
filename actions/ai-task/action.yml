@@ -136,7 +136,7 @@ inputs:
   ai-skills-ref:
     description: Tag or commit SHA of fbrissi/ai-skills the skills and agents are installed from. Use a release tag, such as the moving major tag `v1`, or a commit SHA; never a branch.
     required: false
-    default: v1
+    default: v2
   timeout-minutes:
     description: Maximum harness run time in minutes.
     required: false
@@ -291,7 +291,7 @@ runs:
     # ai-harness at the same major tag, like the reusable workflows do.
     - name: Run task agent
       id: harness
-      uses: fbrissi/github-actions/actions/ai-harness@v3
+      uses: fbrissi/github-actions/actions/ai-harness@v4
       # Only the tasks that use Jira or Sentry see their credentials (resolve-task.mjs, JIRA_TASKS and SENTRY_TASKS).
       env:
         JIRA_BASE_URL: ${{ contains(steps.resolve.outputs.credentials, 'jira') && inputs.jira-base-url || '' }}

@@ -26,7 +26,7 @@ Deterministic steps of the social content workflows, with no AI involved. The re
 ## Usage
 
 ```yaml
-- uses: fbrissi/github-actions/actions/social-content@v3
+- uses: fbrissi/github-actions/actions/social-content@v4
   id: gate
   with:
     command: gate

@@ -167,7 +167,7 @@ request reviews and check runs are not commands: they drive [PR Feedback Dispatc
 - [Security](docs/security.md): safeguards and what not to do.
 - [Documentation index](docs/README.md): every page.
 
-Releases follow [Semantic Versioning](https://semver.org/) from [CHANGELOG.md](CHANGELOG.md). `@v3` follows every compatible release; pin `@v3.0.0` or a commit SHA to freeze it. `@v2` stays on the last v2 release; see the [v3.0.0 migration](CHANGELOG.md#v300).
+Releases follow [Semantic Versioning](https://semver.org/) from [CHANGELOG.md](CHANGELOG.md). `@v4` follows every compatible release; pin `@v4.0.0` or a commit SHA to freeze it. `@v3` is frozen and gets security fixes only; see the [v4.0.0 migration](CHANGELOG.md#v400).
 
 ## Contributing
 

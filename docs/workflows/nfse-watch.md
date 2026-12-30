@@ -48,7 +48,7 @@ permissions: {}
 
 jobs:
   watch:
-    uses: fbrissi/github-actions/.github/workflows/nfse-watch.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/nfse-watch.yml@v4
     permissions:
       contents: read
       issues: write
@@ -93,7 +93,7 @@ jobs:
 | `max-risk` | `""` | Highest risk rating (1-5) the agent may merge; empty uses the profile. |
 | `instructions` | `""` | Extra instructions appended to the agent prompt. |
 | `skills`, `agents` | `""` | Added to the defaults (`nfse-technical-note-analysis merge-risk quality-cycle review-changes qa-e2e bdd-scenarios dev pr-create pr-fix pr-checks ticket-create ticket-plan`; `nfse-compliance developer code-reviewer qa-tester ci-investigator pr-shepherd`). |
-| `skills-ref` | `v1` | fbrissi/ai-skills tag or SHA. |
+| `skills-ref` | `v2` | fbrissi/ai-skills tag or SHA. |
 | `harness`, `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort` | `AI_HARNESS`; `*_NFSE_WATCH`, then the general variables | Harness and model ([Variables](../configuration.md#variables)). |
 | `timeout-minutes`, `job-timeout-minutes` | `55`, `70` | Harness and agent job timeouts. |
 | `node-version`, `install-command`, `setup-command` | `""` | Agent job setup; the install and setup commands run without the OIDC token. |

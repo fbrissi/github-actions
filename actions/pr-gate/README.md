@@ -45,7 +45,7 @@ jobs:
       round: ${{ steps.gate.outputs.round }}
     steps:
       - id: gate
-        uses: fbrissi/github-actions/actions/pr-gate@v3
+        uses: fbrissi/github-actions/actions/pr-gate@v4
         with:
           command: fix-gate
           pr-number: ${{ inputs.pr_number }}

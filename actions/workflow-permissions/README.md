@@ -17,12 +17,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: fbrissi/github-actions/actions/workflow-permissions@v3
+      - uses: fbrissi/github-actions/actions/workflow-permissions@v4
 ```
 
 It reads every file in `.github/workflows` of the checkout. Workflows of other repositories are read through the GitHub
 API at the ref the caller uses. Run it on pull requests that change workflows, and on a schedule if you follow a moving
-tag such as `@v3`, because a release can start to request a permission without a change on your side.
+tag such as `@v4`, because a release can start to request a permission without a change on your side.
 
 ## Inputs
 

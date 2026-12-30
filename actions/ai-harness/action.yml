@@ -51,7 +51,7 @@ inputs:
   skills-ref:
     description: Tag or commit SHA of `skills-repository` to download the skills from. Use a release tag, such as the moving major tag `v1`, or a commit SHA; never a branch.
     required: false
-    default: v1
+    default: v2
   skills-path:
     description: Directory, inside `skills-repository`, that contains one folder per skill.
     required: false

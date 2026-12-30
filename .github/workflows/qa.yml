@@ -36,7 +36,7 @@ on:
         description: Tag or commit SHA of fbrissi/ai-skills.
         required: false
         type: string
-        default: v1
+        default: v2
       opencode-plugins:
         description: Whitespace-separated OpenCode plugins to install.
         required: false
@@ -347,7 +347,7 @@ jobs:
         id: scope
         if: ${{ steps.start.outputs.skip != 'true' && (inputs.run-paths != '' || inputs.skip-synced-from-default) }}
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/pr-gate@v3
+        uses: fbrissi/github-actions/actions/pr-gate@v4
         with:
           command: qa-scope
           pr-number: ${{ inputs.pr-number }}
@@ -385,7 +385,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -407,7 +407,7 @@ jobs:
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - name: Export the closing issues
-        uses: fbrissi/github-actions/actions/ai-publish@v3
+        uses: fbrissi/github-actions/actions/ai-publish@v4
         with:
           command: prepare
           artifact: qa-context-${{ github.run_id }}-${{ github.run_attempt }}
@@ -452,7 +452,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -549,7 +549,7 @@ jobs:
       - name: Download the agent context
         id: context
         if: ${{ inputs.app-role-to-assume != '' }}
-        uses: fbrissi/github-actions/actions/ai-publish@v3
+        uses: fbrissi/github-actions/actions/ai-publish@v4
         with:
           command: checkout
           artifact: qa-context-${{ github.run_id }}-${{ github.run_attempt }}
@@ -602,11 +602,11 @@ jobs:
           key: ${{ steps.dependency-cache.outputs.cache-primary-key }}
 
       - name: Setup GitHub CLI
-        uses: fbrissi/github-actions/actions/setup-gh@v3
+        uses: fbrissi/github-actions/actions/setup-gh@v4
 
       - name: Load secrets from AWS
         if: ${{ inputs.repo-secrets-id == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -616,7 +616,7 @@ jobs:
 
       - name: Load repository secrets from AWS
         if: ${{ inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != '' && inputs.runtime-env-keys != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -625,7 +625,7 @@ jobs:
           dotenv: RUNTIME_ENV
 
       - name: Load runtime environment
-        uses: fbrissi/github-actions/actions/runtime-env@v3
+        uses: fbrissi/github-actions/actions/runtime-env@v4
         with:
           env: ${{ secrets.RUNTIME_ENV || env.RUNTIME_ENV }}
 
@@ -641,7 +641,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -651,7 +651,7 @@ jobs:
 
       - name: Run AI QA
         id: run
-        uses: fbrissi/github-actions/actions/ai-harness@v3
+        uses: fbrissi/github-actions/actions/ai-harness@v4
         env:
           AI_CONTEXT_DIR: ${{ steps.context.outputs.dir }}
         with:
@@ -772,7 +772,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -795,7 +795,7 @@ jobs:
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - name: Attach the QA evidence
-        uses: fbrissi/github-actions/actions/qa-evidence@v3
+        uses: fbrissi/github-actions/actions/qa-evidence@v4
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           dir: ${{ runner.temp }}/qa-evidence
@@ -903,7 +903,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ success() && (steps.finish.outputs.conclusion == 'neutral') && (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -931,7 +931,7 @@ jobs:
         id: handoff
         if: ${{ steps.finish.outputs.conclusion == 'neutral' && steps.app-token.outcome == 'success' }}
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/ai-delivery@v3
+        uses: fbrissi/github-actions/actions/ai-delivery@v4
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}
@@ -975,7 +975,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Join with the code review
-        uses: fbrissi/github-actions/actions/pr-gate@v3
+        uses: fbrissi/github-actions/actions/pr-gate@v4
         with:
           command: quality-join
           pr-number: ${{ inputs.pr-number }}
@@ -1004,7 +1004,7 @@ jobs:
     steps:
       # GITHUB_TOKEN posts it, a bot `/ai-resume` does not trust by default, so the handoff names the stage to resume.
       - name: Hand off the failed join
-        uses: fbrissi/github-actions/actions/ai-delivery@v3
+        uses: fbrissi/github-actions/actions/ai-delivery@v4
         with:
           command: handoff
           github-token: ${{ github.token }}

@@ -238,7 +238,7 @@ jobs:
 
       - name: Inspect the update
         id: inspect
-        uses: fbrissi/github-actions/actions/branch-update@v3
+        uses: fbrissi/github-actions/actions/branch-update@v4
         with:
           command: inspect
           source: ${{ inputs.source }}
@@ -247,7 +247,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ success() && (steps.inspect.outputs.status == 'fast-forward' || steps.inspect.outputs.status == 'merge') && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -258,7 +258,7 @@ jobs:
       - name: Run the safety review
         id: review
         if: ${{ steps.inspect.outputs.status == 'fast-forward' || steps.inspect.outputs.status == 'merge' }}
-        uses: fbrissi/github-actions/actions/ai-harness@v3
+        uses: fbrissi/github-actions/actions/ai-harness@v4
         with:
           harness: ${{ inputs.harness || vars.AI_HARNESS || 'claude' }}
           prompt: ${{ steps.inspect.outputs.prompt }}
@@ -287,7 +287,7 @@ jobs:
       - name: Read the verdict
         id: decide
         if: ${{ steps.review.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/branch-update@v3
+        uses: fbrissi/github-actions/actions/branch-update@v4
         with:
           command: decide
           output-file: ${{ steps.review.outputs.output-file }}
@@ -321,7 +321,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -360,7 +360,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ success() && (steps.settings.outputs.app != 'none') && (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -392,7 +392,7 @@ jobs:
       - name: Apply the update
         id: apply
         continue-on-error: ${{ inputs.resolve-conflicts && !inputs.dry-run }}
-        uses: fbrissi/github-actions/actions/branch-update@v3
+        uses: fbrissi/github-actions/actions/branch-update@v4
         with:
           command: apply
           github-token: ${{ steps.app-token.outputs.token || github.token }}
@@ -448,7 +448,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -503,7 +503,7 @@ jobs:
 
       - name: Build the resolution prompt
         id: prompt
-        uses: fbrissi/github-actions/actions/branch-update@v3
+        uses: fbrissi/github-actions/actions/branch-update@v4
         with:
           command: resolve-prompt
           source: ${{ inputs.source }}
@@ -514,7 +514,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -525,7 +525,7 @@ jobs:
       - name: Resolve the update
         id: agent
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/ai-harness@v3
+        uses: fbrissi/github-actions/actions/ai-harness@v4
         with:
           harness: ${{ inputs.harness || vars.AI_HARNESS || 'claude' }}
           prompt: ${{ steps.prompt.outputs.prompt }}
@@ -554,7 +554,7 @@ jobs:
       - name: Read the resolution
         id: decide
         if: ${{ steps.agent.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/branch-update@v3
+        uses: fbrissi/github-actions/actions/branch-update@v4
         with:
           command: resolve-decide
           output-file: ${{ steps.agent.outputs.output-file }}
@@ -562,7 +562,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ success() && (steps.decide.outputs.resolution == 'resolved') && inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -601,7 +601,7 @@ jobs:
 
       - name: Collect the resolution
         if: ${{ inputs.app-role-to-assume != '' && steps.decide.outputs.resolution == 'resolved' }}
-        uses: fbrissi/github-actions/actions/ai-publish@v3
+        uses: fbrissi/github-actions/actions/ai-publish@v4
         with:
           command: collect
           artifact: branch-update-resolution-${{ github.run_id }}-${{ github.run_attempt }}
@@ -611,7 +611,7 @@ jobs:
       - name: Push the resolution
         id: push
         if: ${{ inputs.app-role-to-assume == '' && steps.decide.outputs.resolution == 'resolved' }}
-        uses: fbrissi/github-actions/actions/branch-update@v3
+        uses: fbrissi/github-actions/actions/branch-update@v4
         with:
           command: resolve-push
           github-token: ${{ steps.app-token.outputs.token }}
@@ -656,7 +656,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -729,7 +729,7 @@ jobs:
 
       - name: Push the resolution
         id: push
-        uses: fbrissi/github-actions/actions/branch-update@v3
+        uses: fbrissi/github-actions/actions/branch-update@v4
         with:
           command: resolve-push
           github-token: ${{ steps.app-token.outputs.token }}

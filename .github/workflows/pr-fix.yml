@@ -141,7 +141,7 @@ on:
         description: Tag or commit SHA of fbrissi/ai-skills used when `skill-source` is `ai-skills`.
         required: false
         type: string
-        default: v1
+        default: v2
       base-skills-path:
         description: Directory holding one folder per skill in the repository, used when `skill-source` is `base`.
         required: false
@@ -343,7 +343,7 @@ jobs:
     steps:
       - name: Check gates
         id: gate
-        uses: fbrissi/github-actions/actions/pr-gate@v3
+        uses: fbrissi/github-actions/actions/pr-gate@v4
         with:
           command: fix-gate
           pr-number: ${{ inputs.pr-number }}
@@ -385,7 +385,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -406,7 +406,7 @@ jobs:
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - name: Dispatch the merge decision
-        uses: fbrissi/github-actions/actions/pr-gate@v3
+        uses: fbrissi/github-actions/actions/pr-gate@v4
         with:
           command: merge-dispatch
           github-token: ${{ steps.app-token.outputs.token }}
@@ -441,7 +441,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -463,7 +463,7 @@ jobs:
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - name: Hand off the failed gate
-        uses: fbrissi/github-actions/actions/ai-delivery@v3
+        uses: fbrissi/github-actions/actions/ai-delivery@v4
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}
@@ -510,7 +510,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -535,7 +535,7 @@ jobs:
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - name: Setup GitHub CLI
-        uses: fbrissi/github-actions/actions/setup-gh@v3
+        uses: fbrissi/github-actions/actions/setup-gh@v4
 
       - name: Resolve the bot identity and the head
         id: identity
@@ -556,7 +556,7 @@ jobs:
       - name: Prepare the agent context
         id: context
         if: ${{ needs.gate.outputs.action == 'fix' }}
-        uses: fbrissi/github-actions/actions/ai-publish@v3
+        uses: fbrissi/github-actions/actions/ai-publish@v4
         with:
           command: prepare
           artifact: pr-fix-context-${{ github.run_id }}-${{ github.run_attempt }}
@@ -623,7 +623,7 @@ jobs:
 
       - name: Hand off to a human
         if: ${{ needs.gate.outputs.action == 'escalate' }}
-        uses: fbrissi/github-actions/actions/ai-delivery@v3
+        uses: fbrissi/github-actions/actions/ai-delivery@v4
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}
@@ -677,7 +677,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -802,7 +802,7 @@ jobs:
         run: echo "dir=$RUNNER_TEMP/ai-outbox" >> "$GITHUB_OUTPUT"
 
       - name: Setup GitHub CLI
-        uses: fbrissi/github-actions/actions/setup-gh@v3
+        uses: fbrissi/github-actions/actions/setup-gh@v4
 
       # A conflict escalation lists the conflicted files, so it needs the checkout too.
       - uses: actions/checkout@v7
@@ -815,7 +815,7 @@ jobs:
       - name: Check out the pull request from the agent context
         id: context
         if: ${{ inputs.app-role-to-assume != '' }}
-        uses: fbrissi/github-actions/actions/ai-publish@v3
+        uses: fbrissi/github-actions/actions/ai-publish@v4
         with:
           command: checkout
           artifact: pr-fix-context-${{ github.run_id }}-${{ github.run_attempt }}
@@ -862,7 +862,7 @@ jobs:
       # Mentions the requester from the milestone marker and offers the `/ai-resume` command (handled by ai-resume.yml).
       - name: Hand off to a human
         if: ${{ inputs.app-role-to-assume == '' && needs.gate.outputs.action == 'escalate' }}
-        uses: fbrissi/github-actions/actions/ai-delivery@v3
+        uses: fbrissi/github-actions/actions/ai-delivery@v4
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}
@@ -963,7 +963,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ success() && (needs.gate.outputs.action == 'fix') && inputs.repo-secrets-id == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -973,7 +973,7 @@ jobs:
 
       - name: Load repository secrets from AWS
         if: ${{ success() && (needs.gate.outputs.action == 'fix') && inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != '' && inputs.runtime-env-keys != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -983,7 +983,7 @@ jobs:
 
       - name: Load runtime environment
         if: ${{ needs.gate.outputs.action == 'fix' }}
-        uses: fbrissi/github-actions/actions/runtime-env@v3
+        uses: fbrissi/github-actions/actions/runtime-env@v4
         with:
           env: ${{ secrets.RUNTIME_ENV || env.RUNTIME_ENV }}
 
@@ -993,7 +993,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ success() && (needs.gate.outputs.action == 'fix') && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -1004,7 +1004,7 @@ jobs:
       - name: Run AI fix
         id: fix
         if: ${{ needs.gate.outputs.action == 'fix' }}
-        uses: fbrissi/github-actions/actions/ai-harness@v3
+        uses: fbrissi/github-actions/actions/ai-harness@v4
         env:
           AI_CONTEXT_DIR: ${{ steps.context.outputs.dir }}
         with:
@@ -1040,7 +1040,7 @@ jobs:
 
       - name: Collect the fix
         if: ${{ always() && inputs.app-role-to-assume != '' && (steps.fix.outcome == 'success' || steps.fix.outcome == 'failure') }}
-        uses: fbrissi/github-actions/actions/ai-publish@v3
+        uses: fbrissi/github-actions/actions/ai-publish@v4
         with:
           command: collect
           artifact: pr-fix-result-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1050,7 +1050,7 @@ jobs:
 
       - name: Record fix round
         if: ${{ always() && (steps.fix.outcome == 'success' || steps.fix.outcome == 'failure') && inputs.app-role-to-assume == '' }}
-        uses: fbrissi/github-actions/actions/pr-gate@v3
+        uses: fbrissi/github-actions/actions/pr-gate@v4
         with:
           command: fix-record
           github-token: ${{ steps.app-token.outputs.token }}
@@ -1071,7 +1071,7 @@ jobs:
       - name: Record a pass without a push
         if: ${{ always() && steps.fix.outcome == 'success' && inputs.app-role-to-assume == '' }}
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/pr-gate@v3
+        uses: fbrissi/github-actions/actions/pr-gate@v4
         with:
           command: fix-no-change
           github-token: ${{ steps.app-token.outputs.token }}
@@ -1141,7 +1141,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -1168,7 +1168,7 @@ jobs:
       - name: Publish the fix
         id: publish
         if: ${{ needs.fix.outputs.agent_outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/ai-publish@v3
+        uses: fbrissi/github-actions/actions/ai-publish@v4
         with:
           command: publish
           artifact: pr-fix-result-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1207,7 +1207,7 @@ jobs:
 
       - name: Record fix round
         if: ${{ always() && steps.files.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/pr-gate@v3
+        uses: fbrissi/github-actions/actions/pr-gate@v4
         with:
           command: fix-record
           github-token: ${{ steps.app-token.outputs.token }}
@@ -1228,7 +1228,7 @@ jobs:
       - name: Record a pass without a push
         if: ${{ always() && steps.publish.outcome == 'success' }}
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/pr-gate@v3
+        uses: fbrissi/github-actions/actions/pr-gate@v4
         with:
           command: fix-no-change
           github-token: ${{ steps.app-token.outputs.token }}
@@ -1266,7 +1266,7 @@ jobs:
       checks: write
     steps:
       - name: Complete check run
-        uses: fbrissi/github-actions/actions/pr-gate@v3
+        uses: fbrissi/github-actions/actions/pr-gate@v4
         with:
           command: fix-finish
           result: ${{ (needs.fix.result == 'success' && (inputs.app-role-to-assume == '' || needs.fix-publish.result == 'success') && 'success' || 'failure') }}
@@ -1301,7 +1301,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -1327,7 +1327,7 @@ jobs:
       # One dispatch per pass, so max-rounds bounds it; a merge decision never dispatches a fix.
       - name: Dispatch the merge decision
         if: ${{ env.FIX_RESULT == 'success' }}
-        uses: fbrissi/github-actions/actions/pr-gate@v3
+        uses: fbrissi/github-actions/actions/pr-gate@v4
         with:
           command: merge-dispatch
           github-token: ${{ steps.app-token.outputs.token }}
@@ -1337,7 +1337,7 @@ jobs:
       # A failed pass would otherwise leave the pull request waiting with no sign of it.
       - name: Hand off a failed pass
         if: ${{ env.FIX_RESULT != 'success' }}
-        uses: fbrissi/github-actions/actions/ai-delivery@v3
+        uses: fbrissi/github-actions/actions/ai-delivery@v4
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}

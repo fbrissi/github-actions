@@ -61,7 +61,7 @@ on:
         description: Tag or commit SHA of fbrissi/ai-skills used when `review-skill-source` is `ai-skills`.
         required: false
         type: string
-        default: v1
+        default: v2
       base-skills-path:
         description: Directory holding one folder per skill in the reviewed repository, used when `review-skill-source` is `base`.
         required: false
@@ -82,10 +82,10 @@ on:
           Reviews a large pull request in parts: a script decides which files must be reviewed and splits them, one
           agent reviews each part, a script checks that every file was covered, and one agent concludes. A small pull
           request still needs one agent. Uses the review-changes skill, so `prompt`, `opencode-command`, and
-          `opencode-plugins` do not apply; with AWS secrets it needs `app-role-to-assume`.
+          `opencode-plugins` do not apply; with AWS secrets it needs `app-role-to-assume`. `false` keeps the single review of v3.
         required: false
         type: boolean
-        default: false
+        default: true
       max-parallel-parts:
         description: With `review-in-parts`, how many parts are reviewed at the same time.
         required: false
@@ -652,7 +652,7 @@ jobs:
       # until the job ends, where an install script could read them.
       - name: Load secrets from AWS
         if: ${{ inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -688,7 +688,7 @@ jobs:
 
       # The published-review check below uses `gh api --slurp`.
       - name: Setup GitHub CLI
-        uses: fbrissi/github-actions/actions/setup-gh@v3
+        uses: fbrissi/github-actions/actions/setup-gh@v4
         with:
           min-version: 2.48.0
 
@@ -698,7 +698,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -708,7 +708,7 @@ jobs:
 
       - name: Run AI review
         id: review
-        uses: fbrissi/github-actions/actions/ai-harness@v3
+        uses: fbrissi/github-actions/actions/ai-harness@v4
         with:
           harness: ${{ steps.settings.outputs.harness }}
           prompt: ${{ steps.settings.outputs.prompt }}
@@ -755,7 +755,7 @@ jobs:
 
       - name: Collect the queued review
         if: ${{ inputs.app-role-to-assume != '' }}
-        uses: fbrissi/github-actions/actions/ai-publish@v3
+        uses: fbrissi/github-actions/actions/ai-publish@v4
         with:
           command: collect
           artifact: code-review-result-${{ github.run_id }}-${{ github.run_attempt }}
@@ -864,7 +864,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -883,7 +883,7 @@ jobs:
 
       - name: Read the record
         id: record
-        uses: fbrissi/github-actions/actions/review-parts@v3
+        uses: fbrissi/github-actions/actions/review-parts@v4
         with:
           command: read-record
           github-token: ${{ github.token }}
@@ -933,7 +933,7 @@ jobs:
 
       - name: Fetch the base branch and the last reviewed commits
         id: fetch
-        uses: fbrissi/github-actions/actions/review-parts@v3
+        uses: fbrissi/github-actions/actions/review-parts@v4
         with:
           command: fetch
           head-sha: ${{ needs.start-review.outputs.head_sha }}
@@ -945,7 +945,7 @@ jobs:
 
       - name: Build the review scope
         id: scope
-        uses: fbrissi/github-actions/actions/review-scope@v3
+        uses: fbrissi/github-actions/actions/review-scope@v4
         with:
           base-sha: ${{ needs.start-review.outputs.base_sha }}
           head-sha: ${{ needs.start-review.outputs.head_sha }}
@@ -954,7 +954,7 @@ jobs:
 
       - name: Plan the parts
         id: plan
-        uses: fbrissi/github-actions/actions/review-parts@v3
+        uses: fbrissi/github-actions/actions/review-parts@v4
         with:
           command: plan
           scope-path: ${{ steps.scope.outputs.scope-path }}
@@ -1059,7 +1059,7 @@ jobs:
       - name: Pack the dependency sources
         id: pack
         if: ${{ inputs.dependency-source-paths != '' }}
-        uses: fbrissi/github-actions/actions/review-parts@v3
+        uses: fbrissi/github-actions/actions/review-parts@v4
         with:
           command: pack-sources
           source-paths: ${{ inputs.dependency-source-paths }}
@@ -1110,7 +1110,7 @@ jobs:
 
       - name: Prepare the review
         id: prepare
-        uses: fbrissi/github-actions/actions/review-parts@v3
+        uses: fbrissi/github-actions/actions/review-parts@v4
         with:
           command: prepare
           github-token: ${{ github.token }}
@@ -1134,7 +1134,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ steps.prepare.outputs.stale != 'true' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -1146,7 +1146,7 @@ jobs:
         id: review
         if: ${{ steps.prepare.outputs.stale != 'true' }}
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/ai-harness@v3
+        uses: fbrissi/github-actions/actions/ai-harness@v4
         with:
           harness: ${{ inputs.harness || vars.AI_HARNESS }}
           prompt: ${{ steps.prepare.outputs.prompt }}
@@ -1179,7 +1179,7 @@ jobs:
 
       - name: Hand over the part result
         if: ${{ steps.prepare.outputs.stale != 'true' }}
-        uses: fbrissi/github-actions/actions/review-parts@v3
+        uses: fbrissi/github-actions/actions/review-parts@v4
         with:
           command: stage
           part: ${{ matrix.part }}
@@ -1192,7 +1192,7 @@ jobs:
       - name: Collect the queued review
         id: collect
         if: ${{ needs.scope.outputs.mode == 'single' && steps.review.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/ai-publish@v3
+        uses: fbrissi/github-actions/actions/ai-publish@v4
         with:
           command: collect
           artifact: code-review-part-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1215,7 +1215,7 @@ jobs:
     steps:
       - name: Compare the reviewed files with the scope
         id: coverage
-        uses: fbrissi/github-actions/actions/review-parts@v3
+        uses: fbrissi/github-actions/actions/review-parts@v4
         with:
           command: coverage
           github-token: ${{ github.token }}
@@ -1260,7 +1260,7 @@ jobs:
 
       - name: Prepare the review
         id: prepare
-        uses: fbrissi/github-actions/actions/review-parts@v3
+        uses: fbrissi/github-actions/actions/review-parts@v4
         with:
           command: prepare
           github-token: ${{ github.token }}
@@ -1284,7 +1284,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ steps.prepare.outputs.stale != 'true' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -1296,7 +1296,7 @@ jobs:
         id: review
         if: ${{ steps.prepare.outputs.stale != 'true' }}
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/ai-harness@v3
+        uses: fbrissi/github-actions/actions/ai-harness@v4
         with:
           harness: ${{ inputs.harness || vars.AI_HARNESS }}
           prompt: ${{ steps.prepare.outputs.prompt }}
@@ -1328,7 +1328,7 @@ jobs:
 
       - name: Hand over the part result
         if: ${{ steps.prepare.outputs.stale != 'true' }}
-        uses: fbrissi/github-actions/actions/review-parts@v3
+        uses: fbrissi/github-actions/actions/review-parts@v4
         with:
           command: stage
           part: missing
@@ -1376,7 +1376,7 @@ jobs:
 
       - name: Prepare the review
         id: prepare
-        uses: fbrissi/github-actions/actions/review-parts@v3
+        uses: fbrissi/github-actions/actions/review-parts@v4
         with:
           command: prepare
           github-token: ${{ github.token }}
@@ -1399,7 +1399,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ steps.prepare.outputs.stale != 'true' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -1410,7 +1410,7 @@ jobs:
       - name: Run AI consolidation
         id: review
         if: ${{ steps.prepare.outputs.stale != 'true' }}
-        uses: fbrissi/github-actions/actions/ai-harness@v3
+        uses: fbrissi/github-actions/actions/ai-harness@v4
         with:
           harness: ${{ inputs.harness || vars.AI_HARNESS }}
           prompt: ${{ steps.prepare.outputs.prompt }}
@@ -1443,7 +1443,7 @@ jobs:
       - name: Collect the queued review
         id: collect
         if: ${{ steps.prepare.outputs.stale != 'true' }}
-        uses: fbrissi/github-actions/actions/ai-publish@v3
+        uses: fbrissi/github-actions/actions/ai-publish@v4
         with:
           command: collect
           artifact: code-review-result-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1486,7 +1486,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -1509,7 +1509,7 @@ jobs:
       - name: Decide what may be published
         id: conclude
         if: ${{ inputs.review-in-parts }}
-        uses: fbrissi/github-actions/actions/review-parts@v3
+        uses: fbrissi/github-actions/actions/review-parts@v4
         with:
           command: conclude
           github-token: ${{ steps.app-token.outputs.token }}
@@ -1530,7 +1530,7 @@ jobs:
       - name: Publish the review
         id: publish
         if: ${{ steps.conclude.outputs.stale != 'true' }}
-        uses: fbrissi/github-actions/actions/ai-publish@v3
+        uses: fbrissi/github-actions/actions/ai-publish@v4
         with:
           command: publish
           artifact: code-review-${{ inputs.review-in-parts && 'final' || 'result' }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1560,7 +1560,7 @@ jobs:
 
       - name: Setup GitHub CLI
         if: ${{ steps.conclude.outputs.stale != 'true' }}
-        uses: fbrissi/github-actions/actions/setup-gh@v3
+        uses: fbrissi/github-actions/actions/setup-gh@v4
         with:
           min-version: 2.48.0
 
@@ -1684,7 +1684,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ success() && (env.REVIEW_RESULT != 'success' && env.REVIEW_STALE != 'true') && (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -1711,7 +1711,7 @@ jobs:
       - name: Hand off a failed review
         if: ${{ env.REVIEW_RESULT != 'success' && steps.app-token.outcome == 'success' }}
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/ai-delivery@v3
+        uses: fbrissi/github-actions/actions/ai-delivery@v4
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}

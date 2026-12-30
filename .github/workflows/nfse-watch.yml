@@ -112,7 +112,7 @@ on:
         description: Tag or commit SHA of fbrissi/ai-skills with the nfse-compliance agent.
         required: false
         type: string
-        default: v1
+        default: v2
       harness:
         description: AI harness, `opencode` or `claude`. Empty uses the `AI_HARNESS` variable, then `claude`.
         required: false
@@ -271,7 +271,7 @@ jobs:
     steps:
       - name: Detect official changes
         id: detect
-        uses: fbrissi/github-actions/actions/nfse-watch@v3
+        uses: fbrissi/github-actions/actions/nfse-watch@v4
         with:
           command: detect
           github-token: ${{ github.token }}
@@ -319,7 +319,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ inputs.task-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -330,7 +330,7 @@ jobs:
       # Only the task App key, from a secret that holds nothing else, for the token step right below.
       - name: Load the task App key
         if: ${{ inputs.task-role-to-assume != '' && inputs.task-secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.task-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -384,7 +384,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup GitHub CLI
-        uses: fbrissi/github-actions/actions/setup-gh@v3
+        uses: fbrissi/github-actions/actions/setup-gh@v4
 
       - name: Configure git identity
         env:
@@ -423,7 +423,7 @@ jobs:
 
       - name: Build agent prompt
         id: prompt
-        uses: fbrissi/github-actions/actions/nfse-watch@v3
+        uses: fbrissi/github-actions/actions/nfse-watch@v4
         with:
           command: prompt
           issue: ${{ matrix.issue }}
@@ -439,7 +439,7 @@ jobs:
 
       - name: Load model tokens
         if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -448,7 +448,7 @@ jobs:
           keys: ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
 
       - name: Run nfse-compliance agent
-        uses: fbrissi/github-actions/actions/ai-harness@v3
+        uses: fbrissi/github-actions/actions/ai-harness@v4
         with:
           harness: ${{ inputs.harness || vars.AI_HARNESS || 'claude' }}
           agent: nfse-compliance

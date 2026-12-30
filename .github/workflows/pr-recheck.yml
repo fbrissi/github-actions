@@ -62,7 +62,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Recheck
-        uses: fbrissi/github-actions/actions/pr-gate@v3
+        uses: fbrissi/github-actions/actions/pr-gate@v4
         with:
           command: recheck
           pr-number: ${{ inputs.pr-number }}

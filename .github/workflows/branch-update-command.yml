@@ -226,7 +226,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -253,7 +253,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ success() && (steps.settings.outputs.app == 'true') && (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -277,7 +277,7 @@ jobs:
 
       - name: Read the command
         id: command
-        uses: fbrissi/github-actions/actions/branch-update@v3
+        uses: fbrissi/github-actions/actions/branch-update@v4
         with:
           command: command
           github-token: ${{ steps.app-token.outputs.token || github.token }}
@@ -291,7 +291,7 @@ jobs:
     name: Update Base
     needs: command
     if: ${{ needs.command.outputs.run == 'true' && needs.command.outputs.base-update == 'true' }}
-    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v4
     permissions:
       contents: write
       id-token: write
@@ -366,7 +366,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -393,7 +393,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ success() && (steps.settings.outputs.app == 'true' && needs.base.outputs.result == 'pull-request') && (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -417,7 +417,7 @@ jobs:
 
       - name: Decide step 2
         id: handoff
-        uses: fbrissi/github-actions/actions/branch-update@v3
+        uses: fbrissi/github-actions/actions/branch-update@v4
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token || github.token }}
@@ -434,7 +434,7 @@ jobs:
     name: Update Head
     needs: [command, handoff]
     if: ${{ !cancelled() && needs.handoff.result == 'success' && needs.handoff.outputs.run-head == 'true' }}
-    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v4
     permissions:
       contents: write
       id-token: write

@@ -74,7 +74,7 @@ permissions: {}
 
 jobs:
   update:
-    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v4
     permissions:
       contents: write
       id-token: write
@@ -248,7 +248,7 @@ permissions: {}
 jobs:
   suggest:
     if: ${{ github.event_name == 'workflow_run' }}
-    uses: fbrissi/github-actions/.github/workflows/branch-update-suggest.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/branch-update-suggest.yml@v4
     permissions:
       contents: read
       id-token: write
@@ -258,7 +258,7 @@ jobs:
 
   command:
     if: ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/branch-update') }}
-    uses: fbrissi/github-actions/.github/workflows/branch-update-command.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/branch-update-command.yml@v4
     permissions:
       contents: write
       id-token: write

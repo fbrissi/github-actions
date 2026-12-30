@@ -78,7 +78,7 @@ jobs:
           persist-credentials: false
       - name: Load secrets from AWS
         if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -86,7 +86,7 @@ jobs:
           map: ${{ inputs.secrets-map }}
           keys: CLOUDFLARE_API_TOKEN
 
-      - uses: fbrissi/github-actions/actions/terraform-permissions@v3
+      - uses: fbrissi/github-actions/actions/terraform-permissions@v4
         with:
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN || env.CLOUDFLARE_API_TOKEN }}
           manifest: ${{ inputs.manifest }}

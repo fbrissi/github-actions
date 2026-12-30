@@ -40,7 +40,7 @@ permissions: {}
 jobs:
   code-review:
     name: Code Review
-    uses: fbrissi/github-actions/.github/workflows/code-review.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/code-review.yml@v4
     permissions:
       checks: write
       contents: read
@@ -83,14 +83,13 @@ already cancels an older review of the same pull request.
 
 ## Review in parts
 
-One agent that reads a large pull request may miss files. With `review-in-parts: true`, a script decides what must be
-reviewed, splits it into parts, and checks that every file was covered. It is off by default, and without it nothing
-changes. The caller grants the same permissions either way.
+One agent that reads a large pull request may miss files. A script decides what must be
+reviewed, splits it into parts, and checks that every file was covered. It is on by default since v4;
+`review-in-parts: false` keeps the single review of v3. The caller grants the same permissions either way.
 
 ```yaml
     with:
       pr-number: ${{ inputs.pr_number }}
-      review-in-parts: true
       app-role-to-assume: arn:aws:iam::123456789012:role/apps # only when the secrets come from AWS
 ```
 
@@ -244,9 +243,9 @@ reviews the fork in a job with the model credentials, so review only pull reques
 | `prompt` | `""` | Overrides the generated prompt. |
 | `instructions` | `""` | Per-run instructions appended to the prompt under `Additional instructions for this run:`; with `opencode-command` they are part of the command arguments. |
 | `review-skill-source` | `ai-skills` | `ai-skills` (at `ai-skills-ref`), `base` (the PR base commit, for the skills repository itself), or `none`. |
-| `ai-skills-ref` | `v1` | `fbrissi/ai-skills` tag or SHA used with `ai-skills`. |
+| `ai-skills-ref` | `v2` | `fbrissi/ai-skills` tag or SHA used with `ai-skills`. |
 | `base-skills-path` | `.rulesync/skills` | Skills directory read from the base commit with `base`. |
-| `review-in-parts` | `false` | Reviews in parts with a scripted coverage check. See [Review in parts](#review-in-parts). |
+| `review-in-parts` | `true` | Reviews in parts with a scripted coverage check. See [Review in parts](#review-in-parts). |
 | `max-parallel-parts` | `4` | With `review-in-parts`, how many parts are reviewed at the same time. |
 | `part-timeout-minutes` | `25` | With `review-in-parts`, harness run timeout of one part and of the second pass. `timeout-minutes` limits the concluding run. |
 | `check-name` | `Code Review` | Check run name. |

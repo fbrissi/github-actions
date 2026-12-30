@@ -2,8 +2,8 @@
 
 - **Pinned tools.** OpenCode is pinned to a version and SHA-256; Claude Code to an exact npm version. Updates land
   through a pull request and a new release here. Skills come from an `fbrissi/ai-skills` tag or SHA: the default
-  `ai-skills-ref` is the moving major tag `v1`, which fbrissi/ai-skills moves to every compatible release without a
-  release here. Set an exact release tag such as `v1.0.0` or a commit SHA to freeze the skills.
+  `ai-skills-ref` is the moving major tag `v2`, which fbrissi/ai-skills moves to every compatible release without a
+  release here. Set an exact release tag such as `v2.0.0` or a commit SHA to freeze the skills.
 - **A pull request cannot change its own reviewer.** Dispatch the Code Review caller on the default branch, and keep
   the review skill out of the reviewed tree (`ai-skills`, or `base` for the skills repository itself). Skills are
   installed into the harness home directory, never read from the PR checkout.

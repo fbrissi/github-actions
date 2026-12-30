@@ -82,7 +82,7 @@ permissions: {}
 
 jobs:
   generate:
-    uses: fbrissi/github-actions/.github/workflows/social-content-generate.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/social-content-generate.yml@v4
     permissions:
       contents: read
       id-token: write
@@ -106,7 +106,7 @@ jobs:
 | `instructions` | `""` | Extra instructions for this run. |
 | `video` | `true` | Video tools and `video-shorts` for Facebook and Instagram; YouTube always gets them. |
 | `extra-skills` | `""` | Optional skills the agents use when installed, for example `copywriting social remotion-best-practices ffmpeg dev`. |
-| `skills-ref` | `v1` | fbrissi/ai-skills tag or SHA. |
+| `skills-ref` | `v2` | fbrissi/ai-skills tag or SHA. |
 | `harness`, `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort` | variables | See [Variables](../configuration.md#variables). |
 | `timeout-minutes` / `job-timeout-minutes` | `90` / `120` | Agent and job timeouts. |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Optional GitHub App; without it (or its key) the job uses `GITHUB_TOKEN`. |
@@ -154,7 +154,7 @@ jobs:
       && contains(github.event.issue.labels.*.name, 'marketing-content')
       && github.event.comment.user.type != 'Bot'
       && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) }}
-    uses: fbrissi/github-actions/.github/workflows/social-content-adjust.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/social-content-adjust.yml@v4
     permissions:
       contents: read
       id-token: write
@@ -261,7 +261,7 @@ jobs:
       && contains(github.event.issue.labels.*.name, 'marketing-content')
       && github.event.comment.user.type != 'Bot'
       && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) }}
-    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v4
     permissions:
       contents: read
       id-token: write
@@ -355,7 +355,7 @@ on:
     - cron: "0 12 * * 2,4" # LinkedIn: Tuesday and Thursday, 9:00 in America/Sao_Paulo
 jobs:
   publish:
-    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v4
     permissions:
       contents: read
       id-token: write
@@ -423,7 +423,7 @@ on:
     - cron: "0 12,18 * * 1-5" # X: 9:00 and 15:00 in America/Sao_Paulo
 jobs:
   publish:
-    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v4
     permissions:
       contents: read
       id-token: write

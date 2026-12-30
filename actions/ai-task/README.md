@@ -43,7 +43,7 @@ The [`ai-task.yml`](../../docs/workflows/ai-task.md) reusable workflow does all 
 ## Usage
 
 ```yaml
-- uses: fbrissi/github-actions/actions/ai-task@v3
+- uses: fbrissi/github-actions/actions/ai-task@v4
   with:
     task: implement
     issue: ${{ inputs.issue }}
@@ -103,7 +103,7 @@ Run settings and credentials:
 | `claude-model` | `""` | Claude Code model. |
 | `claude-effort` | `""` | Claude Code effort level. |
 | `rtk` | `true` | Passed to `ai-harness` `rtk`; `false` runs the agent without [rtk](../ai-harness/README.md#rtk). |
-| `ai-skills-ref` | `v1` | `fbrissi/ai-skills` tag or SHA the skills and agents come from. |
+| `ai-skills-ref` | `v2` | `fbrissi/ai-skills` tag or SHA the skills and agents come from. |
 | `timeout-minutes` | `50` | Harness run timeout. GitHub App installation tokens expire after one hour. |
 | `github-token` | – (required) | GitHub App token used for `gh` and `git push`. |
 | `openai-api-key` | `""` | OpenAI API key. Required by `opencode` with an `openai/` model. |
@@ -146,8 +146,8 @@ prompt says the environment is already running, so QA uses it instead. The `impl
 ## Notes
 
 - **Nested action.** A composite action cannot use a relative `./` path to a sibling action once it is called from a
-  remote ref, so this action calls `fbrissi/github-actions/actions/ai-harness@v3`, the same major tag the reusable
-  workflows use. Pinning `ai-task` to `@v3.0.0` or a SHA therefore still runs the latest `v3` `ai-harness`.
+  remote ref, so this action calls `fbrissi/github-actions/actions/ai-harness@v4`, the same major tag the reusable
+  workflows use. Pinning `ai-task` to `@v4.0.0` or a SHA therefore still runs the latest `v4` `ai-harness`.
 - **Token lifetime.** GitHub App installation tokens expire after one hour, so keep `timeout-minutes` under that, or
   the agent's last `git push` and `gh` calls fail.
 - **Workflow files.** The token pattern above cannot push changes under `.github/workflows/`; that needs the

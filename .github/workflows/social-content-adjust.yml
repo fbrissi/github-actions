@@ -42,7 +42,7 @@ on:
         description: Tag or commit SHA of fbrissi/ai-skills with the social content agents and skills.
         required: false
         type: string
-        default: v1
+        default: v2
       harness:
         description: AI harness, `opencode` or `claude`. Empty uses the `AI_HARNESS` variable, then `claude`.
         required: false
@@ -223,7 +223,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ inputs.app-role-to-assume == '' && inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -233,7 +233,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -243,7 +243,7 @@ jobs:
 
       - name: Load repository secrets from AWS
         if: ${{ inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -302,7 +302,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ success() && (steps.settings.outputs.app == 'true') && inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -326,7 +326,7 @@ jobs:
 
       - name: Check command
         id: gate
-        uses: fbrissi/github-actions/actions/social-content@v3
+        uses: fbrissi/github-actions/actions/social-content@v4
         with:
           command: gate
           github-token: ${{ steps.app-token.outputs.token || github.token }}
@@ -373,7 +373,7 @@ jobs:
       - name: Build agent prompt
         id: prompt
         if: ${{ steps.gate.outputs.allowed == 'true' }}
-        uses: fbrissi/github-actions/actions/social-content@v3
+        uses: fbrissi/github-actions/actions/social-content@v4
         with:
           command: prompt
           mode: adjust
@@ -386,7 +386,7 @@ jobs:
 
       - name: Install media tools
         if: ${{ steps.gate.outputs.allowed == 'true' && steps.agent-settings.outputs.video == 'true' }}
-        uses: fbrissi/github-actions/actions/social-content@v3
+        uses: fbrissi/github-actions/actions/social-content@v4
         with:
           command: setup-media-tools
 
@@ -402,7 +402,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ success() && (steps.gate.outputs.allowed == 'true') && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -413,7 +413,7 @@ jobs:
 
       - name: Load repository secrets from AWS
         if: ${{ success() && (steps.gate.outputs.allowed == 'true') && inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -424,7 +424,7 @@ jobs:
         id: agent
         if: ${{ steps.gate.outputs.allowed == 'true' }}
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/ai-harness@v3
+        uses: fbrissi/github-actions/actions/ai-harness@v4
         env:
           GOOGLE_DRIVE_CLIENT_ID: ${{ inputs.google-drive-client-id || vars.GOOGLE_DRIVE_CLIENT_ID || (secrets.GOOGLE_DRIVE_CLIENT_ID || env.GOOGLE_DRIVE_CLIENT_ID) }}
           GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET || env.GOOGLE_DRIVE_CLIENT_SECRET }}
@@ -477,7 +477,7 @@ jobs:
       - name: Report adjust
         id: adjust-report
         if: ${{ !cancelled() && steps.gate.outputs.allowed == 'true' }}
-        uses: fbrissi/github-actions/actions/social-content@v3
+        uses: fbrissi/github-actions/actions/social-content@v4
         with:
           command: adjust-report
           github-token: ${{ steps.app-token.outputs.token || github.token }}
@@ -487,7 +487,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ !cancelled() && steps.adjust-report.outcome == 'success' && steps.adjust-report.outputs.revision != steps.gate.outputs.revision && (inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL) != '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -497,7 +497,7 @@ jobs:
 
       - name: Load repository secrets from AWS
         if: ${{ !cancelled() && steps.adjust-report.outcome == 'success' && steps.adjust-report.outputs.revision != steps.gate.outputs.revision && (inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL) != '' && inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -507,7 +507,7 @@ jobs:
       # Opt-in: a Slack message for the new revision; without SLACK_BOT_TOKEN it only logs that it is off.
       - name: Notify Slack
         if: ${{ !cancelled() && steps.adjust-report.outcome == 'success' && steps.adjust-report.outputs.revision != steps.gate.outputs.revision && (inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL) != '' }}
-        uses: fbrissi/github-actions/actions/social-content@v3
+        uses: fbrissi/github-actions/actions/social-content@v4
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN || env.SLACK_BOT_TOKEN }}
         with:

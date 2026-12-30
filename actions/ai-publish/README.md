@@ -73,12 +73,12 @@ jobs:
     steps:
       # ... checkout, install, load the model keys ...
       - id: review
-        uses: fbrissi/github-actions/actions/ai-harness@v3
+        uses: fbrissi/github-actions/actions/ai-harness@v4
         with:
           prompt: Review pull request #12.
           github-token: ${{ github.token }}
           github-outbox: ${{ runner.temp }}/ai-outbox
-      - uses: fbrissi/github-actions/actions/ai-publish@v3
+      - uses: fbrissi/github-actions/actions/ai-publish@v4
         with:
           command: collect
           artifact: review-${{ github.run_id }}-${{ github.run_attempt }}
@@ -92,7 +92,7 @@ jobs:
     environment: ai-publish
     steps:
       # ... load the App key, create the App token ...
-      - uses: fbrissi/github-actions/actions/ai-publish@v3
+      - uses: fbrissi/github-actions/actions/ai-publish@v4
         with:
           command: publish
           artifact: review-${{ github.run_id }}-${{ github.run_attempt }}

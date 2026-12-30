@@ -16,7 +16,7 @@ It needs no token, calls no API, and reads git objects only. Nothing in the chec
     fetch-depth: 0
     persist-credentials: false
 - id: scope
-  uses: fbrissi/github-actions/actions/review-scope@v3
+  uses: fbrissi/github-actions/actions/review-scope@v4
   with:
     base-sha: ${{ needs.start.outputs.base_sha }}
     head-sha: ${{ needs.start.outputs.head_sha }}
