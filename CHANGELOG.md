@@ -6,6 +6,48 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v3.15.0
+
+New features are off by default, and callers need no new permission. One change applies to every caller of
+`code-review.yml`: see Security.
+
+### Added
+
+- **Review in parts in `code-review.yml`:** new input `review-in-parts` (off by default). A script decides which files
+  must be reviewed and splits them, one agent reviews each part, a script checks that every file was covered, one second
+  pass reads what is missing, and one review is published. Files still missing end in a comment, never an approval. A
+  small pull request still needs one agent. The next push leaves out files unchanged since the last complete review, and
+  a release pull request leaves out files whose content was already approved in their source pull request. New inputs
+  `max-parallel-parts` and `part-timeout-minutes`. It needs a `review-changes` skill with part mode, and
+  `app-role-to-assume` when secrets come from AWS. See
+  [Review in parts](docs/workflows/code-review.md#review-in-parts).
+- **Dependency sources for the reviewer in `code-review.yml`:** `install-policy: optional` reviews even when
+  `install-command` fails or times out (`install-timeout-minutes`), tells the agent which sources are unavailable, and
+  never installs the dependencies of a pull request from a fork. `dependency-source-paths` names the directories to
+  read, in any language. The default policy, `required`, still fails the review when the install fails.
+- **Review observation:** with the `AI_REVIEW_OBSERVE` variable set to `true`, the review, quality join, PR Fix, and
+  merge decision workflows record what the v4 review rules would decide, without changing any decision. The records are
+  artifacts with numbers, commit SHAs, and fixed words, kept 30 days; in a public repository anyone signed in can
+  download them, with the cost of each review. See [Review observation](docs/workflows/review-observation.md).
+- **`review-scope` and `review-parts` actions:** the scripts behind `review-in-parts`. `review-scope` lists the files to
+  review from the local git diff, and excludes lockfiles, binaries, generated files, and already reviewed content with a
+  reason each.
+- **`workflow-permissions` action:** fails in CI when a job grants a reusable workflow less than its jobs request,
+  through nested workflows, before GitHub refuses the run. Quality Checks runs it here.
+- **`ai-harness`:** optional `opened-files` input, which lists the repository files the agent opened with its read tool,
+  and `usage-file`, with the time, cost, and tokens of the run. **`pr-gate`:** optional `decision-file`.
+
+### Changed
+
+- Dependabot no longer proposes a new major of this repository to itself.
+- Contract tests freeze the hidden comment markers that count fix rounds, merge decisions, and quality joins.
+
+### Security
+
+- `code-review.yml` loads the review App key and token after `install-command`, so an install script can no longer read
+  them from the runner's step files. A missing App key is now reported after the install instead of before it. An
+  install of a fork's dependencies with the default policy gets a warning.
+
 ## v3.14.0
 
 ### Added
