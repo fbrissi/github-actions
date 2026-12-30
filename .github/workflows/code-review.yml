@@ -824,6 +824,7 @@ jobs:
       name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || inputs.app-role-to-assume == '' && inputs.environment || '' }}
     outputs:
       record: ${{ steps.record.outputs.record }}
+      sources: ${{ steps.record.outputs.sources }}
     steps:
       # With app-role-to-assume, the apps role must trust an environment the agent's jobs never run in.
       - name: Check the publish environment
@@ -947,6 +948,7 @@ jobs:
           base-ref: ${{ needs.start-review.outputs.base_ref }}
           base-sha: ${{ needs.start-review.outputs.base_sha }}
           record: ${{ needs.previous-review.outputs.record }}
+          sources: ${{ needs.previous-review.outputs.sources }}
 
       - name: Build the review scope
         id: scope
@@ -955,6 +957,7 @@ jobs:
           base-sha: ${{ needs.start-review.outputs.base_sha }}
           head-sha: ${{ needs.start-review.outputs.head_sha }}
           previous-review-path: ${{ steps.fetch.outputs.previous-review-path }}
+          source-reviews-path: ${{ steps.fetch.outputs.source-reviews-path }}
 
       - name: Plan the parts
         id: plan

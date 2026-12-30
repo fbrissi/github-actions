@@ -40,7 +40,8 @@
 - **Review in parts.** With `review-in-parts`, the install runs in a job without secrets, environment, or OIDC token, and
   its files reach the agents as data that is checked entry by entry. No job with an agent or pull request code gets the
   App key. The publish job, which runs neither, computes the coverage itself and decides whether an approval may go out.
-  The record that lets a later review skip files is signed with a key derived from the App key. Accepted risk: the agents
+  The record that lets a later review, or the review of a release pull request, skip files is signed with a key derived
+  from the App key. Accepted risk: the agents
   of one run share its artifacts, so a hijacked agent could replace another part's result and claim files nobody read; it
   can also approve through the review it queues, as without parts. Artifacts, with the findings before they are
   published, can be downloaded for one day by anyone who can read the repository.

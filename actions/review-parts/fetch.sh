@@ -12,11 +12,18 @@ fi
 
 git remote add review-base "$url"
 git fetch --no-tags --force review-base "refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+missing=()
 for sha in ${EXTRA_SHAS:-}; do
-  if ! git cat-file -e "${sha}^{commit}" 2>/dev/null && ! git fetch --no-tags review-base "$sha"; then
-    echo "::warning::Commit ${sha} of an earlier review could not be fetched, so that review excludes nothing."
-  fi
+  if ! git cat-file -e "${sha}^{commit}" 2>/dev/null; then missing+=("$sha"); fi
 done
+# One fetch for all of them. It fails as a whole when a single commit is gone, so then each one is tried alone.
+if [ "${#missing[@]}" -gt 0 ] && ! git fetch --no-tags review-base "${missing[@]}"; then
+  for sha in "${missing[@]}"; do
+    if ! git fetch --no-tags review-base "$sha"; then
+      echo "::warning::Commit ${sha} of an earlier review could not be fetched, so that review excludes nothing."
+    fi
+  done
+fi
 git update-ref "refs/remotes/origin/${BASE_REF}" "$BASE_SHA"
 git update-ref "refs/remotes/origin/${HEAD_REF}" "$HEAD_SHA"
 git update-ref "refs/heads/${BASE_REF}" "$BASE_SHA"
