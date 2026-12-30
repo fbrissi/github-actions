@@ -50,6 +50,8 @@ Records are artifacts of the run that made them, kept 30 days (or the limit of t
   then. The PR Fix pass and the merge decision are jobs that wait for the gate job, so they start those seconds later. The
   script stops after 20 seconds, and the step after 1 minute, whatever happens.
 - A failed observation is a line in the log. It never fails the job.
+- With the variable off, the steps are skipped. GitHub still downloads the actions of skipped steps when a job starts, so
+  the gate jobs also fetch `actions/upload-artifact`.
 
 ## Read the report
 
