@@ -37,6 +37,13 @@
   credentials later steps use. Turn package scripts off and use `install-policy: optional`, which also never installs
   the dependencies of a pull request from a fork. See
   [What the install can reach](workflows/code-review.md#what-the-install-can-reach).
+- **Review in parts.** With `review-in-parts`, the install runs in a job without secrets, environment, or OIDC token, and
+  its files reach the agents as data that is checked entry by entry. No job with an agent or pull request code gets the
+  App key. The publish job, which runs neither, computes the coverage itself and decides whether an approval may go out.
+  The record that lets a later review skip files is signed with a key derived from the App key. Accepted risk: the agents
+  of one run share its artifacts, so a hijacked agent could replace another part's result and claim files nobody read; it
+  can also approve through the review it queues, as without parts. Artifacts, with the findings before they are
+  published, can be downloaded for one day by anyone who can read the repository.
 - **Untrusted input.** Inputs and PR data reach scripts only through environment variables.
 - **Fix and merge.** `pr-fix.yml` is the only workflow that runs pull request code with secrets, and only for
   same-repository pull requests that opted in; its App token has no `Workflows` permission. `merge-decision.yml`

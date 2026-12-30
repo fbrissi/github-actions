@@ -371,7 +371,7 @@ as an artifact.
 
 | Workflow | With `app-role-to-assume` |
 |---|---|
-| `code-review.yml` | The agent queues the review; `publish-review` publishes it on the reviewed head and checks it is there. |
+| `code-review.yml` | The agent queues the review; `publish-review` publishes it on the reviewed head and checks it is there. With `review-in-parts`, `previous-review` also reads the App key, to verify the last review's record. |
 | `merge-decision.yml` | The agent queues the assessment comment and the merge; `publish-decision` sends them and records or hands off the decision. |
 | `pr-fix.yml` | `prepare` bundles the head and base branches, the failed check logs, and the closing issues, and handles an escalation; the agent commits locally and queues its replies; `fix-publish` pushes and replies, then records the round. |
 | `qa.yml` | `prepare-qa` exports the closing issues; the agent reads with `GITHUB_TOKEN`; the existing `qa-evidence` and `finish-qa` publish. |
