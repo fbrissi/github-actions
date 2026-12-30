@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -332,6 +332,116 @@ describe('run.sh credentials', () => {
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.equal(auth(), 'api=set oauth=\n');
     assert.match(readFileSync(summary(), 'utf8'), /^\| 1 \| `ANTHROPIC_API_KEY` \| success \|$/m);
+  });
+});
+
+describe('run.sh opened files', () => {
+  const output = () => join(root, 'out.txt');
+  const opened = () => join(root, 'opened.json');
+  const list = () => JSON.parse(readFileSync(opened(), 'utf8'));
+  const temporary = () => readdirSync(root).filter((name) => /^(claude-std|claude-stream|opencode-export)/.test(name));
+  const claude = (extra = {}) => ({
+    AI_HARNESS: 'claude', AI_PROMPT: 'do it', AI_OUTPUT_FILE: output(), AI_OPENED_FILES_FILE: opened(), CLAUDE_CODE_OAUTH_TOKEN: 'oauth', ...extra
+  });
+
+  // Streams one read per credential, then what the previous stub prints, so every failure mode also runs as a stream.
+  beforeEach(() => {
+    const stub = readFileSync(join(bin, 'claude'), 'utf8');
+    write(join(bin, 'claude-json'), stub, 0o755);
+    write(join(bin, 'claude'), [
+      '#!/usr/bin/env bash',
+      'file=plan.js; [ -z "${ANTHROPIC_API_KEY:-}" ] || file=api.js',
+      'case "$*" in *"--output-format stream-json --verbose"*)',
+      '  printf \'{"type":"assistant","message":{"content":[{"type":"tool_use","id":"1","name":"Read","input":{"file_path":"%s"}}]}}\\n\' "$PWD/$file"',
+      '  echo \'{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"1","content":"TRANSCRIPT You\\u0027ve hit your session limit"}]}}\' ;;',
+      'esac',
+      'claude-json "$@"',
+      ''
+    ].join('\n'), 0o755);
+  });
+
+  it('lists what Claude Code read, with the same output text and no transcript left behind', () => {
+    const result = run('run.sh', claude());
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.deepEqual(list(), { schema: 1, harness: 'claude', available: true, files: ['plan.js'] });
+    assert.match(readFileSync(output(), 'utf8'), /^claude --print --output-format stream-json --verbose --dangerously-skip-permissions .*\n$/);
+    assert.doesNotMatch(result.stdout + result.stderr + readFileSync(output(), 'utf8'), /TRANSCRIPT/);
+    assert.deepEqual(temporary(), []);
+  });
+
+  it('falls back on the plan limit and lists the files of the attempt that answered', () => {
+    const result = run('run.sh', claude({ ANTHROPIC_API_KEY: 'api', CLAUDE_STUB_OAUTH: 'plan-limit' }));
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /::warning::The claude\.ai plan usage limit was reached/);
+    assert.deepEqual(list().files, ['api.js']);
+  });
+
+  it('keeps every failure, never falls back on a quoted limit, and never prints the transcript', () => {
+    for (const mode of ['error', 'throttled', 'crash', 'timeout', 'stopped']) {
+      rmSync(join(root, 'claude-auth.log'), { force: true });
+      const result = run('run.sh', claude({ ANTHROPIC_API_KEY: 'api', CLAUDE_STUB_OAUTH: mode }));
+      assert.equal(result.status, 1, `${mode}: ${result.stdout}${result.stderr}`);
+      assert.equal(readFileSync(join(root, 'claude-auth.log'), 'utf8'), 'api= oauth=set\n', mode);
+      assert.doesNotMatch(result.stdout + result.stderr + readFileSync(output(), 'utf8'), /TRANSCRIPT/, mode);
+      assert.deepEqual(list().files, ['plan.js'], mode);
+      assert.deepEqual(temporary(), [], mode);
+    }
+  });
+
+  const opencodeStub = (runStatus = 0) => write(join(bin, 'opencode'), [
+    '#!/usr/bin/env bash',
+    'case "$1" in',
+    `  run) for a in "$@"; do case "$a" in --title=*) echo "\${a#--title=}" > "$RUNNER_TEMP/title" ;; esac; done; echo answer; exit ${runStatus} ;;`,
+    '  session) printf \'[{"id":"ses_other","title":"other"},{"id":"ses_root","title":"%s"}]\' "$(cat "$RUNNER_TEMP/title")" ;;',
+    '  export)',
+    '    case "$2" in',
+    '      ses_root) printf \'{"messages":[{"parts":[{"type":"tool","tool":"read","state":{"status":"completed","input":{"filePath":"%s/a.js"}}},{"type":"tool","tool":"task","state":{"status":"completed","metadata":{"sessionId":"ses_child"}}},{"type":"tool","tool":"task","state":{"status":"error","metadata":{"sessionId":"ses_lost"}}}]}]}\' "$PWD" ;;',
+    '      ses_child) echo \'{"messages":[{"parts":[{"type":"tool","tool":"read","state":{"status":"completed","input":{"filePath":"b.js"}}},{"type":"tool","tool":"task","state":{"status":"completed","metadata":{"sessionId":"ses_root"}}}]}]}\' ;;',
+    '      *) exit 1 ;;',
+    '    esac ;;',
+    'esac',
+    ''
+  ].join('\n'), 0o755);
+  const opencode = () => ({ AI_HARNESS: 'opencode', AI_PROMPT: 'do it', AI_OUTPUT_FILE: output(), AI_OPENED_FILES_FILE: opened() });
+
+  it('lists what OpenCode read in its session and its subagent sessions', () => {
+    opencodeStub();
+    const result = run('run.sh', opencode());
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(readFileSync(output(), 'utf8'), 'answer\n');
+    assert.deepEqual(list(), { schema: 1, harness: 'opencode', available: true, files: ['a.js', 'b.js'] });
+    assert.match(result.stdout, /::warning::1 OpenCode session\(s\) could not be exported/);
+    assert.deepEqual(temporary(), []);
+  });
+
+  it('keeps the OpenCode exit status', () => {
+    opencodeStub(124);
+    const result = run('run.sh', opencode());
+    assert.equal(result.status, 124);
+    assert.deepEqual(list().files, ['a.js', 'b.js']);
+  });
+
+  it('reports the list as unavailable, never as empty coverage, when the session cannot be found', () => {
+    write(opened(), 'stale');
+    const result = run('run.sh', opencode());
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.deepEqual(list(), { schema: 1, harness: 'opencode', available: false, files: [] });
+    assert.match(result.stdout, /::warning::The harness reported no tool calls/);
+  });
+
+  it('is off by default in the action', () => {
+    const resolve = (OPENED_FILES) => {
+      const githubOutput = join(root, 'github-output');
+      rmSync(githubOutput, { force: true });
+      const result = spawnSync('bash', ['-c', stepScript('Resolve harness')], {
+        encoding: 'utf8', env: { PATH: process.env.PATH, RUNNER_TEMP: '/tmp/r', GITHUB_OUTPUT: githubOutput, OPENED_FILES }
+      });
+      return { result, text: existsSync(githubOutput) ? readFileSync(githubOutput, 'utf8') : '' };
+    };
+    assert.match(readFileSync(join(here, 'action.yml'), 'utf8'), /\n {2}opened-files:\n(?: {4}.*\n)*? {4}default: "false"\n/);
+    assert.match(resolve('false').text, /^opened-files-file=$/m);
+    assert.match(resolve('true').text, /^opened-files-file=\/tmp\/r\/ai-harness-output\.opened-files\.json$/m);
+    assert.equal(resolve('yes').result.status, 1);
   });
 });
 
