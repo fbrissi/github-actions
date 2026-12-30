@@ -310,7 +310,9 @@ jobs:
   gate:
     name: Check PR Fix Gates
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER_PR_FIX, '{') && fromJson(vars.CI_RUNNER_PR_FIX) || vars.CI_RUNNER_PR_FIX || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    # Past `max-rounds` the gate lists the Actions runs of the head to tell whether it is clean.
     permissions:
+      actions: read
       checks: write
       issues: read
       pull-requests: read

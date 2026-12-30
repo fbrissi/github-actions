@@ -137,7 +137,7 @@ describe('fix-gate', () => {
     assert.equal(result.outputs.round, '4');
   });
 
-  it('escalates past the round limit when the token cannot read the Actions runs', async () => {
+  it('fails when the token cannot read the Actions runs, instead of taking the head as not clean', async () => {
     const comments = [1, 2, 3].map((round) => bot(`<!-- pr-fix round=${round} head=${OLD} -->`));
     const api = fixRepo({ comments });
     const request = api.request;
@@ -147,9 +147,7 @@ describe('fix-gate', () => {
       }
       return request(method, path, body);
     };
-    const result = await fixGate(ctxFor({ ...base, 'merge-workflow': 'merge-decision.yml' }), api);
-    assert.equal(result.outputs.action, 'escalate');
-    assert.equal(result.outputs.round, '4');
+    await assert.rejects(fixGate(ctxFor({ ...base, 'merge-workflow': 'merge-decision.yml' }), api), { status: 403 });
   });
 
   it('counts rounds again after a bot escalation', async () => {

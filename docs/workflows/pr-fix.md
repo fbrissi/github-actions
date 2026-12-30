@@ -96,6 +96,7 @@ jobs:
     name: PR Fix
     uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v3
     permissions:
+      actions: read
       checks: write
       id-token: write
       issues: read
@@ -108,6 +109,10 @@ jobs:
       install-command: npm ci
     secrets: inherit
 ```
+
+The caller job must grant `actions: read`: past `max-rounds` the gate lists the Actions runs of the head to tell
+whether it is [clean](#extra-rounds-and-diagnostic-mode). A caller that does not grant it gets a startup failure on every
+run, with no job and no handoff. The permission is new in v4; granting it while still on v3 changes nothing.
 
 The fixer GitHub App needs `Contents: Read and write`, `Pull requests: Read and write`, `Issues: Read`,
 `Actions: Read` (`Read and write` with `merge-workflow`), and `Checks: Read`. When it is not the agent App, add its bot to `trusted-bots` of the
