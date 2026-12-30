@@ -163,6 +163,13 @@ describe('code-review in parts keeps credentials apart', () => {
     }
   });
 
+  it('gives an App token that writes contents only to the publish job, which runs no agent and no pull request code', () => {
+    const writers = Object.keys(jobs).filter((job) => /permission-contents: write/.test(jobs[job]));
+    assert.deepEqual(writers, ['publish-review']);
+    assert.match(jobs['publish-review'], /mutation=resolveReviewThread/);
+    assert.doesNotMatch(jobs['publish-review'], /actions\/ai-harness@|install-command|push-branch|actions\/checkout@/);
+  });
+
   it('writes the record only for a successful review', () => {
     assert.match(jobs['finish-review'], /conclusion === 'success' && process\.env\.REVIEW_RECORD \? \{ text: process\.env\.REVIEW_RECORD \}/);
   });

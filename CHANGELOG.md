@@ -42,6 +42,12 @@ New features are off by default, and callers need no new permission. One change 
 - Dependabot no longer proposes a new major of this repository to itself.
 - Contract tests freeze the hidden comment markers that count fix rounds, merge decisions, and quality joins.
 
+### Fixed
+
+- `code-review.yml`: the publish job can resolve the threads of fixed findings. Its token could not, so a review was
+  published and its check still failed with `Resource not accessible by integration`. The token of the agent stays
+  read-only for contents.
+
 ### Security
 
 - `code-review.yml` loads the review App key and token after `install-command`, so an install script can no longer read

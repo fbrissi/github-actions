@@ -11,9 +11,10 @@ GitHub App:
 3. **Finish Code Review** completes the check run with `success` or `failure`.
 
 The review GitHub App needs repository permissions `Contents: Read and write`, `Pull requests: Read and write`, and
-`Issues: Read`, and nothing else. `Contents: write` only makes its approval count toward required reviews: the token
-handed to the harness is always scoped down to `contents: read`, `issues: read`, and `pull-requests: write`. Keep
-other automation, such as Terraform, on a separate App so the review key never reaches secrets or variables.
+`Issues: Read`, and nothing else. `Contents: write` makes its approval count toward required reviews and lets the publish
+job, where no agent runs, resolve the threads of fixed findings. The token handed to the harness is always scoped down to
+`contents: read`, `issues: read`, and `pull-requests: write`. Keep other automation,
+such as Terraform, on a separate App so the review key never reaches secrets or variables.
 
 ## Caller
 

@@ -1562,7 +1562,8 @@ jobs:
         with:
           client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID || inputs.agent-app-id || vars.AGENT_APP_ID }}
           private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
-          permission-contents: read
+          # GitHub resolves a review thread only for a token that can write contents. No agent runs in this job.
+          permission-contents: write
           permission-issues: read
           permission-pull-requests: write
 
