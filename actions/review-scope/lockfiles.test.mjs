@@ -59,6 +59,8 @@ describe('lockfiles', () => {
       ['@x/foo', 'https://user:secret@registry.npmjs.org/@x/foo/-/foo-1.0.1.tgz', ['https://registry.npmjs.org']],
       ['foo', 'https://registry.npmjs.org/bar/-/bar-1.0.1.tgz', ['https://registry.npmjs.org/bar/-']],
       ['bar', 'git+ssh://git@evil.example/bar.git#abc', ['git+ssh://evil.example']],
+      ['bar', 'git+ssh://git@github.com/someone/bar.git#abc', ['git+ssh://github.com/someone']],
+      ['bar', 'https://user:secret@gitlab.com/someone/bar.tgz', ['https://gitlab.com/someone']],
       ['bar', 'git@github.com:someone/bar.git', ['ssh://github.com/someone']],
       ['acme/bar', 'https://api.github.com/repos/acme/bar/zipball/abc', ['https://api.github.com/acme']],
       ['foo', '"foo@npm:1.0.1"', []],
@@ -79,6 +81,8 @@ describe('lockfiles', () => {
     assert.deepEqual(unknown({ b: ['1.0.0', 'git+ssh://git@evil.example/b.git#1'] }), [['b', 'git+ssh://evil.example']], 'a new package');
     assert.deepEqual(unknown({ g: ['1.1.0', 'git+https://github.com/mallory/g.git#2'] }), [['g', 'git+https://github.com/mallory']], 'another owner');
     assert.deepEqual(unknown({ b: ['1.0.0', 'git+https://github.com/other/b.git#1'] }), [], 'a new package on a known code host is only reported');
+    const ssh = (owner) => lock({ s: ['1.0.0', `git+ssh://git@github.com/${owner}/s.git#1`] });
+    assert.deepEqual(compareLockfiles(ssh('acme'), ssh('mallory'), 'x').unknown.map(({ origin }) => origin), ['git+ssh://github.com/mallory'], 'another owner over SSH');
     assert.deepEqual(compareLockfiles(new Map(), before, 'x').unknown, [], 'a new lockfile has nothing to compare with');
   });
 
