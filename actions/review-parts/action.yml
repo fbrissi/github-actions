@@ -45,6 +45,10 @@ inputs:
     description: "`fetch`: the `record` output of `read-record`."
     required: false
     default: ""
+  sources:
+    description: "`fetch`: the `sources` output of `read-record`."
+    required: false
+    default: ""
   scope-path:
     description: "`plan`: `scope-path` of review-scope."
     required: false
@@ -133,9 +137,15 @@ outputs:
   record:
     description: "`read-record`: the record of the last complete review (JSON), or empty. `conclude`: the signed text for the check run, or empty."
     value: ${{ steps.run.outputs.record }}
+  sources:
+    description: "`read-record`: the reviews of the pull requests merged into this one's branch (JSON), or empty."
+    value: ${{ steps.run.outputs.sources }}
   previous-review-path:
     description: "`fetch`: file with the record, for review-scope."
     value: ${{ steps.run.outputs.previous-review-path }}
+  source-reviews-path:
+    description: "`fetch`: file with the source reviews, for review-scope."
+    value: ${{ steps.run.outputs.source-reviews-path }}
   mode:
     description: "`plan`: `single`, `parts`, or `person`."
     value: ${{ steps.run.outputs.mode }}
@@ -248,6 +258,7 @@ runs:
         BASE_SHA: ${{ inputs.base-sha }}
         CHECK_NAME: ${{ inputs.check-name }}
         RECORD: ${{ inputs.record }}
+        SOURCES: ${{ inputs.sources }}
         SCOPE_PATH: ${{ inputs.scope-path }}
         RECORD_PATH: ${{ inputs.record-path }}
         MODE: ${{ inputs.mode }}

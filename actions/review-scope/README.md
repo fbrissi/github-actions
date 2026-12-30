@@ -160,8 +160,8 @@ only when all of this holds:
   therefore keeps the file;
 - that review read it under the same exclusion rules, and did not itself exclude it because of another approval.
 
-The caller must set `approved` from the review state on GitHub, for the exact `head` that was approved and by an identity
-it trusts, and fetch the commits (`refs/pull/<number>/head`; squash merges and deleted branches leave them out of the
+The caller must set `approved` only from proof it can verify, for the exact `head` that was approved: a record of the
+review signed by the workflow, or the review state on GitHub by an identity it trusts. It must also fetch the commits (`refs/pull/<number>/head`; squash merges and deleted branches leave them out of the
 clone). `base` and `head` must be those of the pull request before its merge. If any entry is malformed or its commits
 are missing, the whole list is ignored with a notice.
 
