@@ -36,7 +36,7 @@ inputs:
     required: false
     default: ""
   max-parts:
-    description: Above this number of parts, `over-limit` is `true` and a person must decide. Empty uses the configuration, then `10`.
+    description: Above this number of parts, `over-limit` is `true` and a person must decide. Empty uses the configuration, then `12`.
     required: false
     default: ""
   output-directory:

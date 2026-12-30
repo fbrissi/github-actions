@@ -37,7 +37,7 @@ The runner needs git 2.41 or later, and the clone needs the full history with bo
 | `source-reviews-path` | no | | File outside the clone with the reviews of the merged source pull requests. See [Release pull requests](#release-pull-requests). |
 | `max-lines` | no | configuration, then `800` | About how many changed lines one part holds. |
 | `max-files` | no | configuration, then `20` | How many files one part holds. |
-| `max-parts` | no | configuration, then `10` | Above it, `over-limit` is `true`. |
+| `max-parts` | no | configuration, then `12` | Above it, `over-limit` is `true`. |
 | `output-directory` | no | `review-scope` in `RUNNER_TEMP` | Directory outside the clone for the two JSON files. |
 
 ## Outputs
@@ -112,7 +112,7 @@ A lockfile that cannot be read (broken, conflict markers, or a known name withou
   "include": ["public/legacy.min.js", "tools/yarn.lock"],
   "maxLines": 800,
   "maxFiles": 20,
-  "maxParts": 10
+  "maxParts": 12
 }
 ```
 
@@ -167,9 +167,14 @@ are missing, the whole list is ignored with a notice.
 
 ## Parts
 
-A change within `max-lines` and `max-files` is one part. Otherwise it is split by directory, and only a directory that
-does not fit is split further; small neighbors share a part. A test stays with the code it tests, matched by name (such
-as `OrderTest.php`, `test_order.py`, `order_test.go`, `order.spec.ts`) and by the directories both have in common; a test
-without a match goes with its module when the directories show it. A file above `max-lines` is one part with its tests.
+A change within `max-lines` and `max-files` is one part. Otherwise parts are filled from the deepest directory up: a
+directory that fits in one part is never split, and what is left of one joins its nearest directories first, then any
+other. No two parts would fit in one, so their number stays close to the fewest the totals allow.
+
+A test stays with the code it tests, matched by name (such as `OrderTest.php`, `test_order.py`, `order_test.go`,
+`order.spec.ts`) and by the directories both have in common; a test without a match goes with its module when the
+directories show it. A file above `max-lines` is one part with its tests.
+
+The default `max-parts` leaves room for a change of about 6000 lines, which needs at least 8 parts by its lines alone.
 
 `over-limit` only reports: `parts` is complete, and the caller decides who reviews.

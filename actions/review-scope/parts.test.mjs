@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { DEFAULT_LIMITS } from './main.mjs';
 import { splitParts, testSubject } from './parts.mjs';
 
 const LIMITS = { maxLines: 800, maxFiles: 20 };
@@ -26,7 +27,7 @@ describe('splitParts', () => {
 
   it('gives a very large file its own part, with its test', () => {
     const parts = split({ 'src/a.js': 10, 'src/big.js': 9000, 'src/big.test.js': 50, 'src/z.js': 10 });
-    assert.deepEqual(parts.map((part) => part.files), [['src/a.js'], ['src/big.js', 'src/big.test.js'], ['src/z.js']]);
+    assert.deepEqual(parts.map((part) => part.files), [['src/a.js', 'src/z.js'], ['src/big.js', 'src/big.test.js']]);
     assert.equal(parts[1].title, 'src/big.js');
   });
 
@@ -52,6 +53,44 @@ describe('splitParts', () => {
   it('splits a file with more tests than one part holds', () => {
     const parts = split({ 'a/x.js': 1, 'a/x.test.js': 1, 'b/x.test.js': 1, 'c/x.test.js': 1 }, { maxLines: 800, maxFiles: 2 });
     assert.deepEqual(parts.map((part) => part.files.length), [2, 2]);
+  });
+});
+
+describe('packing', () => {
+  // The fewest parts the totals allow.
+  const fewest = (input) => Math.max(Math.ceil(input.reduce((sum, file) => sum + file.additions, 0) / LIMITS.maxLines), Math.ceil(input.length / LIMITS.maxFiles));
+  // `count` files over nested directories, each code file followed by its test: mostly small, some of a few hundred lines.
+  const change = (count, lines) => {
+    const sizes = Array.from({ length: count }, (_, index) => (index % 9 === 4 ? 40 : index % 4 === 1 ? 12 : (index * 7) % 5 + 1));
+    const scale = lines / sizes.reduce((sum, size) => sum + size, 0);
+    return files(Object.fromEntries(sizes.map((size, index) => {
+      const pair = index >> 1;
+      const place = `${['Billing', 'Catalog', 'Users', 'Shared', 'Mail'][pair % 5]}/${['Domain', 'Http/Controllers', 'Jobs'][pair % 3]}`;
+      return [index % 2 ? `tests/Unit/${place}/Item${pair}Test.php` : `modules/${place}/Item${pair}.php`, Math.max(1, Math.round(size * scale))];
+    })));
+  };
+
+  for (const [count, lines] of [[22, 1050], [25, 1550], [30, 3900], [80, 4400], [100, 5200], [110, 5950]]) {
+    it(`stays close to the fewest parts for ${count} files and ${lines} lines, within the default limit`, () => {
+      const input = change(count, lines);
+      const parts = splitParts(input, DEFAULT_LIMITS);
+      assert.ok(parts.length <= Math.ceil(fewest(input) * 1.25), `${parts.length} parts, ${fewest(input)} at least: ${parts.map((part) => `${part.lines}/${part.files.length}`).join(' ')}`);
+      assert.ok(parts.length <= DEFAULT_LIMITS.maxParts);
+      assert.ok(parts.every((part) => part.lines <= LIMITS.maxLines && part.files.length <= LIMITS.maxFiles));
+      assert.deepEqual(parts.flatMap((part) => part.files).sort(), input.map((file) => file.path).sort());
+      for (let pair = 0; pair < Math.floor(count / 2); pair += 1) assertTogether(parts, input[pair * 2].path, input[pair * 2 + 1].path);
+      parts.forEach((a, index) => parts.slice(index + 1).forEach((b) => assert.ok(a.lines + b.lines > LIMITS.maxLines || a.files.length + b.files.length > LIMITS.maxFiles, `parts ${a.id} and ${b.id} fit in one`)));
+    });
+  }
+
+  it('joins the rest of a split directory with other directories', () => {
+    const parts = split({ 'a/x/1.go': 700, 'a/x/2.go': 700, 'a/y.go': 20, 'b/1.go': 700, 'b/2.go': 30, 'b/3.go': 700, 'c.go': 40 });
+    assert.equal(parts.length, 4);
+  });
+
+  it('fills a part from the same directory before another one', () => {
+    const parts = split({ 'a/1.go': 500, 'a/2.go': 200, 'b/1.go': 500, 'b/2.go': 300, 'c/1.go': 100 });
+    assert.deepEqual(parts.map((part) => part.files), [['a/1.go', 'a/2.go', 'c/1.go'], ['b/1.go', 'b/2.go']]);
   });
 });
 

@@ -11,7 +11,7 @@ import { globToRegExp } from '../pr-gate/main.mjs';
 import { LOCKFILES, dependencyChanges, isLockfile, parseLockfile } from './lockfiles.mjs';
 import { splitParts } from './parts.mjs';
 
-export const DEFAULT_LIMITS = { maxLines: 800, maxFiles: 20, maxParts: 10 };
+export const DEFAULT_LIMITS = { maxLines: 800, maxFiles: 20, maxParts: 12 };
 // Raise it when the exclusion rules change in code: a review made under other rules then never excludes a file.
 const POLICY_VERSION = 1;
 const GENERATED = ['**/*.min.js', '**/*.min.css', '**/*.js.map', '**/*.css.map', '**/*.pb.go', '**/*_pb2.py', '**/*_pb2_grpc.py', '**/*.g.dart', '**/*.freezed.dart'];
