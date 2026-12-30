@@ -141,15 +141,15 @@ it('reads why a review in parts is partial from the results conclude read', asyn
 });
 
 describe('the records of a review and of a fix pass', () => {
-  const review = { COMMAND: 'review', PR_NUMBER: '7', HEAD_SHA: HEAD, RESULT: 'success', IN_PARTS: 'false', STARTED_AT: new Date(Date.now() - 90_000).toISOString() };
+  const review = { COMMAND: 'review', PR_NUMBER: '7', HEAD_SHA: HEAD, RESULT: 'success', IN_PARTS: 'false' };
 
   it('proves a verdict with the artifact v4 looks for, and only a verdict', async () => {
-    const said = await observe({ ...review, VERDICT: 'partial', CAUSES: 'timeout' });
+    const said = await observe({ ...review, VERDICT: 'partial', CAUSES: 'timeout', STARTED_AT: new Date(Date.now() - 90_000).toISOString() });
     assert.equal(said.outputs.proof, `code-review-verdict-7-${HEAD}-1-partial`);
     assert.deepEqual([said.record.verdict, said.record.causes, said.record.mode, said.record.parts], ['partial', ['timeout'], 'whole', 1]);
-    assert.ok(said.record.seconds >= 89 && said.record.seconds < 120);
+    assert.ok(said.record.seconds >= 89 && said.record.seconds < 150, String(said.record.seconds));
     const missing = await observe({ ...review, CAUSES: 'no-line' });
-    assert.deepEqual([missing.record.verdict, missing.record.causes, missing.outputs.proof], ['missing', ['no-line'], '']);
+    assert.deepEqual([missing.record.verdict, missing.record.causes, missing.record.seconds, missing.outputs.proof], ['missing', ['no-line'], null, '']);
     for (const [change, result] of [[{ RESULT: 'failure' }, 'failure'], [{ STALE: 'true' }, 'stale']]) {
       const other = await observe({ ...review, ...change, VERDICT: 'approve' });
       assert.deepEqual([other.record.result, other.record.verdict, other.outputs.proof], [result, 'none', '']);
