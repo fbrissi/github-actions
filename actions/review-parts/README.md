@@ -17,9 +17,77 @@ the command does. [`review-scope`](../review-scope/README.md) decides what is re
 | `coverage` | no secrets | Compares the results with the scope: is a second pass or a consolidating agent needed? |
 | `conclude` | trusted, App key | Compares them again, checks the queued review against the verdict, and uploads what `ai-publish` may send. |
 
-The inputs of each command are described in [`action.yml`](action.yml).
+## Inputs
+
+| Input | Required | Default | Description |
+|---|---|---|---|
+| `command` | yes |  | `read-record`, `fetch`, `plan`, `pack-sources`, `prepare`, `stage`, `coverage`, or `conclude`. |
+| `github-token` | no |  | `read-record`, `prepare`, `coverage`, `conclude`: token that reads the pull request (and the check runs for `read-record`). |
+| `app-private-key` | no |  | `read-record`, `conclude`: private key of the review App, which signs the review record. Only for jobs that never run an agent or pull request code. |
+| `pr-number` | no |  | Pull request number. |
+| `head-sha` | no |  | Head commit under review. When the pull request has another head, the `stale` output is `true` and nothing else is done. |
+| `head-ref` | no |  | `fetch`, `prepare`: head branch name. |
+| `base-ref` | no |  | `fetch`, `prepare`, `coverage`, `conclude`: base branch name. A pull request that has another one is `stale` too. |
+| `base-sha` | no |  | `fetch`, `prepare`: base commit. |
+| `check-name` | no | `Code Review` | `read-record`: name of the check run that holds the record. |
+| `record` | no |  | `fetch`: the `record` output of `read-record`. |
+| `sources` | no |  | `fetch`: the `sources` output of `read-record`. |
+| `scope-path` | no |  | `plan`: `scope-path` of review-scope. |
+| `record-path` | no |  | `plan`: `record-path` of review-scope. |
+| `mode` | no |  | `prepare`, `coverage`: the `mode` output of `plan`. |
+| `prefix` | no |  | `prepare`, `stage`, `coverage`, `conclude`: the `prefix` output of `plan`, which starts the name of every part result. |
+| `scope-artifact-id` | no |  | `prepare`, `coverage`, `conclude`: the `scope-artifact-id` output of `plan`. |
+| `agent` | no | `part` | `prepare`: `part`, `missing` (the second pass), or `consolidate`. |
+| `part` | no |  | `prepare`, `stage`: part id; `missing` for the second pass. |
+| `harness` | no |  | `prepare`: harness of the agent. |
+| `opencode-model` | no |  | `prepare`: model of the `opencode` harness, which needs one. |
+| `instructions` | no |  | `prepare`: per-run instructions of the caller. |
+| `base-skills-path` | no |  | `prepare`: skills directory read from the base commit. Empty extracts none. |
+| `source-paths` | no |  | `pack-sources`, `prepare`: directories with dependency sources, one per line, relative to the checkout or starting with `~/`. |
+| `sources-artifact-id` | no |  | `prepare`: the `sources-artifact-id` output of `pack-sources`. Empty when there are no sources. |
+| `sources-status` | no |  | `prepare`: `installed`, `cached`, `fork`, `none`, or `failed`. |
+| `outcome` | no |  | `stage`: outcome of the harness step. |
+| `result-file` | no |  | `stage`: the `result-file` output of `prepare`. |
+| `output-file` | no |  | `stage`: output file of the harness. |
+| `opened-files-file` | no |  | `stage`: opened files file of the harness. |
+| `agent-artifact` | no |  | `conclude`: artifact `ai-publish` `collect` uploaded for the agent that concluded the review. |
+| `artifact` | no |  | `conclude`: name of the artifact with what may be published, for `ai-publish` `publish`. |
+
+## Outputs
+
+| Output | Description |
+|---|---|
+| `stale` | `true` when the pull request has another head or base branch: discard the review and start nothing else. |
+| `record` | `read-record`: the record of the last complete review (JSON), or empty. `conclude`: the signed text for the check run, or empty. |
+| `sources` | `read-record`: the reviews of the pull requests merged into this one's branch (JSON), or empty. |
+| `previous-review-path` | `fetch`: file with the record, for review-scope. |
+| `source-reviews-path` | `fetch`: file with the source reviews, for review-scope. |
+| `mode` | `plan`: `single`, `parts`, or `person`. |
+| `reason` | `plan`: why a person has to decide, with `person`. |
+| `parts` | `plan`: JSON array of the part ids, for a job matrix. |
+| `prefix` | `plan`: start of the name of every part result. |
+| `started-at` | `plan`: when the review started. |
+| `scope-artifact-id` | `plan`: artifact with the scope and its record. |
+| `sources-artifact-id` | `pack-sources`: artifact with the sources. |
+| `prompt` | `prepare`: prompt of the agent. |
+| `instructions` | `prepare`: instructions of the agent. |
+| `result-file` | `prepare`: file the agent writes its part result to. |
+| `skills-dir` | `prepare`: skills directory of the base commit, with `base-skills-path`. |
+| `second-pass` | `coverage`: `true` when files need one more pass. |
+| `consolidate` | `coverage`: `true` when a consolidating agent must conclude the review. |
+| `verdict` | `conclude`: `approve`, `changes`, or `partial`, after the coverage check. |
 
 `stale` is `true` when the pull request has another head or base branch. The caller then discards the review and starts nothing else.
+
+## Permissions
+
+What `github-token` needs. The other commands call no GitHub API with it.
+
+| Command | Permissions |
+|---|---|
+| `read-record` | `checks: read`, `contents: read`, `pull-requests: read` |
+| `prepare`, `coverage` | `pull-requests: read` |
+| `conclude` | `pull-requests: read` |
 
 ## Part result
 

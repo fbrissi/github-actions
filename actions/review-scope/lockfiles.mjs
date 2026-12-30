@@ -28,6 +28,10 @@ function object(value, what) {
   return value;
 }
 
+// Settings of the whole lockfile that change what is installed or run without changing a package entry.
+const settings = (packages, value) => Object.assign(packages, { settings: JSON.stringify(value) });
+const picked = (value, keys) => keys.filter((key) => value[key] !== undefined).map((key) => [key, value[key]]);
+
 function npm(text) {
   const { packages, add } = collector();
   const lock = object(JSON.parse(text), 'the lockfile object');
@@ -99,11 +103,14 @@ function yarn(text) {
   return packages;
 }
 
+const PNPM_SETTINGS = /^(?:settings|overrides|patchedDependencies|pnpmfileChecksum|packageExtensionsChecksum|ignoredOptionalDependencies):/;
+
 function pnpm(text) {
   const { packages, add } = collector();
   if (!/^lockfileVersion:/m.test(text)) throw new Error('`lockfileVersion` is missing');
   let section = '';
   let entry = null;
+  const global = [];
   const flush = () => {
     if (entry) add(entry.name, entry.version, entry.source);
     entry = null;
@@ -112,9 +119,11 @@ function pnpm(text) {
     if (!/^\s/.test(line)) {
       flush();
       section = line.trimEnd();
+      if (PNPM_SETTINGS.test(section)) global.push(section);
       if (/^packages:\s*\S/.test(line) && section !== 'packages: {}') throw new Error('`packages` has an unknown layout');
       continue;
     }
+    if (PNPM_SETTINGS.test(section)) global.push(line.trimEnd());
     if (section !== 'packages:') continue;
     if (/^ {2}\S/.test(line)) {
       flush();
@@ -125,7 +134,7 @@ function pnpm(text) {
     } else if (/^\s+(?:resolution|integrity|tarball|commit|repo):/.test(line)) entry?.source.push(line.trim());
   }
   flush();
-  return packages;
+  return settings(packages, global);
 }
 
 // bun.lock is JSON with trailing commas.
@@ -138,23 +147,40 @@ function bun(text) {
     if (!match) throw new Error('a package has no `name@version`');
     add(match[1], match[2], entry.slice(1).filter((value) => typeof value === 'string'));
   }
-  return packages;
+  return settings(packages, picked(lock, ['overrides', 'patchedDependencies', 'trustedDependencies']));
 }
 
-// Cargo, Poetry, uv, and PDM: TOML with one `[[package]]` table per package.
+// Cargo, Poetry, uv, and PDM: TOML with one `[[package]]` table per package. Older layouts keep the checksums in a table of
+// their own: `"checksum <name> <version> (<source>)" = "<hash>"` in Cargo's `[metadata]`, and lists of files in
+// `[metadata.files]`, whose keys are `<name>` (Poetry) or `"<name> <version>"` (PDM).
 function tomlPackages(text) {
   const { packages, add } = collector();
   let entry = null;
   let main = false;
+  let table = '';
+  let files = null;
+  const sums = [];
   const flush = () => {
     if (entry) add(entry.name, entry.version || (entry.source.length ? 'unversioned' : ''), entry.source);
     entry = null;
   };
   for (const line of contentLines(text)) {
     if (/^\[/.test(line)) {
+      table = line.trim();
       main = /^\[\[package\]\]/.test(line);
       if (main || !/^\[+package\./.test(line)) flush();
       if (main) entry = { name: '', version: '', source: [] };
+      continue;
+    }
+    if (table === '[metadata]') {
+      const sum = /^"checksum (\S+) (\S+)[^"]*"\s*=\s*(.+)$/.exec(line);
+      if (sum) sums.push([sum[1], sum[2], sum[3].trim()]);
+      continue;
+    }
+    if (table === '[metadata.files]') {
+      const key = /^("[^"]+"|[^\s="]+)\s*=/.exec(line)?.[1];
+      if (key) files = unquote(key).split(' ');
+      if (/\bhash\b/.test(line)) sums.push([files?.[0] ?? '', files?.[1], line.trim()]);
       continue;
     }
     if (!entry) continue;
@@ -163,6 +189,14 @@ function tomlPackages(text) {
     else if (/\b(?:url|hash|checksum|source|registry|git|reference|resolved_reference)\b/.test(line)) entry.source.push(line.trim());
   }
   flush();
+  const plain = (name) => name.toLowerCase().replace(/[-_.]+/g, '-');
+  const names = new Map([...packages.keys()].map((name) => [plain(name), name]));
+  for (const [key, version, sum] of sums) {
+    const name = packages.has(key) ? key : names.get(plain(key));
+    const versions = name === undefined ? [] : [...packages.get(name).keys()].filter((known) => version === undefined || known === version);
+    if (!versions.length) throw new Error('a checksum belongs to no package');
+    for (const known of versions) add(name, known, sum);
+  }
   if (packages.size === 0 && !/^(?:version|lock-version|\[)/m.test(text)) throw new Error('no `[[package]]` table was found');
   return packages;
 }
@@ -170,14 +204,14 @@ function tomlPackages(text) {
 function pipfile(text) {
   const { packages, add } = collector();
   const lock = object(JSON.parse(text), 'the lockfile object');
-  object(lock._meta, '`_meta`');
+  const { sources = [] } = object(lock._meta, '`_meta`');
   for (const [section, entries] of Object.entries(lock)) {
     if (section === '_meta') continue;
     for (const [name, entry] of Object.entries(object(entries, `\`${section}\``))) {
       add(name, entry.version?.replace(/^==/, '') ?? entry.ref ?? entry.path ?? entry.file, [entry.git ?? '', entry.index ?? '', ...(entry.hashes ?? [])]);
     }
   }
-  return packages;
+  return settings(packages, sources);
 }
 
 function goSum(text) {

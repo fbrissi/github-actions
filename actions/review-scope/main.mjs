@@ -337,8 +337,19 @@ function isOrdinary(entry) {
 function lockfileChanges(git, entry, path, previousPath) {
   const parse = (mode, sha, name) => (mode === NONE ? new Map() : parseLockfile(name, git.blob(sha).toString('utf8')));
   const after = parse(entry.newMode, entry.newSha, path);
-  const compared = entry.olds.map((old) => compareLockfiles(parse(old.mode, old.sha, previousPath ?? path), after, path));
-  return { changes: compared.flatMap(({ changes }) => changes), unknown: compared.flatMap(({ unknown }) => unknown) };
+  const compared = entry.olds.map((old) => {
+    const before = parse(old.mode, old.sha, previousPath ?? path);
+    const result = compareLockfiles(before, after, path);
+    // What the parser does not read may still matter, so a change it cannot name is never "nothing changed".
+    const unexplained = old.mode !== NONE && entry.newMode !== NONE && old.sha !== entry.newSha
+      && (before.settings !== after.settings || result.changes.length === 0);
+    return { ...result, unexplained };
+  });
+  return {
+    changes: compared.flatMap(({ changes }) => changes),
+    unknown: compared.flatMap(({ unknown }) => unknown),
+    unexplained: compared.some(({ unexplained }) => unexplained)
+  };
 }
 
 // --- Scope ---------------------------------------------------------------------------------------------------------
@@ -488,12 +499,16 @@ export function buildScope(ctx, git = createGit(ctx.directory)) {
     }
     if (rule.kind !== 'lockfile') return rule.reason;
     try {
-      const { changes, unknown } = lockfileChanges(git, entry, entry.path, entry.previousPath);
+      const { changes, unknown, unexplained } = lockfileChanges(git, entry, entry.path, entry.previousPath);
       const seen = new Set();
       dependencies.push(...changes.filter((change) => !seen.has(JSON.stringify(change)) && seen.add(JSON.stringify(change))));
       if (unknown.length) {
         const names = [...new Set(unknown.map(({ name, why }) => `${name} ${why}`))];
         notices.push(`The lockfile ${JSON.stringify(entry.path)} stays in the review because packages come from a new origin or changed in a way their versions do not show: ${oneLine(names.slice(0, 5).join('; '))}${names.length > 5 ? `; and ${names.length - 5} more` : ''}.`);
+        return null;
+      }
+      if (unexplained) {
+        notices.push(`The lockfile ${JSON.stringify(entry.path)} stays in the review because something else than its package versions and sources changed.`);
         return null;
       }
       return changes.length ? `${rule.reason}: its package changes are in \`dependencies\`` : `${rule.reason}: no package version or source changed`;

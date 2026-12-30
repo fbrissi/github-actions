@@ -172,3 +172,34 @@ describe('lockfiles', () => {
     assert.ok(change.to.length < 240);
   });
 });
+
+describe('checksums and settings outside the package entries', () => {
+  const compare = (path, before, after) => compareLockfiles(parseLockfile(path, before), parseLockfile(path, after), path);
+
+  it('reads the checksums that older Cargo, Poetry, and PDM layouts keep apart', () => {
+    const cargo = (sum) => `[[package]]\nname = "foo"\nversion = "1.0.0"\nsource = "registry+https://r"\n\n[metadata]\n"checksum foo 1.0.0 (registry+https://r)" = "${sum}"\n`;
+    const poetry = (sum) => `[[package]]\nname = "foo-bar"\nversion = "1.0.0"\n\n[metadata]\ncontent-hash = "x"\n\n[metadata.files]\nFoo_Bar = [\n    {file = "foo.whl", hash = "sha256:${sum}"},\n]\n`;
+    const pdm = (sum) => `[[package]]\nname = "foo"\nversion = "1.0.0"\n\n[metadata.files]\n"foo 1.0.0" = [\n    {file = "foo.whl", hash = "sha256:${sum}"},\n]\n`;
+    for (const [path, lock] of [['Cargo.lock', cargo], ['poetry.lock', poetry], ['pdm.lock', pdm]]) {
+      assert.deepEqual(compare(path, lock('a'), lock('b')).changes.map(({ to }) => to), ['1.0.0 (source changed)'], path);
+      assert.deepEqual(compare(path, lock('a'), lock('a')).changes, [], path);
+    }
+    assert.throws(() => parseLockfile('Cargo.lock', cargo('a').replace('checksum foo', 'checksum other')), /belongs to no package/);
+  });
+
+  it('reads the settings of the whole lockfile', () => {
+    const pipfile = (url, ssl) => JSON.stringify({ _meta: { sources: [{ name: 'pypi', url, verify_ssl: ssl }] }, default: {} });
+    const pnpm = (extra) => `lockfileVersion: '9.0'\n\n${extra}packages:\n\n  one@1.0.0:\n    resolution: {integrity: a}\n`;
+    const bun = (extra) => JSON.stringify({ lockfileVersion: 1, ...extra, packages: { one: ['one@1.0.0', '', {}, 'a'] } });
+    for (const [path, before, after] of [
+      ['Pipfile.lock', pipfile('https://pypi.org/simple', true), pipfile('https://evil.example/simple', true)],
+      ['Pipfile.lock', pipfile('https://pypi.org/simple', true), pipfile('https://pypi.org/simple', false)],
+      ['pnpm-lock.yaml', pnpm(''), pnpm('overrides:\n  two: 1.0.0\n\n')],
+      ['pnpm-lock.yaml', pnpm('overrides:\n  two: 1.0.0\n\n'), pnpm('overrides:\n  two: 2.0.0\n\n')],
+      ['bun.lock', bun({}), bun({ trustedDependencies: ['one'] })]
+    ]) {
+      assert.notEqual(parseLockfile(path, before).settings, parseLockfile(path, after).settings, path);
+      assert.equal(parseLockfile(path, before).settings, parseLockfile(path, before).settings);
+    }
+  });
+});

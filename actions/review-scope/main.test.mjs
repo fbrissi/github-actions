@@ -157,6 +157,17 @@ describe('exclusions', () => {
     assert.deepEqual(result.parts, []);
   });
 
+  it('keeps a changed lockfile whose change its packages do not explain', (t) => {
+    const pip = (url, version) => JSON.stringify({ _meta: { sources: [{ name: 'pypi', url, verify_ssl: true }] }, default: { one: { version: `==${version}`, hashes: ['a'] } } });
+    const npm = (extra) => JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/one': { version: '1.0.0', ...extra } } });
+    const { repo, scope } = start(t, { 'Pipfile.lock': pip('https://pypi.org/simple', '1.0.0'), 'package-lock.json': npm({}) });
+    // One package changed too, which must not hide the new index.
+    const head = repo.commit({ 'Pipfile.lock': pip('https://evil.example/simple', '2.0.0'), 'package-lock.json': npm({ hasInstallScript: true }) });
+    const { scope: result, notices } = scope(head);
+    assert.deepEqual(paths(result), ['Pipfile.lock', 'package-lock.json']);
+    assert.equal(notices.filter((notice) => /something else than its package versions and sources changed/.test(notice)).length, 2);
+  });
+
   it('keeps a lockfile it cannot read and says so', (t) => {
     const { repo, scope } = start(t);
     const head = repo.commit({ 'composer.lock': '{ broken', 'flake.lock': '{}' });

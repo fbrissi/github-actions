@@ -114,7 +114,10 @@ the review, with a notice, when:
 - a package comes from an origin no package of the lockfile had;
 - a package that was there moves to another owner, another package, a local file, or no origin at all;
 - a Composer package changes its autoload, type, bin, or plugin class, or changes other metadata without a new version or
-  reference. Composer runs what the lockfile says about these, not what the package says.
+  reference. Composer runs what the lockfile says about these, not what the package says;
+- a setting of the whole lockfile changes: the indexes of `Pipfile.lock`, or the overrides, patches, and trusted packages
+  of `pnpm-lock.yaml` and `bun.lock`;
+- the file changed, but no package version or source did.
 
 Two cases are only reported, so the
 reviewer must read `origin`: a new package on a code host the lockfile already used, where almost every package has its
