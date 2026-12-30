@@ -205,11 +205,35 @@ describe('review verdict at the gates', () => {
   it('tells a person when the check comes from another workflow file, and decides without a review only when told so', async () => {
     const wrongFile = await decide({}, { 'review-workflow': 'review.yml' });
     assert.equal(wrongFile.repair, 'handoff');
-    assert.match(wrongFile.repair_reason, /review workflow file name/);
+    assert.match(wrongFile.repair_reason, /review workflow file name.*workflow_dispatch/);
     const none = [CHECKS[0], CHECKS[2]];
     const waiting = await decide({ checks: none });
     assert.deepEqual([waiting.action, waiting.repair], ['skip', '']);
     assert.equal((await decide({ checks: none }, { 'review-check-name': '' })).action, 'decide');
+  });
+
+  it('waits for a missing QA check at both gates, and decides without one only when told so', async () => {
+    const checks = CHECKS.slice(0, 2);
+    const waiting = await decide({ checks });
+    assert.deepEqual([waiting.action, waiting.repair, waiting.handoff], ['skip', '', '']);
+    assert.equal((await decide({ checks }, { 'qa-check-name': '' })).action, 'decide');
+    const fix = async (inputs) => (await runGate('pr-fix.yml', 'gate', repository({ checks }), { inputs: fixInputs(inputs) })).action;
+    assert.notEqual(await fix(), 'merge');
+    assert.equal(await fix({ 'qa-check-name': '' }), 'merge');
+  });
+
+  it('decides once the missing QA has run: its end joins and dispatches the decision', async () => {
+    const repo = repository({ comments: [] });
+    await runGate('qa.yml', 'join-qa', repo, { inputs: { ...inputDefaults(readWorkflow('qa.yml')), 'pr-number': '7' } });
+    assert.deepEqual(repo.dispatches().map((call) => call.route), ['/actions/workflows/merge-decision.yml/dispatches']);
+    assert.equal((await runGate('merge-decision.yml', 'gate', repo, { inputs: mergeInputs })).action, 'decide');
+  });
+
+  it('ignores the comments of ignore-authors past the round limit, like the other gates', async () => {
+    const reviews = [{ id: 8, user: { login: 'helper', type: 'User' }, state: 'COMMENTED', body: 'Note', commit_id: HEAD, submitted_at: '2026-01-05T00:00:00Z' }];
+    const fix = async (inputs) => (await runGate('pr-fix.yml', 'gate', repository({ reviews }), { inputs: fixInputs(inputs) })).action;
+    assert.notEqual(await fix(), 'merge');
+    assert.equal(await fix({ 'ignore-authors': 'helper' }), 'merge');
   });
 
   it('decides after a pass without a push only when its report settles every finding', async () => {

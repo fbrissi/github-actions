@@ -22,6 +22,9 @@ only.
   Recheck read only that. A partial or missing verdict goes to a person. An approval by a person with write access, on
   the same commit and after the review, overrides the verdict and bot comments, but never a request for changes, failed
   QA, a red or pending check, an open thread, or a hold. See [Review verdict](docs/workflows/review-verdict.md).
+- **The merge decision waits for QA** when no `AI QA` check has reported on the commit; before, a missing check counted as
+  no QA. A repository without a QA workflow sets `qa-check-name: ""`. The input of `pr-fix.yml` now defaults to `AI QA`
+  instead of empty, so its passes also fix failed QA.
 - **A fix pass that pushes nothing** reaches the merge decision only when its report marks every finding as fixed, or
   refused with a reason. A custom prompt or skill must print the `pr-fix-findings:` lines.
 - **`code-review.yml` reviews in parts by default** (`review-in-parts: true`). A script decides which files must be
@@ -57,10 +60,12 @@ only.
 - **`/apply [root...] --force <reason>` in `terraform.yml`:** for emergencies, repository admins listed in the
   `TF_APPLY_FORCE_USERS` variable (or the `apply-force-users` input) skip the checks gate, and only that gate. The reply
   records who, why, and which checks. An empty list, the default, turns it off. See [Forced apply](docs/workflows/terraform.md#forced-apply).
-- **Handoff when a gate, join, or feedback dispatch fails:** the pull request gets a comment that says why and how to resume, instead of
+- **Handoff when a gate, join, feedback dispatch, or the dispatch after a fix pass fails:** the pull request gets a comment that says why and how to resume, instead of
   stopping in silence.
 - `merge-decision.yml` and `pr-fix.yml`: optional `review-check-name` and `review-workflow`, and `qa-check-name` in
-  `merge-decision.yml`, for callers with other names or without an AI review.
+  `merge-decision.yml`, for callers with other names or without an AI review or QA.
+- `pr-fix.yml`: optional `ignore-authors`, with the logins of the PR Feedback Dispatch caller, so its gate reads the same
+  comments as the others.
 - **Dependency sources for the reviewer in `code-review.yml`:** `install-policy: optional` reviews even when
   `install-command` fails or times out (`install-timeout-minutes`), tells the agent which sources are unavailable, and
   never installs the dependencies of a pull request from a fork. `dependency-source-paths` names the directories to
@@ -97,7 +102,10 @@ only.
    `ai-skills-ref` or `skills-ref` pinned to `v1`.
 3. Code Review with a custom `prompt` or its own `opencode-command`: set `review-in-parts: false`.
 4. A code review caller not named `code-review.yml` sets `review-workflow`; a repository without an AI review sets
-   `review-check-name: ""`.
+   `review-check-name: ""`. The code review caller must start with `workflow_dispatch` on the default branch: a review
+   started by another event, such as `pull_request`, always goes to a person. A repository where no workflow reports an
+   `AI QA` check (`qa.yml`) sets `qa-check-name: ""` in the callers of `merge-decision.yml` and `pr-fix.yml`, or no pull
+   request is decided; one whose QA has another `check-name` sets that name there.
 5. With AWS secrets and one role: move the GitHub App keys to their own secret, and set `app-role-to-assume` and
    `app-secrets-id`; for `ai-task.yml`, `ai-complement.yml`, and `nfse-watch.yml`, also `task-role-to-assume` and
    `task-secrets-id`. See

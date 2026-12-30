@@ -129,7 +129,7 @@ describe('pr-fix round and progress markers', () => {
 });
 
 describe('merge-decision markers', () => {
-  const gate = (comments) => mergeGate(context({ 'branch-prefixes': 'feat/', 'human-approval-exempt-base-prefixes': 'main' }), fakeApi({ comments }), async () => {});
+  const gate = (comments) => mergeGate(context({ 'branch-prefixes': 'feat/', 'human-approval-exempt-base-prefixes': 'main', 'qa-check-name': '' }), fakeApi({ comments }), async () => {});
   const decision = '<!-- merge-decision head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->';
 
   it('writes exactly this marker', async () => {

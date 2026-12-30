@@ -40,7 +40,7 @@ decides again.
 | 4 | A check has the review's name, but not from `review-workflow` | Person |
 | 5 | No code review reported, or it is still running (a second run on the same head included) | Wait |
 | 6 | The code review failed | Person |
-| 7 | QA is still running | Wait |
+| 7 | QA is expected (`qa-check-name` is not empty) but has not reported, or is still running | Wait |
 | 8 | QA ended without a verdict | Person |
 | 9 | Someone asks for something no fix pass on this head has seen yet (see below) | Fix pass |
 | 10 | Someone asks for something, and a fix pass already ran on this head without a push | Person |
@@ -105,3 +105,13 @@ recorded before this version counts as `missing`.
 Set `review-check-name: ""` in the callers of `merge-decision.yml` and `pr-fix.yml`. Otherwise the merge decision waits for
 a review that never comes. When the code review caller has another file name than `code-review.yml`, set
 `review-workflow`.
+
+## Repositories without QA
+
+Set `qa-check-name: ""` in the callers of `merge-decision.yml` and `pr-fix.yml` when no workflow reports a QA check on
+the pull request, also when QA runs only inside the implement task (`quality-mode: cycle`, the default). Otherwise the
+merge decision waits for a check that never comes, and the run says which one is missing. A QA caller with another `check-name` needs that name in both
+callers. [`qa.yml`](review-and-qa.md)
+always reports its check, also when it skips QA. When its run never started, dispatch it, or comment
+[`/recheck`](pr-recheck.md); its end decides again. With an empty name, a check called `AI QA` counts
+like any other check. A [PR Recheck](pr-recheck.md) caller without QA leaves `qa.yml=AI QA` out of `dispatch-checks`.

@@ -81,7 +81,7 @@ const DECIDING = new Set(['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED']);
 //   holds   hold labels present (optional)
 //   checks  { pending: [text], failed: [{ text, fixable }] } of the head, review and QA aside (optional: not read)
 //   review  { status: 'none' | 'untrusted' | 'pending' | 'completed' | 'off' (none configured), conclusion, verdict, problem, startedAt, completedAt }
-//   qa      { status, conclusion } (optional: no QA)
+//   qa      { status, conclusion }, status `none` with its check `name` when it is expected but missing (optional: no QA)
 //   reviews [{ login, person, ignored, state, commit, at, body, findings, mayWrite }]; `body` and `findings` (new inline
 //           comments, replies aside) count for commented reviews, `mayWrite` for approvals
 //   fix     { at, state, reason, findings } of the newest fix pass that ended on this head without a push (optional)
@@ -100,11 +100,12 @@ export function decideReview({ pull, head, holds = [], checks, review, qa, revie
     const reason = `checks not successful on ${head}: ${checks.failed.map((check) => check.text).join(', ')}`;
     return checks.failed.some((check) => check.fixable) ? answer('fix', 'checks-failed', reason, ['checks']) : answer('person', 'checks-failed', reason);
   }
-  if (review.status === 'untrusted') return answer('person', 'review-untrusted', `the code review check on ${head} does not come from the code review workflow; check the review workflow file name`);
+  if (review.status === 'untrusted') return answer('person', 'review-untrusted', `the code review check on ${head} does not come from the code review workflow; check the review workflow file name, and that its runs start with \`workflow_dispatch\` on the default branch`);
   const off = review.status === 'off';
   if (review.status === 'none') return answer('wait', 'review-none', `no code review reported on ${head}`);
   if (!off && review.status !== 'completed') return answer('wait', 'review-pending', `the code review is still running on ${head}`);
   if (!off && review.conclusion !== 'success') return answer('person', 'review-failed', `the code review ended ${review.conclusion} on ${head}`);
+  if (qa?.status === 'none') return answer('wait', 'qa-none', `no QA reported on ${head} (check ${qa.name}); run the QA workflow, or set \`qa-check-name: ""\` when the repository has no QA`);
   if (qa && qa.status !== 'completed') return answer('wait', 'qa-pending', `QA has not finished on ${head}`);
   if (qa && !['success', 'failure'].includes(qa.conclusion)) return answer('person', 'qa-no-verdict', `QA ended ${qa.conclusion} without a verdict on ${head}`);
 

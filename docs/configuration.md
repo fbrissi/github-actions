@@ -108,8 +108,9 @@ keeps passing GitHub secrets; GitHub refuses to start the run otherwise. The
 | `code-review.yml` | `checks: write`, `contents: read`, `id-token: write`, `pull-requests: read` |
 | `pr-feedback-dispatch.yml` | `actions: write`, `pull-requests: write` |
 | `qa.yml` | `actions: write`, `checks: write`, `contents: read`, `id-token: write`, `pull-requests: write` |
-| `pr-fix.yml` | `checks: write`, `id-token: write`, `issues: read`, `pull-requests: read` |
+| `pr-fix.yml` | `actions: read`, `checks: write`, `id-token: write`, `issues: read`, `pull-requests: read` |
 | `merge-decision.yml` | `actions: read`, `checks: read`, `contents: read`, `id-token: write`, `issues: read`, `pull-requests: read`, `statuses: read` |
+| `quality-join.yml` | `actions: write`, `checks: read`, `pull-requests: write` |
 | `quality-failure.yml` | `actions: write`, `checks: read`, `id-token: write`, `pull-requests: write` |
 | `ai-task.yml` | `contents: read`, `id-token: write` |
 | `ai-resume.yml` | `id-token: write` only; it acts through the App token |

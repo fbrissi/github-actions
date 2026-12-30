@@ -64,6 +64,8 @@ jobs:
     secrets: inherit
 ```
 
+Without a [QA workflow](../workflows/review-and-qa.md), add `qa-check-name: ""` to both callers.
+
 Keep the [PR Feedback Dispatch](../workflows/pr-feedback-dispatch.md) caller and the Code Review caller as they are. When a
 release or hotfix PR waits for its approval, Merge Decision requests a review from the requester and mentions them once;
 their approval dispatches the decision again. When PR Fix escalates, its handoff offers a `pr-fix` resume.

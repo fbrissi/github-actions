@@ -19,6 +19,7 @@ const github = { token: 'job-token', repository: REPO, event: { pull_request: { 
 const GATES = [
   { workflow: 'pr-fix.yml', gate: 'gate', job: 'gate-failed', stage: 'pr-fix', marker: 'pr-fix gate-failed', resumes: 'pr-fix.yml', app: true },
   { workflow: 'pr-fix.yml', gate: 'merge', job: 'gate-failed', stage: 'merge-decision', marker: 'pr-fix merge-dispatch-failed', resumes: 'decide.yml', app: true },
+  { workflow: 'pr-fix.yml', gate: 'follow-up', job: 'gate-failed', stage: 'merge-decision', marker: 'pr-fix merge-dispatch-failed', resumes: 'decide.yml', app: true },
   { workflow: 'merge-decision.yml', gate: 'gate', job: 'gate-failed', stage: 'merge-decision', marker: 'merge-decision gate-failed', resumes: 'caller.yml', app: true },
   { workflow: 'quality-join.yml', gate: 'join', job: 'join-failed', stage: 'qa', marker: 'quality-join failed', resumes: 'my-qa.yml', app: false },
   { workflow: 'pr-feedback-dispatch.yml', gate: 'dispatch', job: 'dispatch-failed', stage: 'merge-decision', marker: 'feedback-dispatch failed', resumes: 'decide.yml', app: false },
@@ -31,7 +32,7 @@ const contextOf = ({ workflow }) => ({
 });
 // The jobs before the failed one succeeded.
 const needsWith = ({ gate }, result) => ({
-  gate: { result: 'success', outputs: { action: 'merge' } }, merge: { result: 'skipped' }, [gate]: { result, outputs: {} }
+  gate: { result: 'success', outputs: { action: 'merge' } }, merge: { result: 'skipped' }, fix: { result: gate === 'follow-up' ? 'success' : 'skipped' }, [gate]: { result, outputs: {} }
 });
 
 // Runs the handoff step of the job with a token that has only the permissions the job gets, on these comments.
@@ -120,6 +121,23 @@ for (const gate of GATES) {
   });
 }
 
+describe('follow-up of a fix pass', () => {
+  const job = jobsOf(readWorkflow('pr-fix.yml'))['gate-failed'];
+  const run = (fix, publish, inputs = {}) => {
+    const context = contextOf({ workflow: 'pr-fix.yml' });
+    const needs = { gate: { result: 'success' }, merge: { result: 'skipped' }, fix: { result: fix }, 'fix-publish': { result: publish }, 'follow-up': { result: 'failure' } };
+    return starts(job, { ...context, inputs: { ...context.inputs, ...inputs }, needs });
+  };
+
+  it('hands off only the dispatch after a pass that succeeded', () => {
+    const split = { 'app-role-to-assume': 'apps' };
+    assert.equal(run('success', 'skipped'), true);
+    assert.equal(run('failure', 'skipped'), false, 'the follow-up of a failed pass posts its own handoff');
+    assert.equal(run('success', 'success', split), true);
+    assert.equal(run('success', 'failure', split), false);
+  });
+});
+
 describe('concurrency of the join handoff', () => {
   it('uses one group for both joins, never the group of the join, whose one pending slot a handoff would take', () => {
     const group = (workflow, id) => render(/^ {6}group: (.+)$/m.exec(jobsOf(readWorkflow(workflow))[id].block)[1], contextOf({ workflow }));
@@ -197,6 +215,22 @@ describe('gate handoffs and the other markers', () => {
 
 describe('permissions the documented callers grant', () => {
   const LEVELS = ['none', 'read', 'write'];
+
+  it('are what each workflow requests, in the table of docs/configuration.md', () => {
+    const table = readFileSync(join(root, 'docs/configuration.md'), 'utf8').split('| Workflow | Caller job permissions |\n')[1].split('\n\n')[0];
+    const rows = [...table.matchAll(/^\| (.+?) \| (.+) \|$/gm)].flatMap(([, names, granted]) => [...names.matchAll(/`([\w-]+\.yml)`/g)].map(([, name]) => [name, granted]));
+    for (const { workflow } of GATES) assert.ok(rows.some(([name]) => name === workflow), workflow);
+    for (const [name, granted] of rows) {
+      const requested = {};
+      for (const { permissions } of Object.values(jobsOf(readWorkflow(name)))) {
+        for (const [scope, level] of Object.entries(permissions)) {
+          if (LEVELS.indexOf(level) > LEVELS.indexOf(requested[scope] ?? 'none')) requested[scope] = level;
+        }
+      }
+      assert.deepEqual(Object.fromEntries([...granted.matchAll(/`([a-z-]+): (\w+)`/g)].map((match) => match.slice(1))), requested, name);
+    }
+  });
+
   for (const [workflow, doc] of [
     ['pr-fix.yml', 'docs/workflows/pr-fix.md'], ['pr-fix.yml', 'docs/configuration.md'], ['pr-fix.yml', 'docs/delivery/branch-model.md'],
     ['merge-decision.yml', 'docs/workflows/merge-decision.md'], ['merge-decision.yml', 'docs/delivery/branch-model.md'],

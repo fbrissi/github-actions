@@ -34,7 +34,7 @@
    `merge-workflow` (for example `merge-decision.yml`) in the caller and `Actions: Read and write` on the fixer App;
    without them a pass that pushes nothing leaves the pull request waiting for the next event.
 
-When the gate itself fails, or the merge decision of a clean head cannot be dispatched, **Hand Off Failed Gate** posts one
+When the gate itself fails, or the merge decision of a clean head or after a pass cannot be dispatched, **Hand Off Failed Gate** posts one
 handoff per commit; see [When a gate fails](pr-feedback-loop.md#when-a-gate-fails).
 
 ### Extra rounds and diagnostic mode
@@ -112,6 +112,7 @@ jobs:
     with:
       pr-number: ${{ inputs.pr_number }}
       branch-prefixes: ai/
+      # qa-check-name: "" # without qa.yml
       instructions: ${{ inputs.instructions }}
       node-version: "24"
       install-command: npm ci
@@ -146,7 +147,8 @@ The fixer GitHub App needs `Contents: Read and write`, `Pull requests: Read and 
 | `base-skills-path` | `.rulesync/skills` | Skills directory read from the base commit with `base`. |
 | `check-name` | `PR Fix` | Check run name. |
 | `merge-workflow` | `""` | Workflow dispatched with `pr_number` after a successful pass, for example `merge-decision.yml`. Needs `Actions: Read and write` on the fixer App. Empty disables it. |
-| `qa-check-name` | `""` | QA check run of [`qa.yml`](review-and-qa.md): the pass also fixes the findings in the report of its newest failing run on the head commit and answers them in one pull request comment. Empty fixes review feedback only. |
+| `qa-check-name` | `AI QA` | QA check run of [`qa.yml`](review-and-qa.md): the pass also fixes the findings in the report of its newest failing run on the head commit and answers them in one pull request comment. Past `max-rounds`, the gate waits for it before a merge decision. Set it to `""` only when [no QA workflow reports one](review-verdict.md#repositories-without-qa). |
+| `ignore-authors` | `""` | The `ignore-authors` of the PR Feedback Dispatch caller: past `max-rounds`, their comments never ask for a fix. |
 | `review-check-name` | `Code Review` | Check run of the code review whose [verdict](review-verdict.md) the gate reads. Set it to `""` only when the repository has no AI code review. |
 | `review-workflow` | `code-review.yml` | File name of the code review caller. |
 | `environment` | `pr-fix` | Environment of the fix and follow-up jobs; its secrets are visible to them. |

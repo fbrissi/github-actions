@@ -121,7 +121,7 @@ inputs:
     required: false
     default: ""
   ignore-authors:
-    description: "`feedback-dispatch`: logins whose reviews never dispatch `fix-workflow`. `merge-gate`: their feedback never waits for a queued fix run."
+    description: "`feedback-dispatch`: logins whose reviews never dispatch `fix-workflow`. `fix-gate` and `merge-gate`: their comments never ask for a fix. `merge-gate`: their feedback never waits for a queued fix run."
     required: false
     default: ""
   ignore-reply-authors:
@@ -137,9 +137,9 @@ inputs:
     required: false
     default: ""
   qa-check-name:
-    description: "`quality-join`, and `feedback-dispatch` for reviews: check run of the QA workflow. When set, a review no longer dispatches on its own: once the `review-check-name` and this check of the head commit have completed, `merge-workflow` is dispatched when both sides approve, otherwise `fix-workflow`. Empty keeps reviews dispatching directly."
+    description: "`quality-join`, and `feedback-dispatch` for reviews: check run of the QA workflow. When set, a review no longer dispatches on its own: once the `review-check-name` and this check of the head commit have completed, `merge-workflow` is dispatched when both sides approve, otherwise `fix-workflow`. Empty keeps reviews dispatching directly. `merge-gate` and `fix-gate` wait for this check; they read an empty value as a repository without QA. The default, `auto`, is `AI QA`, except that `feedback-dispatch` then joins nothing."
     required: false
-    default: ""
+    default: auto
   review-check-name:
     description: "`quality-join`, `merge-gate`, `fix-gate`, and `recheck`: check run of the code review workflow, whose recorded verdict decides. `merge-gate` and `fix-gate` read an empty value as a repository without an AI code review."
     required: false

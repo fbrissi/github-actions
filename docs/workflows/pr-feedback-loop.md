@@ -61,8 +61,9 @@ A gate that fails decides nothing and starts no other job, so each one has a job
 | What failed | Job | Handoff stage | Marker | Token |
 |---|---|---|---|---|
 | Gate of `pr-fix.yml` | **Hand Off Failed Gate** | `pr-fix` | `<!-- pr-fix gate-failed head=<sha> -->` | GitHub App |
-| Dispatch of the merge decision for a clean head in `pr-fix.yml` | **Hand Off Failed Gate** | `merge-decision` | `<!-- pr-fix merge-dispatch-failed head=<sha> -->` | GitHub App |
+| Dispatch of the merge decision in `pr-fix.yml`, for a clean head or after a pass | **Hand Off Failed Gate** | `merge-decision` | `<!-- pr-fix merge-dispatch-failed head=<sha> -->` | GitHub App |
 | Gate of `merge-decision.yml` | **Hand Off Failed Gate** | `merge-decision` | `<!-- merge-decision gate-failed head=<sha> -->` | GitHub App |
+| Dispatch of `pr-feedback-dispatch.yml` | **Hand Off Failed Dispatch** | `merge-decision`; `pr-fix` without a `merge-workflow` | `<!-- feedback-dispatch failed head=<sha> -->` | `GITHUB_TOKEN` |
 | Join of `quality-join.yml` or `qa.yml` | **Hand Off Failed Join** | `qa` | `<!-- quality-join failed head=<sha> -->` | `GITHUB_TOKEN` |
 
 - **One comment per commit.** The comment links the run and mentions the requester. The same failure on the same commit
@@ -74,10 +75,11 @@ A gate that fails decides nothing and starts no other job, so each one has a job
   - `/ai-resume merge-decision` decides the current head again.
   - `/ai-resume qa` runs QA again, which joins when it ends. Re-running the join costs no QA run.
 
-  Keep the stage in the command for a failed join: `github-actions[bot]` posts that handoff, and `/ai-resume` without a
+  Keep the stage in the command for a failed join or feedback dispatch: `github-actions[bot]` posts that handoff, and `/ai-resume` without a
   stage finds only the handoffs of the agent App and `trusted-bots`. Do not add `github-actions[bot]` to
   `trusted-bots`: any workflow of the repository, one on a pull request branch included, can post as it.
-- **No new permission for the handoff.** The App jobs use the `id-token: write` and App key the callers already give; the App needs
+- **No new permission for the handoff,** except in `pr-feedback-dispatch.yml`, whose caller must grant
+  `pull-requests: write` since v4. The App jobs use the `id-token: write` and App key the callers already give; the App needs
   `Issues: Read` and `Pull requests: Read and write`, as for the other handoffs. The join jobs use the join's
   `pull-requests: write`. Without `issues: read`, they may find no requester behind a pull request a bot opened, and
   then mention nobody.

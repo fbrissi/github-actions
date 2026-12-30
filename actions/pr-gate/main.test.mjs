@@ -671,8 +671,28 @@ describe('pr-gate outputs', () => {
   });
 });
 
+describe('expected QA check', () => {
+  const decide = (values = {}) => mergeGate(ctxFor({ 'pr-number': '7', 'human-approval-exempt-base-prefixes': 'feat/', ...values }), mergeRepo(), noSleep);
+
+  it('waits and names the missing check, unless the input is empty', async () => {
+    for (const [values, name] of [[{}, 'AI QA'], [{ 'qa-check-name': 'auto' }, 'AI QA'], [{ 'qa-check-name': 'E2E' }, 'E2E']]) {
+      const { outputs, notice } = await decide(values);
+      assert.deepEqual(outputs, { action: 'skip' });
+      assert.ok(notice.startsWith(`no QA reported on ${HEAD} (check ${name}); run the QA workflow`), notice);
+    }
+    assert.equal((await decide({ 'qa-check-name': '' })).outputs.action, 'decide');
+  });
+
+  it('joins no review of a feedback dispatch that did not set it', async () => {
+    const event = { review: { id: 1, state: 'approved', user: { login: 'bob', type: 'User' } }, pull_request: { number: 7, head: { repo: { full_name: REPO } } }, repository: { default_branch: 'main' } };
+    const api = fakeApi([['POST', /\/dispatches$/, {}]]);
+    await feedbackDispatch({ ...ctxFor({ 'qa-check-name': 'auto', 'merge-workflow': 'merge-decision.yml' }), eventName: 'pull_request_review', event }, api);
+    assert.deepEqual(api.calls.map((call) => call.path), [`/repos/${REPO}/actions/workflows/merge-decision.yml/dispatches`]);
+  });
+});
+
 describe('merge-gate', () => {
-  const base = { 'pr-number': '7', 'branch-prefixes': 'feat/', 'required-human-approvals': '1', 'hold-labels': 'hold' };
+  const base = { 'pr-number': '7', 'branch-prefixes': 'feat/', 'required-human-approvals': '1', 'hold-labels': 'hold', 'qa-check-name': '' };
 
   it('decides on a task pull request into an exempt base without human approvals', async () => {
     const result = await mergeGate(ctxFor({ ...base, 'human-approval-exempt-base-prefixes': 'feat/' }), mergeRepo(), noSleep);
@@ -1257,7 +1277,7 @@ describe('qa-scope', () => {
 });
 
 describe('risk-based human approval', () => {
-  const base = { 'pr-number': '7', 'branch-prefixes': 'feat/', 'required-human-approvals': '1', 'hold-labels': 'hold', 'human-approval-exempt-base-prefixes': 'release/', 'human-approval-min-risk': '4' };
+  const base = { 'pr-number': '7', 'branch-prefixes': 'feat/', 'required-human-approvals': '1', 'hold-labels': 'hold', 'human-approval-exempt-base-prefixes': 'release/', 'human-approval-min-risk': '4', 'qa-check-name': '' };
   const release = (overrides = {}) => pull({ base: { ref: 'release/v1', sha: OLD }, ...overrides });
 
   it('lets the decision run on an exempt base whoever the author is, and passes the threshold on', async () => {

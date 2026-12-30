@@ -86,7 +86,7 @@ on:
         type: string
         default: code-review.yml
       qa-check-name:
-        description: Check run of the QA workflow.
+        description: Check run of the QA workflow (`qa.yml`). The gate waits until it reported on the head commit. Set it to an empty string only when the repository has no QA workflow.
         required: false
         type: string
         default: AI QA

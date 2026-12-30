@@ -8,7 +8,7 @@ on:
   workflow_call:
     inputs:
       qa-check-name:
-        description: Check run of the QA workflow (`qa.yml`) joined with the code review.
+        description: Check run of the QA workflow (`qa.yml`) joined with the code review. Empty joins nothing, and each review dispatches on its own.
         required: false
         type: string
         default: AI QA

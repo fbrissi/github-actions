@@ -76,7 +76,13 @@ on:
         description: >-
           Check run of the QA workflow (`qa.yml`). When set, the pass also fixes the findings of the newest failing run of
           it on the head commit (its output holds the QA report), as the developer of a review and QA cycle that runs in
-          separate jobs. Empty fixes review feedback only.
+          separate jobs. Past `max-rounds`, the gate also waits for it before a merge decision. Set it to an empty string
+          only when the repository has no QA workflow.
+        required: false
+        type: string
+        default: AI QA
+      ignore-authors:
+        description: The `ignore-authors` of the PR Feedback Dispatch caller; past `max-rounds`, their comments never ask for a fix.
         required: false
         type: string
         default: ""
@@ -360,6 +366,7 @@ jobs:
           review-check-name: ${{ inputs.review-check-name }}
           review-workflow: ${{ inputs.review-workflow }}
           qa-check-name: ${{ inputs.qa-check-name }}
+          ignore-authors: ${{ inputs.ignore-authors }}
 
   # Past `max-rounds`, a head that is clean (checks, code review, and QA) is decided instead of escalated.
   merge:
@@ -415,13 +422,15 @@ jobs:
           pr-number: ${{ needs.gate.outputs.pr_number }}
           merge-workflow: ${{ inputs.merge-workflow }}
 
-  # A gate that failed starts no other job, and a clean head whose decision was not dispatched has nothing else to move it,
+  # A gate that failed starts no other job, and a clean head or a finished pass whose decision was not dispatched may have nothing else to move it,
   # so without this the pull request would wait in silence. A cancelled run posts nothing. The gate's token cannot
   # comment, so this job uses the App, with no new caller permission.
   gate-failed:
     name: Hand Off Failed Gate
-    needs: [gate, merge]
-    if: ${{ always() && !cancelled() && (needs.gate.result == 'failure' || needs.merge.result == 'failure') }}
+    needs: [gate, merge, fix, fix-publish, follow-up]
+    if: >-
+      ${{ always() && !cancelled() && (needs.gate.result == 'failure' || needs.merge.result == 'failure'
+      || needs.follow-up.result == 'failure' && needs.fix.result == 'success' && (inputs.app-role-to-assume == '' || needs.fix-publish.result == 'success')) }}
     runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER_PR_FIX, '{') && fromJson(vars.CI_RUNNER_PR_FIX) || vars.CI_RUNNER_PR_FIX || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       id-token: write
@@ -469,15 +478,15 @@ jobs:
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}
-          task: ${{ needs.merge.result == 'failure' && 'merge-decision' || 'pr-fix' }}
-          stage-workflows: ${{ needs.merge.result == 'failure' && format('merge-decision={0}', inputs.merge-workflow) || '' }}
+          task: ${{ needs.gate.result == 'failure' && 'pr-fix' || 'merge-decision' }}
+          stage-workflows: ${{ needs.gate.result != 'failure' && format('merge-decision={0}', inputs.merge-workflow) || '' }}
           pr: ${{ inputs.pr-number }}
-          head-marker: ${{ needs.merge.result == 'failure' && 'pr-fix merge-dispatch-failed' || 'pr-fix gate-failed' }}
+          head-marker: ${{ needs.gate.result == 'failure' && 'pr-fix gate-failed' || 'pr-fix merge-dispatch-failed' }}
           escalation-label: ${{ inputs.escalation-label }}
           blocker: >-
-            ${{ needs.merge.result == 'failure'
-            && 'This commit is clean, but the merge decision could not be dispatched. Read the failed job of the run linked below and fix its cause if it is not transient (an API error, or an App without Actions write), then re-run that job or resume to run the decision.'
-            || 'The PR Fix gate failed, so no fix pass, merge decision, or escalation followed. Read the failed job of the run linked below and fix its cause if it is not transient (an API error, or a permission the caller does not grant), then re-run that job (it keeps the fix rounds) or resume (they start again).' }}
+            ${{ needs.gate.result == 'failure'
+            && 'The PR Fix gate failed, so no fix pass, merge decision, or escalation followed. Read the failed job of the run linked below and fix its cause if it is not transient (an API error, or a permission the caller does not grant), then re-run that job (it keeps the fix rounds) or resume (they start again).'
+            || 'PR Fix has nothing left to do on this commit, but the merge decision could not be dispatched. Read the failed job of the run linked below and fix its cause if it is not transient (an API error, or an App without Actions write), then re-run that job or resume to run the decision.' }}
 
   # With app-role-to-assume: reads what the agent's GITHUB_TOKEN cannot (the branches, the failed check logs, the closing
   # issues) into an artifact, and handles an escalation. It never checks out or runs the pull request: the branches are

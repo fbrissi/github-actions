@@ -41,7 +41,8 @@ by `GITHUB_TOKEN` never start workflows (except `workflow_dispatch` and `reposit
 check run of [`code-review.yml`](code-review.md) is one of those, so `merge-check-name` only fires for check runs that
 another GitHub App creates. The review arrives before its check completes, and the merge gate waits for that check, so
 without the [quality join](review-and-qa.md) dispatch the merge workflow from the Code Review caller once the review
-succeeds. Without this job, a review whose verdict asks for changes only in its text waits for the next event:
+succeeds. A repository that dispatches it this way has no QA check: set `qa-check-name: ""` in the callers of
+[`merge-decision.yml` and `pr-fix.yml`](review-verdict.md#repositories-without-qa). Without this job, a review whose verdict asks for changes only in its text waits for the next event:
 
 ```yaml
   merge-decision:

@@ -129,6 +129,7 @@ jobs:
     with:
       pr-number: ${{ inputs.pr_number }}
       auto-merge: false
+      # qa-check-name: "" # without qa.yml
     secrets: inherit
 ```
 
@@ -154,7 +155,7 @@ The review request uses the same App with `pull-requests: write`.
 | `fix-ignore-authors` | `""` | The `ignore-authors` of the PR Feedback Dispatch caller; their feedback never waits for a queued fix run. |
 | `review-check-name` | `Code Review` | Check run of the code review whose [verdict](review-verdict.md) the gate reads. Set it to `""` only when the repository has no AI code review. |
 | `review-workflow` | `code-review.yml` | File name of the code review caller. |
-| `qa-check-name` | `AI QA` | Check run of the QA workflow. |
+| `qa-check-name` | `AI QA` | Check run of the QA workflow. The gate waits until it reported on the head commit. Set it to `""` only when [no QA workflow reports one](review-verdict.md#repositories-without-qa). |
 | `branch-prefixes` | `""` | Head branch prefixes a pull request must match (`startsWith`), for example `feature/ release/ hotfix/ bugfix/`; empty decides on every pull request. |
 | `skills` | `merge-risk` | Skills installed for the harness. |
 | `agents` | `""` | Agents installed for the harness (Claude Code or OpenCode agents of the same name). |

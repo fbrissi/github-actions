@@ -108,6 +108,7 @@ describe('decideReview', () => {
     ['a review of another workflow', { review: { status: 'untrusted' }, reviews: approved }, 'person review-untrusted'],
     ['a second review still running on the head', { review: { status: 'pending' }, reviews: approved }, 'wait review-pending'],
     ['a failed review', { review: review('', { conclusion: 'failure' }) }, 'person review-failed'],
+    ['QA expected but not reported', { qa: { status: 'none', name: 'AI QA' } }, 'wait qa-none'],
     ['QA still running', { qa: { status: 'in_progress' } }, 'wait qa-pending'],
     ['QA without a verdict', { qa: { status: 'completed', conclusion: 'neutral' } }, 'person qa-no-verdict'],
     ['failed QA', { qa: { status: 'completed', conclusion: 'failure' } }, 'fix qa-failed'],

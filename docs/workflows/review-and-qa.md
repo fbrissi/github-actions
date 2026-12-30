@@ -35,7 +35,7 @@ one timeout. With `separate`:
    dispatch, records each decision, so a decision is dispatched once and a QA rerun or a new review decides again.
    One concurrency group per pull request serializes the joins; each reads the whole state, so a join the group drops
    is made up by the next one.
-4. [`pr-fix.yml`](pr-fix.md) with `qa-check-name` fixes the review threads and the QA report together and pushes; the
+4. [`pr-fix.yml`](pr-fix.md), whose `qa-check-name` is `AI QA`, fixes the review threads and the QA report together and pushes; the
    push starts the next review and QA. `max-rounds` and the escalation of PR Fix bound the loop.
 
 When a join fails, **Hand Off Failed Join** (in `quality-join.yml` and `qa.yml`) posts one handoff per commit; see

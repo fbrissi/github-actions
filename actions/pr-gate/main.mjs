@@ -33,6 +33,8 @@ const WORKFLOW_FILE = /^[A-Za-z0-9_.-]+\.ya?ml$/;
 
 export function readContext(env = process.env) {
   const ctx = Object.fromEntries(NAMES.map((name) => [name, (env[envName(name)] ?? '').trim()]));
+  // An empty `qa-check-name` is a repository without QA; `auto` is an input the caller did not set.
+  ctx['qa-check-name'] = (env[envName('qa-check-name')] ?? 'auto').trim();
   ctx.repo = env.GITHUB_REPOSITORY ?? '';
   ctx.eventName = env.GITHUB_EVENT_NAME ?? '';
   ctx.runUrl = env.GITHUB_RUN_ID ? `${env.GITHUB_SERVER_URL || 'https://github.com'}/${ctx.repo}/actions/runs/${env.GITHUB_RUN_ID}` : '';
@@ -100,10 +102,11 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const GREEN = new Set(['success', 'neutral', 'skipped']);
 const reviewCheckName = (ctx) => ctx['review-check-name'] || 'Code Review';
-const qaCheckName = (ctx) => ctx['qa-check-name'] || 'AI QA';
+const qaCheckName = (ctx) => (ctx['qa-check-name'] === 'auto' ? 'AI QA' : ctx['qa-check-name']);
 
 // The checks of the head as facts: QA apart, by its name; the rest pending or failed. Runs of the feedback dispatcher do
-// not count, nor does the fix pass itself with `own`. Of several QA checks the worst counts.
+// not count, nor does the fix pass itself with `own`. Of several QA checks the worst counts; an expected one that is
+// missing is a fact too, so no gate reads it as a repository without QA.
 async function headChecks(ctx, api, head, { own = '' } = {}) {
   const { repo } = ctx;
   const runs = await paginateKey(api, `/repos/${repo}/actions/runs?head_sha=${head}`, 'workflow_runs');
@@ -111,14 +114,16 @@ async function headChecks(ctx, api, head, { own = '' } = {}) {
   const all = newestPerWorkflow((await paginateKey(api, `/repos/${repo}/commits/${head}/check-runs?filter=latest`, 'check_runs'))
     .filter((check) => !ignoredSuites.has(check.check_suite?.id) && check.name !== own), runs);
   const pending = all.filter((check) => check.status !== 'completed').map((check) => check.name);
-  const isQa = (check) => check.name === qaCheckName(ctx);
+  const qaName = qaCheckName(ctx);
+  const isQa = (check) => check.name === qaName;
   // A fix pass can repair CI; a failed AI check (the review or a fix pass itself) needs its own rerun or a person.
   const aiChecks = new Set(['Code Review', 'PR Fix', reviewCheckName(ctx), ctx['check-name']].filter(Boolean));
   const failed = all.filter((check) => check.status === 'completed' && !GREEN.has(check.conclusion) && !(isQa(check) && check.conclusion === 'failure'))
     .map((check) => ({ text: `${check.name} (${check.conclusion})`, fixable: !isQa(check) && !aiChecks.has(check.name) }));
   const qaChecks = all.filter((check) => isQa(check) && check.status === 'completed').map((check) => (check.conclusion === 'skipped' ? 'success' : check.conclusion));
   const conclusion = ['failure', 'neutral', 'success'].find((item) => qaChecks.includes(item));
-  return { names: new Set(all.map((check) => check.name)), checks: { pending, failed }, qa: conclusion ? { status: 'completed', conclusion } : undefined };
+  const qa = conclusion ? { status: 'completed', conclusion } : qaName ? { status: 'none', name: qaName } : undefined;
+  return { names: new Set(all.map((check) => check.name)), checks: { pending, failed }, qa };
 }
 
 // The facts of `decideReview` every gate reads the same way; each adds what only it reads. An empty `review-check-name`
@@ -711,7 +716,7 @@ const JOIN_MARKER = /<!-- quality-join (head=[0-9a-f]{40} review-check=\d+ qa-ch
 // group drops is made up by the next one.
 export async function qualityJoin(ctx, api, number) {
   const { repo } = ctx;
-  const qaName = ctx['qa-check-name'];
+  const qaName = qaCheckName(ctx);
   const reviewName = ctx['review-check-name'] || 'Code Review';
   const qaWorkflow = ctx['qa-workflow'] || 'qa.yml';
   const reviewWorkflow = ctx['review-workflow'] || 'code-review.yml';
@@ -818,7 +823,7 @@ export async function feedbackDispatch(ctx, api) {
     const { review = {}, pull_request: pullRequest = {} } = event;
     if (pullRequest.head?.repo?.full_name !== repo) {
       summary.push(`Skipped: PR #${pullRequest.number} comes from a fork.`);
-    } else if (ctx['qa-check-name']) {
+    } else if (ctx['qa-check-name'] && ctx['qa-check-name'] !== 'auto') {
       // Every review event joins from the pull request's state, so a join that the concurrency group dropped (it keeps
       // one pending run) is made up by the next one, whatever review triggered it.
       const joined = await qualityJoin(ctx, api, pullRequest.number);
@@ -876,8 +881,8 @@ export async function siblingConflicts(ctx, api, sleep = pause) {
     if (pr.mergeable === false) conflicting.push(pr.number);
     else if (pr.mergeable === null) unknown.push(pr.number);
   }
-  // A conflicting head gets no checks, so nothing else would decide these again: the merge decision reads them again
-  // and skips unless they conflict.
+  // A conflicting head gets no checks, so nothing else would decide these again: the merge decision reads them again.
+  // One that does not conflict gets a normal decision, with every gate.
   if (unknown.length > 0) summary.push(`GitHub has not computed whether ${unknown.map((n) => `#${n}`).join(', ')} merge; dispatching the decision for them too.`);
   conflicting.push(...unknown);
   if (conflicting.length === 0) {
