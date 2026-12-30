@@ -8,7 +8,9 @@ GitHub App:
 2. **Run Code Review** checks out the PR head with the base branch fetched, installs dependencies, installs the
    harness and the `review-changes` skill, runs the review, and verifies that the GitHub App published a review for
    the head commit (or that the harness skipped it on purpose, for example when there are no new findings).
-3. **Finish Code Review** completes the check run with `success` or `failure`.
+3. **Finish Code Review** completes the check run with `success` or `failure`, and records the verdict of the review (the
+   last line of the agent's output, `review-verdict: approve | changes | partial`) with the reviewed commit. The gates read
+   that verdict: see [Review Verdict](review-verdict.md). A custom `prompt` or skill must print the line too.
 
 The review GitHub App needs repository permissions `Contents: Read and write`, `Pull requests: Read and write`, and
 `Issues: Read`, and nothing else. `Contents: write` only makes its approval count toward required reviews: the token

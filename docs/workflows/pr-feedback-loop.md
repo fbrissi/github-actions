@@ -3,10 +3,9 @@
 Three workflows follow a pull request up event by event instead of one agent that blocks on CI:
 
 1. A review arrives. [`pr-feedback-dispatch.yml`](pr-feedback-dispatch.md) dispatches the fix workflow for
-   `changes_requested` (or `commented` with a body or inline comments) and the merge workflow for `approved`, or for a
-   `commented` review that is only a clean `★★★★★` grade with no inline comments (a reviewer that cannot approve, for
-   example on its own pull request, leaves its approval that way). A clean grade never dispatches a fix, even while
-   threads are open: the merge gate hands those to a person.
+   `changes_requested`, a comment by a person, or a new inline comment by a bot, and the merge workflow for `approved`,
+   or for a bot's comment without a new inline comment. Star grades are not read: the merge gate reads the recorded
+   [verdict](review-verdict.md), and sends the pull request to a fix pass or a person when it is not an approval.
 2. [`pr-fix.yml`](pr-fix.md) runs one fix pass and pushes with a GitHub App token. Unlike `GITHUB_TOKEN` pushes, App
    pushes trigger CI, so the code review runs again and its review closes the loop.
 3. [`merge-decision.yml`](merge-decision.md) checks the merge gates without AI and, when they pass, rates the risk
@@ -25,7 +24,7 @@ flowchart TD
   qf -- "cancelled, timed out, runner,<br/>failing on the base" --> qh["Handoff to the requester"]
   cr --> disp{"pr-feedback-dispatch.yml<br/>review state"}
   disp -- "changes_requested<br/>or commented" --> fix["pr-fix.yml"]
-  disp -- "approved<br/>or clean ★★★★★ comment" --> merge["merge-decision.yml"]
+  disp -- "approved, or a bot comment<br/>without a new inline comment" --> merge["merge-decision.yml"]
   fix --> fgate{"pr-gate<br/>fix gate"}
   fgate -- "skip" --> idle["No pass"]
   fgate -- "fix" --> pass["One pr-fix pass<br/>push with the fix App token"]

@@ -19,10 +19,11 @@ const roundComments = (head = OLD) => [1, 2, 3].map((round) => bot(`<!-- pr-fix 
 const checkRun = (id, name, conclusion = 'success') => ({
   id, name, status: 'completed', conclusion, started_at: AT, external_id: String(id), app: { id: 1 }, check_suite: { id }, html_url: `https://example.test/${id}`
 });
-const CHECKS = [checkRun(501, 'Quality Checks'), checkRun(502, 'Code Review'), checkRun(503, 'AI QA')];
+const reviewed = (verdict, head = HEAD) => ({ ...checkRun(502, 'Code Review'), output: { summary: `Done.\n\nreview-verdict: ${verdict}\nreviewed-commit: ${head}` } });
+const CHECKS = [checkRun(501, 'Quality Checks'), reviewed('approve'), checkRun(503, 'AI QA')];
 
 // A repository with one pull request, which records what the jobs write.
-function repository({ checks = CHECKS, comments = roundComments(), reviews = [], reviewComments = [], threads = [], pull = {} } = {}) {
+function repository({ checks = CHECKS, comments = roundComments(), reviews = [], reviewComments = [], threads = [], pull = {}, uploaded = 'approve', permission = 'write' } = {}) {
   const calls = [];
   const pr = {
     number: 7, state: 'open', draft: false, labels: [], mergeable: true, mergeable_state: 'clean', user: { login: 'agent[bot]', type: 'Bot' },
@@ -39,6 +40,8 @@ function repository({ checks = CHECKS, comments = roundComments(), reviews = [],
     ['GET', /^\/actions\/runs\/(\d+)$/, ([, id]) => ({
       path: `.github/workflows/${id === '503' ? 'qa' : 'code-review'}.yml`, head_branch: 'main', event: 'workflow_dispatch', repository: { full_name: REPO }
     })],
+    ['GET', /^\/actions\/runs\/502\/artifacts$/, { artifacts: uploaded ? [{ name: `code-review-verdict-7-${HEAD}-1-${uploaded}` }] : [] }],
+    ['GET', /^\/collaborators\/[^/]+\/permission$/, { permission, role_name: permission }],
     ['GET', /^\/actions\/workflows\/[^/]+\/runs$/, { workflow_runs: [] }],
     ['GET', /^\/commits\/a{40}\/check-runs$/, (match, path) => {
       const name = decodeURIComponent(/check_name=([^&]+)/.exec(path)?.[1] ?? '');
@@ -155,9 +158,11 @@ describe('permissions of the gate jobs', () => {
     assert.equal((await decide({ comments: [] })).action, 'decide');
     assert.equal((await decide({ comments: [], pull: { mergeable: false, mergeable_state: 'dirty' } })).repair, 'fix');
     assert.equal((await decide({ comments: [], checks: [checkRun(501, 'Quality Checks', 'failure')] })).repair, 'fix');
-    assert.equal((await decide({ comments: [], reviews: [{ ...review, state: 'CHANGES_REQUESTED' }] })).repair, 'handoff');
+    const approval = { ...review, state: 'APPROVED', body: '' };
+    assert.equal((await decide({ comments: [], checks: [CHECKS[0], reviewed('partial'), CHECKS[2]], uploaded: 'partial', reviews: [approval] })).action, 'decide');
+    assert.equal((await decide({ comments: [], reviews: [{ ...review, state: 'CHANGES_REQUESTED', commit_id: OLD }] })).repair, 'handoff');
     // An unresolved thread with new feedback looks for a queued fix run.
-    assert.equal((await decide({ comments: [], reviews: [review], threads: [{ isResolved: false }] })).handoff, 'true');
+    assert.equal((await decide({ comments: [], reviews: [{ ...review, commit_id: OLD }], threads: [{ isResolved: false }] })).handoff, 'true');
   });
 
   it('cover every call of the join, after a review and after QA', async () => {
@@ -174,5 +179,62 @@ describe('permissions of the gate jobs', () => {
         assert.match(repo.calls.at(-1).body.body, /^<!-- quality-join head=/);
       }
     }
+  });
+});
+
+// The verdict of the code review, from the check and the artifact of its run, through the gate jobs as declared.
+describe('review verdict at the gates', () => {
+  const decide = (state, inputs = {}) => runGate('merge-decision.yml', 'gate', repository({ comments: [], ...state }), { inputs: { ...mergeInputs, ...inputs } });
+  const verdict = (value, extra = {}) => ({ checks: [CHECKS[0], reviewed(value), CHECKS[2]], uploaded: value, ...extra });
+
+  it('dispatches a fix pass for changes, and hands a partial or missing verdict to a person with the reason', async () => {
+    assert.equal((await decide(verdict('changes'))).repair, 'fix');
+    for (const [state, reason] of [
+      [verdict('partial'), /partial/],
+      [{ checks: [CHECKS[0], checkRun(502, 'Code Review'), CHECKS[2]], uploaded: '' }, /no valid verdict/],
+      [verdict('approve', { uploaded: '' }), /does not match its review run/],
+      [verdict('approve', { uploaded: 'changes' }), /does not match its review run/],
+      [{ checks: [CHECKS[0], reviewed('approve', OLD), CHECKS[2]] }, /not this commit/]
+    ]) {
+      const outputs = await decide(state);
+      assert.deepEqual([outputs.action, outputs.repair], ['skip', 'handoff']);
+      assert.match(outputs.repair_reason, reason);
+    }
+  });
+
+  it('tells a person when the check comes from another workflow file, and decides without a review only when told so', async () => {
+    const wrongFile = await decide({}, { 'review-workflow': 'review.yml' });
+    assert.equal(wrongFile.repair, 'handoff');
+    assert.match(wrongFile.repair_reason, /review workflow file name/);
+    const none = [CHECKS[0], CHECKS[2]];
+    const waiting = await decide({ checks: none });
+    assert.deepEqual([waiting.action, waiting.repair], ['skip', '']);
+    assert.equal((await decide({ checks: none }, { 'review-check-name': '' })).action, 'decide');
+  });
+
+  it('decides after a pass without a push only when its report settles every finding', async () => {
+    const round = (state, extra = []) => [bot(`<!-- pr-fix round=1 head=${HEAD} -->\nDone.${state ? `\npr-fix-state: ${state}` : ''}`, '2026-01-03T00:00:00Z'), ...extra];
+    const after = (comments, extra = {}) => decide(verdict('changes', { comments, ...extra }));
+    assert.equal((await after(round('settled findings=2'))).action, 'decide');
+    const forged = round('settled findings=2').map((comment) => ({ ...comment, user: { login: 'github-actions[bot]', type: 'Bot' } }));
+    assert.notEqual((await after(forged)).action, 'decide');
+    const ledger = bot('<!-- ai-pr-fix-ledger v1 -->\n| id | source | finding | attempts | status |\n|---|---|---|---|---|\n| F-2 | review | x | 1 | open |', '2026-01-03T00:00:00Z');
+    for (const [comments, reason, extra] of [
+      [round('open findings=2: finding f-2 is still open'), /f-2 is still open/],
+      [round('missing findings=0: no report'), /no report/],
+      [round(''), /does not say/],
+      [round('settled findings=0'), /listed no finding/],
+      [round('settled findings=2', [ledger]), /ledger still has finding F-2 open/]
+    ]) {
+      const outputs = await after(comments, extra);
+      assert.deepEqual([outputs.action, outputs.repair], ['skip', 'handoff'], outputs.repair_reason);
+      assert.match(outputs.repair_reason, reason);
+    }
+    assert.equal((await after(round('settled findings=2'), { threads: [{ isResolved: false }] })).handoff, 'true');
+  });
+
+  it('past the round limit, escalates a partial review instead of running another round', async () => {
+    const outputs = await runGate('pr-fix.yml', 'gate', repository(verdict('partial')), { inputs: fixInputs() });
+    assert.equal(outputs.action, 'escalate');
   });
 });

@@ -141,7 +141,7 @@ inputs:
     required: false
     default: ""
   review-check-name:
-    description: "`quality-join`: check run of the code review workflow."
+    description: "`quality-join`, `merge-gate`, `fix-gate`, and `recheck`: check run of the code review workflow, whose recorded verdict decides. `merge-gate` and `fix-gate` read an empty value as a repository without an AI code review."
     required: false
     default: Code Review
   qa-workflow:
@@ -149,7 +149,7 @@ inputs:
     required: false
     default: qa.yml
   review-workflow:
-    description: "`quality-join`: workflow file of the code review caller; only `review-check-name` check runs of its runs dispatched on the default branch count."
+    description: "`quality-join`, `merge-gate`, and `fix-gate`: workflow file of the code review caller; only `review-check-name` check runs of its runs dispatched on the default branch count."
     required: false
     default: code-review.yml
   infrastructure-steps:

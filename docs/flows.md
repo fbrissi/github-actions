@@ -156,8 +156,8 @@ flowchart TD
   rev --> disp{"pr-feedback-dispatch.yml<br/>or quality-join.yml"}
   qa --> disp
   qa -.->|"evidence artifact"| ev["Attach QA evidence job<br/>validated artifact, download link<br/>on the PR and its closed issues"]
-  disp -->|"changes requested,<br/>comments, or QA failed"| fix["pr-fix.yml<br/>one fix pass"]
-  disp -->|"approved or clean grade,<br/>and QA passed"| md["merge-decision.yml"]
+  disp -->|"verdict changes, new findings,<br/>or QA failed"| fix["pr-fix.yml<br/>one fix pass"]
+  disp -->|"verdict approve and QA passed,<br/>or only a person can decide"| md["merge-decision.yml"]
   fix -->|"App push"| push
   fix -->|"after max-rounds"| esc["ai:needs-human<br/>handoff to the requester"]
   esc -.->|"/ai-resume pr-fix"| fix
@@ -173,6 +173,8 @@ flowchart TD
   `pr-fix.yml` with the failed jobs as instructions, counted in the same fix rounds, and hands off instead of fixing a
   cancelled, timed-out, or runner failure, a failure the base branch already has, or a head a pass already ran on. A
   cancelled run (a newer push) dispatches nothing.
+- The join, the fix and merge gates, and the recheck read the recorded verdict of the code review with one function: see
+  [Review Verdict](workflows/review-verdict.md).
 - `quality-join` decides only once both the `Code Review` and `AI QA` check runs of the head completed, and records
   each decision in a `<!-- quality-join head=... -->` comment so it is dispatched once.
 - GitHub runs no checks on a conflicting head. After a merge into a release branch, the orchestrate-on-merge caller

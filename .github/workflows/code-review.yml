@@ -329,6 +329,7 @@ jobs:
     outputs:
       harness: ${{ steps.review.outputs.harness }}
       started_at: ${{ steps.review-start.outputs.started_at }}
+      verdict: ${{ steps.verdict.outputs.verdict }}
     steps:
       # With app-role-to-assume, the apps role must trust an environment the agent's jobs never run in.
       - name: Check the publish environment
@@ -592,6 +593,20 @@ jobs:
             echo 'OPEN_AI_TOKEN='
           } >> "$GITHUB_ENV"
 
+      # The workflow, not the agent, records the verdict: only an exact last line of its output counts.
+      - name: Read the review verdict
+        id: verdict
+        env:
+          OUTPUT_FILE: ${{ steps.review.outputs.output-file }}
+        run: |
+          last="$(awk '{ sub(/\r$/, "") } NF { line = $0 } END { print line }' "$OUTPUT_FILE" 2>/dev/null || true)"
+          verdict=''
+          case "$last" in
+            'review-verdict: approve' | 'review-verdict: changes' | 'review-verdict: partial') verdict="${last#review-verdict: }" ;;
+            *) echo '::warning::The review output does not end with a valid review-verdict line, so a person decides.' ;;
+          esac
+          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+
       - name: Collect the queued review
         if: ${{ inputs.app-role-to-assume != '' }}
         uses: fbrissi/github-actions/actions/ai-publish@v3
@@ -776,14 +791,37 @@ jobs:
             exit 1
           fi
 
+      # The gates trust the verdict in the check only when this run uploaded it too: any workflow with `checks: write` can
+      # edit a check run, but only this run can upload its artifacts. The name carries the verdict, so nothing is downloaded.
+      - name: Write the review verdict
+        id: verdict
+        if: ${{ env.REVIEW_RESULT == 'success' && needs.review.outputs.verdict != '' }}
+        env:
+          VERDICT: ${{ needs.review.outputs.verdict }}
+        run: |
+          echo "review-verdict: $VERDICT" > "$RUNNER_TEMP/code-review-verdict.txt"
+
+      - name: Upload the review verdict
+        if: ${{ steps.verdict.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: code-review-verdict-${{ needs.start-review.outputs.pr_number }}-${{ needs.start-review.outputs.head_sha }}-${{ github.run_attempt }}-${{ needs.review.outputs.verdict }}
+          path: ${{ runner.temp }}/code-review-verdict.txt
+
       - uses: actions/github-script@v9
         env:
           CHECK_RUN_ID: ${{ needs.start-review.outputs.check_run_id }}
           CHECK_NAME: ${{ inputs.check-name }}
+          HEAD_SHA: ${{ needs.start-review.outputs.head_sha }}
+          VERDICT: ${{ needs.review.outputs.verdict }}
         with:
           script: |
             const conclusion = process.env.REVIEW_RESULT === 'success' ? 'success' : 'failure';
             const checkName = process.env.CHECK_NAME;
+            const verdict = process.env.VERDICT
+              ? `review-verdict: ${process.env.VERDICT}\nreviewed-commit: ${process.env.HEAD_SHA}`
+              : 'The review ended without a valid `review-verdict:` line, so a person decides.';
 
             await github.rest.checks.update({
               owner: context.repo.owner,
@@ -795,7 +833,7 @@ jobs:
               output: {
                 title: conclusion === 'success' ? `${checkName} completed` : `${checkName} failed`,
                 summary: conclusion === 'success'
-                  ? 'The AI harness completed the pull request review.'
+                  ? `The AI harness completed the pull request review.\n\n${verdict}`
                   : 'The AI harness failed before completing the pull request review.',
               },
             });

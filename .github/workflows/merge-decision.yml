@@ -73,6 +73,23 @@ on:
         required: false
         type: string
         default: ai:needs-human
+      review-check-name:
+        description: >-
+          Check run of the code review, whose recorded verdict the gate reads. Set it to an empty string only when the
+          repository has no AI code review.
+        required: false
+        type: string
+        default: Code Review
+      review-workflow:
+        description: File name of the code review caller in this repository; only `review-check-name` check runs of its runs dispatched on the default branch count.
+        required: false
+        type: string
+        default: code-review.yml
+      qa-check-name:
+        description: Check run of the QA workflow.
+        required: false
+        type: string
+        default: AI QA
       fix-ignore-authors:
         description: The `ignore-authors` of the PR Feedback Dispatch caller; their feedback never waits for a queued fix run.
         required: false
@@ -310,6 +327,9 @@ jobs:
           max-conflict-rounds: ${{ inputs.fix-max-conflict-rounds }}
           escalation-label: ${{ inputs.fix-escalation-label }}
           ignore-authors: ${{ inputs.fix-ignore-authors }}
+          review-check-name: ${{ inputs.review-check-name }}
+          review-workflow: ${{ inputs.review-workflow }}
+          qa-check-name: ${{ inputs.qa-check-name }}
 
   decide:
     name: Run Merge Decision

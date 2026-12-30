@@ -27,10 +27,10 @@ one timeout. With `separate`:
    completes (the QA workflow's `join-qa` job, and a job of the code review caller after `code-review.yml`) and on every
    review ([`quality-join.yml`](#)). It decides only once the `Code Review` and `AI QA`
    check runs of the head have completed, trusting only check runs of the QA and code review callers dispatched on the
-   default branch. The review side asks for a fix when any reviewer's newest substantive review of the head does (replies to
-   existing threads and `ignore-authors` never do), and approves otherwise, also when the reviewer published nothing
-   new. A `QA focus` section of the pull request body names flows QA always exercises.
-   Both approving dispatches `merge-workflow`; otherwise `fix-workflow`. A
+   default branch. The verdict of the code review and what people and bots posted on the head decide, as
+   [Review Verdict](review-verdict.md) describes. A `QA focus` section of the pull request body names flows QA always exercises.
+   A merge decision dispatches `merge-workflow`, and a fix `fix-workflow`. What only a person can settle (a partial or
+   missing verdict, for example) also dispatches `merge-workflow`, whose gate hands it off. A
    `<!-- quality-join head=<sha> review-check=<id> qa-check=<id> reviews=<id> -->` bot comment, posted after the
    dispatch, records each decision, so a decision is dispatched once and a QA rerun or a new review decides again.
    One concurrency group per pull request serializes the joins; each reads the whole state, so a join the group drops

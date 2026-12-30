@@ -115,7 +115,8 @@ const REQUIRED = [
   ['GET', /^\/commits\/[^/]+\/check-runs$/, [['checks', 'read']]],
   ['POST', /^\/check-runs$/, [['checks', 'write']]],
   ['GET', /^\/commits\/[^/]+\/status$/, [['statuses', 'read']]],
-  ['GET', /^\/actions\/runs(?:\/\d+)?$/, [['actions', 'read']]],
+  ['GET', /^\/actions\/runs(?:\/\d+(?:\/artifacts)?)?$/, [['actions', 'read']]],
+  ['GET', /^\/collaborators\/[^/]+\/permission$/, []],
   ['GET', /^\/actions\/workflows\/[^/]+\/runs$/, [['actions', 'read']]],
   ['POST', /^\/actions\/workflows\/[^/]+\/dispatches$/, [['actions', 'write']]]
 ];
