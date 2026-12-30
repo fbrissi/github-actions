@@ -130,7 +130,6 @@ describe('code-review in parts keeps credentials apart', () => {
     for (const job of [...AGENTS, 'scope', 'dependency-sources', 'check-coverage']) {
       assert.doesNotMatch(jobs[job], /AGENT_APP_PRIVATE_KEY|app-secrets-(?:id|map)|create-github-app-token@/, job);
     }
-    assert.match(jobs['previous-review'], /if \[ "\$SINGLE_ROLE" = 'true' \]; then/);
   });
 
   it('installs with no secret, environment, OIDC token, or stored git credential, and only there', () => {

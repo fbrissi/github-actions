@@ -68,12 +68,7 @@ on:
         type: string
         default: .rulesync/skills
       agent-client-id:
-        description: Client ID of the GitHub App that publishes the review. Empty uses the `AGENT_APP_CLIENT_ID` variable, then `agent-app-id`.
-        required: false
-        type: string
-        default: ""
-      agent-app-id:
-        description: Deprecated, use `agent-client-id`. GitHub App ID used when no client ID is set. Empty uses the `AGENT_APP_ID` variable.
+        description: Client ID of the GitHub App that publishes the review. Empty uses the `AGENT_APP_CLIENT_ID` variable.
         required: false
         type: string
         default: ""
@@ -82,7 +77,7 @@ on:
           Reviews a large pull request in parts: a script decides which files must be reviewed and splits them, one
           agent reviews each part, a script checks that every file was covered, and one agent concludes. A small pull
           request still needs one agent. Uses the review-changes skill, so `prompt`, `opencode-command`, and
-          `opencode-plugins` do not apply; with AWS secrets it needs `app-role-to-assume`. `false` keeps the single review of v3.
+          `opencode-plugins` do not apply. `false` keeps the single review of v3.
         required: false
         type: boolean
         default: true
@@ -190,14 +185,15 @@ on:
       secrets-id:
         description: >-
           AWS Secrets Manager secret ID or ARN holding a JSON object whose keys are named like this workflow's secrets
-          (for example `AGENT_APP_PRIVATE_KEY`). Each job exports only the keys it uses. Empty uses only GitHub secrets.
+          (for example `ANTHROPIC_API_KEY`), never the GitHub App private keys: this workflow does not read them from here.
+          Each job exports only the keys it uses. Empty uses only GitHub secrets.
         required: false
         type: string
         default: ""
       secrets-map:
         description: >-
           `TARGET=SOURCE` lines: which key of the JSON secret feeds each workflow secret, for example
-          `AGENT_APP_PRIVATE_KEY=AUTO_MERGE_APP_PRIVATE_KEY`; unmapped secrets use their own name.
+          `ANTHROPIC_API_KEY=CI_ANTHROPIC_API_KEY`; unmapped secrets use their own name.
         required: false
         type: string
         default: ""
@@ -205,8 +201,8 @@ on:
         description: >-
           AWS IAM role ARN that reads `app-secrets-id`, the secret with the GitHub App private keys. With it, only the
           jobs that never run the agent or pull request code assume it, in `publish-environment`; the agent's job reads
-          only `secrets-id` with `aws-role-to-assume` and publishes through them. Empty keeps one role for every job
-          (deprecated: the agent's job can then read every key of `secrets-id`, App keys included).
+          only `secrets-id` with `aws-role-to-assume` and publishes through them. Required with
+          `aws-role-to-assume`: the run is refused without it. Empty, with no AWS role at all, uses only GitHub secrets.
         required: false
         type: string
         default: ""
@@ -349,6 +345,26 @@ jobs:
             }
             core.setOutput('check_run_id', checkRunId);
 
+      # The check of the pull request says why nothing ran: no later job runs to finish it.
+      - name: Refuse a single AWS role
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.app-role-to-assume == '' }}
+        uses: actions/github-script@v9
+        env:
+          CHECK_RUN_ID: ${{ steps.start.outputs.check_run_id }}
+          CHECK_NAME: ${{ inputs.check-name }}
+        with:
+          script: |
+            const reason = 'aws-role-to-assume needs app-role-to-assume: with a single role, the job that runs the agent could read the GitHub App private keys. Move those keys to app-secrets-id and set app-role-to-assume, or keep every key in GitHub secrets without aws-role-to-assume. See Migrating from v3 in the v4.0.0 CHANGELOG.';
+            core.setFailed(reason);
+            await github.rest.checks.update({
+              ...context.repo,
+              check_run_id: Number(process.env.CHECK_RUN_ID),
+              status: 'completed',
+              conclusion: 'failure',
+              completed_at: new Date().toISOString(),
+              output: { title: `${process.env.CHECK_NAME} refused its settings`, summary: reason },
+            });
+
   review:
     name: Run Code Review
     needs: start-review
@@ -381,10 +397,6 @@ jobs:
             exit 1
           fi
 
-      - name: Warn about the single AWS role
-        if: ${{ inputs.aws-role-to-assume != '' && inputs.app-role-to-assume == '' }}
-        run: echo "::warning::aws-role-to-assume without app-role-to-assume is deprecated and insecure. This job runs the agent and pull request code with an OIDC token that can read every key of secrets-id, GitHub App private keys included. Move the App keys to app-secrets-id (read with app-role-to-assume in publish-environment); see the v3.3.0 migration in the CHANGELOG."
-
       - name: Resolve review settings
         id: settings
         env:
@@ -392,7 +404,7 @@ jobs:
           PROMPT: ${{ inputs.prompt }}
           OPENCODE_COMMAND: ${{ inputs.opencode-command }}
           OPENCODE_MODEL: ${{ inputs.opencode-model || vars.OPENCODE_MODEL_CODE_REVIEW || vars.OPENCODE_MODEL }}
-          APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID || inputs.agent-app-id || vars.AGENT_APP_ID }}
+          APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
           SKILL_SOURCE: ${{ inputs.review-skill-source }}
           PR_NUMBER: ${{ needs.start-review.outputs.pr_number }}
           INSTALL_POLICY: ${{ inputs.install-policy }}
@@ -648,23 +660,12 @@ jobs:
             echo "$delimiter"
           } >> "$GITHUB_OUTPUT"
 
-      # After the install: the runner keeps the files a step writes its variables and outputs to (the key and the token)
-      # until the job ends, where an install script could read them.
-      - name: Load secrets from AWS
-        if: ${{ inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v4
-        with:
-          role-to-assume: ${{ inputs.aws-role-to-assume }}
-          aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.secrets-id }}
-          map: ${{ inputs.secrets-map }}
-          keys: AGENT_APP_PRIVATE_KEY
-
-      # With app-role-to-assume, the publish job checks the key.
+      # With app-role-to-assume, the publish job checks the key. After the install: the runner keeps the files a step writes
+      # its outputs to (the token) until the job ends, where an install script could read them.
       - name: Check the App key
         if: ${{ inputs.app-role-to-assume == '' }}
         env:
-          HAS_APP_KEY: ${{ (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) != '' }}
+          HAS_APP_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY != '' }}
         run: |
           if [ "$HAS_APP_KEY" != 'true' ]; then
             echo '::error::The AGENT_APP_PRIVATE_KEY secret is required.'
@@ -676,15 +677,11 @@ jobs:
         if: ${{ inputs.app-role-to-assume == '' }}
         uses: actions/create-github-app-token@v3
         with:
-          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID || inputs.agent-app-id || vars.AGENT_APP_ID }}
-          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
+          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
           permission-contents: read
           permission-issues: read
           permission-pull-requests: write
-
-      - name: Clear secrets from AWS
-        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       # The published-review check below uses `gh api --slurp`.
       - name: Setup GitHub CLI
@@ -833,21 +830,17 @@ jobs:
 
       - name: Check the settings of a review in parts
         env:
-          SINGLE_ROLE: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' && inputs.app-role-to-assume == '' }}
           PROMPT: ${{ inputs.prompt }}
           SKILL_SOURCE: ${{ inputs.review-skill-source }}
           INSTALL_POLICY: ${{ inputs.install-policy }}
           INSTALL_TIMEOUT_MINUTES: ${{ inputs.install-timeout-minutes }}
-          APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID || inputs.agent-app-id || vars.AGENT_APP_ID }}
+          APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
         run: |
           set -euo pipefail
           fail() {
             echo "::error::$1"
             exit 1
           }
-          if [ "$SINGLE_ROLE" = 'true' ]; then
-            fail 'review-in-parts needs app-role-to-assume when the secrets come from AWS: with a single role, the job of every part could read the App key.'
-          fi
           if [ -n "$PROMPT" ]; then fail 'review-in-parts builds its own prompts: use instructions instead of prompt.'; fi
           case "$SKILL_SOURCE" in
             ai-skills | base) ;;
@@ -863,13 +856,13 @@ jobs:
           if [ -z "$APP_CLIENT_ID" ]; then fail 'The agent-client-id input or the AGENT_APP_CLIENT_ID variable is required.'; fi
 
       - name: Load secrets from AWS
-        if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' }}
         uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
-          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
+          role-to-assume: ${{ inputs.app-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
-          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
+          secret-id: ${{ inputs.app-secrets-id }}
+          map: ${{ inputs.app-secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       - name: Check the App key
@@ -893,7 +886,7 @@ jobs:
           check-name: ${{ inputs.check-name }}
 
       - name: Clear secrets from AWS
-        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
+        if: ${{ always() && inputs.app-role-to-assume != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
   # No agent and no secret: git and scripts decide what must be reviewed, and by whom.
@@ -1485,20 +1478,20 @@ jobs:
           fi
 
       - name: Load secrets from AWS
-        if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' }}
         uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
-          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
+          role-to-assume: ${{ inputs.app-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
-          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
+          secret-id: ${{ inputs.app-secrets-id }}
+          map: ${{ inputs.app-secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       - name: Generate GitHub App token
         id: app-token
         uses: actions/create-github-app-token@v3
         with:
-          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID || inputs.agent-app-id || vars.AGENT_APP_ID }}
+          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
           private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
           # GitHub resolves a review thread only for a token that can write contents. No agent runs in this job.
           permission-contents: write
@@ -1522,7 +1515,7 @@ jobs:
           artifact: code-review-final-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Clear secrets from AWS
-        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
+        if: ${{ always() && inputs.app-role-to-assume != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       # A review on the reviewed head only, and comments, replies, and resolved threads on this pull request only; an
@@ -1683,13 +1676,13 @@ jobs:
             });
 
       - name: Load secrets from AWS
-        if: ${{ success() && (env.REVIEW_RESULT != 'success' && env.REVIEW_STALE != 'true') && (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
+        if: ${{ success() && (env.REVIEW_RESULT != 'success' && env.REVIEW_STALE != 'true') && inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' }}
         uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
-          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
+          role-to-assume: ${{ inputs.app-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
-          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
+          secret-id: ${{ inputs.app-secrets-id }}
+          map: ${{ inputs.app-secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       # Nothing reruns a failed review on its own, and the join waits for it, so the requester is told how to resume it.
@@ -1699,13 +1692,13 @@ jobs:
         continue-on-error: true
         uses: actions/create-github-app-token@v3
         with:
-          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID || inputs.agent-app-id || vars.AGENT_APP_ID }}
+          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
           private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
           permission-issues: read
           permission-pull-requests: write
 
       - name: Clear secrets from AWS
-        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
+        if: ${{ always() && inputs.app-role-to-assume != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - name: Hand off a failed review

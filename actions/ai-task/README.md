@@ -84,7 +84,6 @@ Task parameters (see the [task table](#ai-task) for which are required):
 | `test-environment` | – | Command that started the test environment before this action (the `setup-command` of `ai-task.yml`). The `implement`, `issue-resolve`, and `dependency-update` prompts then tell QA it is running. |
 | `quality-mode` | `cycle` | `implement`, `issue-resolve`, and `dependency-update`: `cycle` asks for the reviewer and QA of the quality cycle; `separate` asks only for the change, its checks, and the pull request, and drops the reviewer and QA agents and skills, for callers that run [the review and QA in separate jobs](../../docs/workflows/review-and-qa.md). |
 | `instructions` | – | Per-run instructions appended to the prompt under `Additional instructions for this run:`. |
-| `context` | – | Deprecated, use `instructions`. Free text appended to the prompt. |
 | `profile` | `docs/ai/delivery.md` (`docs/ai/dependency-updates.md` for `dependency-update`) | Repository profile path. |
 | `implement-workflow` | profile, then `ai-implement.yml` | Workflow file `orchestrate` dispatches per issue. |
 | `max-parallel` | profile, then `3` | Implement runs `orchestrate` keeps in progress. |

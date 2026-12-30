@@ -9,8 +9,9 @@ merging a pull request that adds one tags the release and moves the major tag.
 ## v4.0.0
 
 **Breaking: PR Fix callers must grant `actions: read`, the gates decide by the recorded review verdict, reviews run in
-parts, and the internal references moved to `@v4` and to `fbrissi/ai-skills` `v2`.** Nothing changes for a caller that
-stays on `@v3`, which is frozen and gets security fixes only.
+parts, a single AWS role is refused, the deprecated inputs are gone, and the internal references moved to `@v4` and to
+`fbrissi/ai-skills` `v2`.** Nothing changes for a caller that stays on `@v3`, which is frozen and gets security fixes
+only.
 
 ### Breaking
 
@@ -27,11 +28,23 @@ stays on `@v3`, which is frozen and gets security fixes only.
   reviewed; up to 3000 lines and 100 files go to one agent, and above that they are split, with one agent per part. A
   script checks that every file was covered, one second pass reads what is missing, and one review is published. Files
   still missing end in a comment, never an approval. The next push leaves out files unchanged since the last complete
-  review, and a release pull request leaves out files already approved in their source pull request. With AWS secrets it
-  needs `app-role-to-assume`, and it refuses a custom `prompt`; `review-in-parts: false` keeps the single review. New
-  inputs `max-parallel-parts` and `part-timeout-minutes`. See
+  review, and a release pull request leaves out files already approved in their source pull request. It refuses a
+  custom `prompt` and ignores `opencode-command` and `opencode-plugins`; `review-in-parts: false` keeps the single
+  review. New inputs `max-parallel-parts` and `part-timeout-minutes`. See
   [Review in parts](docs/workflows/code-review.md#review-in-parts).
 - **Skills come from `fbrissi/ai-skills` `v2` by default** (`ai-skills-ref`, `skills-ref`), which prints the lines above.
+- **A single AWS role is refused.** `aws-role-to-assume` without `app-role-to-assume` fails the first job of
+  `ai-complement.yml`, `ai-task.yml`, `branch-update.yml`, `branch-update-command.yml`, `code-review.yml`,
+  `merge-decision.yml`, `pr-fix.yml`, `qa.yml`, `social-content-generate.yml`, and `social-content-adjust.yml`, before
+  any key, checkout, or agent. They never read a GitHub App key from `secrets-id`. The two modes left are GitHub secrets
+  only and AWS with split roles. Workflows without an agent, `social-content-publish.yml` included, keep one role.
+- **With AWS secrets, `task-role-to-assume` is required** in `ai-task.yml`, `ai-complement.yml`, and `nfse-watch.yml`.
+  With GitHub secrets only, `AGENT_APP_PRIVATE_KEY` still works, now without a warning.
+- **`terraform.yml` and the `terraform-pr` action refuse `/apply` while another check of the head is not green**
+  (`require-green-checks` is `true` by default). Their own checks never count; `ignored-checks` leaves out others.
+- **Removed inputs and outputs:** `prompt-append` (`pr-fix.yml`, `merge-decision.yml`), `context` (`ai-task.yml` and the
+  `ai-task` action), `agent-app-id` with the `AGENT_APP_ID` variable (`code-review.yml`), and the `attached` output of
+  the `qa-evidence` action. A caller that still passes a removed workflow input fails to start.
 
 ### Added
 
@@ -72,10 +85,18 @@ stays on `@v3`, which is frozen and gets security fixes only.
 1. Add `actions: read` to the `permissions` of the caller job of `pr-fix.yml`. It can be merged while still on v3.
 2. Change every `fbrissi/github-actions/...@v3` reference to `@v4` (or pin `@v4.0.0`) in one commit, and remove any
    `ai-skills-ref` or `skills-ref` pinned to `v1`.
-3. Code Review with AWS secrets and no `app-role-to-assume`, or with a custom `prompt`: set `review-in-parts: false`.
+3. Code Review with a custom `prompt` or its own `opencode-command`: set `review-in-parts: false`.
 4. A code review caller not named `code-review.yml` sets `review-workflow`; a repository without an AI review sets
    `review-check-name: ""`.
-5. Review the open pull requests again: a review made on v3 has no verdict, so a person would have to decide.
+5. With AWS secrets and one role: move the GitHub App keys to their own secret, and set `app-role-to-assume` and
+   `app-secrets-id`; for `ai-task.yml`, `ai-complement.yml`, and `nfse-watch.yml`, also `task-role-to-assume` and
+   `task-secrets-id`. See
+   [Keep the App keys away from the agent](docs/configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume).
+   It can be done while still on v3.
+6. Replace `prompt-append` and `context` with `instructions`, `agent-app-id` and `AGENT_APP_ID` with `agent-client-id` or
+   the `AGENT_APP_CLIENT_ID` variable, and `attached` with `count`.
+7. Terraform: add to `ignored-checks` every check that waits for the apply, or set `require-green-checks: "false"`.
+8. Review the open pull requests again: a review made on v3 has no verdict, so a person would have to decide.
 
 To go back, return the references to `@v3`. The extra permission has no effect there.
 

@@ -120,7 +120,7 @@ statuses stay as before.
 
 ## Checks gate
 
-With `require-green-checks: "true"` (off by default in v3), `/apply` is refused while another check of the head is not green, and
+With `require-green-checks` (`true` by default), `/apply` is refused while another check of the head is not green, and
 the reply lists up to ten of them:
 
 - a check run that is not completed (queued or in progress), or that concluded `failure`, `timed_out`, `cancelled`,
@@ -132,7 +132,10 @@ This workflow's own checks never count: the statuses `terraform`, `terraform/pla
 `Terraform / check <root>`, `Terraform / apply <root>`, `Terraform / unlock <root>`, `Terraform / gate plan`,
 `Terraform / gate apply`, whatever the caller's job prefix). Add other checks to ignore to `ignored-checks`
 (regular expressions matched against check run names and status contexts, one per line or comma separated), or leave
-the gate off (`require-green-checks: "false"`, the v3 default). `/plan` and `/unlock` are not gated.
+the gate off (`require-green-checks: "false"`). `/plan` and `/unlock` are not gated.
+
+A check that itself waits for the apply (for example one that polls the `terraform` status) would block `/apply` for
+good: name it in `ignored-checks`.
 
 The context job does not ask for `checks: read`: a reusable workflow cannot get a permission its caller does not
 grant, and asking for one the caller does not grant fails the whole run, so asking for it would break existing
@@ -154,7 +157,7 @@ repository), the gate checks commit statuses only and says so in the `/apply` re
 | `apply-env-secret-id` | `TF_APPLY_ENV_SECRET_ID` | Same, for applies and unlocks. |
 | `always-plan-pattern` | `^(\.github/workflows/\|\.terraform-version$)` | A changed file that matches plans every root. |
 | `required-approvals` | `0` | Approvals `/apply` needs: latest review per person, of the head commit, by people with write access (bots excluded). |
-| `require-green-checks` | `false` | `true` makes `/apply` wait for the other checks of the head to be green ([Checks gate](#checks-gate)). |
+| `require-green-checks` | `true` | `/apply` waits for the other checks of the head to be green; `false` turns it off ([Checks gate](#checks-gate)). |
 | `ignored-checks` | empty | Regular expressions, one per line or comma separated, of check run names and status contexts the checks gate ignores. |
 | `apply-approvers` | empty | Logins whose approval of the head lets someone not in `apply-without-approval` run `/apply` or `/unlock` ([Approver gate](#approver-gate)). |
 | `apply-without-approval` | empty | Logins that run `/apply` and `/unlock` without an `apply-approvers` approval ([Approver gate](#approver-gate)). |

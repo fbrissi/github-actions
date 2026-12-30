@@ -82,7 +82,8 @@ function evaluate(expression, context) {
     format: (text, ...values) => text.replace(/\{(\d+)\}/g, (match, index) => values[Number(index)]),
     startsWith: (text, prefix) => String(text).toLowerCase().startsWith(String(prefix).toLowerCase()),
     contains: (text, item) => (Array.isArray(text) ? text.includes(item) : String(text).toLowerCase().includes(String(item).toLowerCase())),
-    fromJson: JSON.parse
+    fromJson: JSON.parse,
+    fromJSON: JSON.parse
   };
   return new Function(...Object.keys(functions), `return (${source});`)(...Object.values(functions));
 }

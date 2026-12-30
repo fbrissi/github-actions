@@ -137,8 +137,8 @@ reviewed, splits it into parts, and checks that every file was covered. It is on
 Limits:
 
 - It needs a `review-changes` skill with part mode, from `ai-skills` or `base`; `prompt`, `opencode-command`,
-  `opencode-plugins`, `node-cache`, and `save-dependency-cache` do not apply.
-- With AWS secrets it refuses to run without `app-role-to-assume`: a single role would let every part read the App key.
+  `opencode-plugins`, `node-cache`, and `save-dependency-cache` do not apply. A `prompt` is refused; the others are
+  ignored, so a caller with its own `opencode-command` sets `review-in-parts: false` to keep it.
 - Without `app-role-to-assume`, an `AGENT_APP_PRIVATE_KEY` stored only in `environment` publishes the review, but, as
   without parts, is not available to the job that writes the handoff comment.
 
@@ -231,8 +231,7 @@ reviews the fork in a job with the model credentials, so review only pull reques
 | Input | Default | Description |
 |---|---|---|
 | `pr-number` | – (required) | Pull request to review. |
-| `agent-client-id` | `AGENT_APP_CLIENT_ID`, then `agent-app-id` | Client ID of the GitHub App that publishes the review. |
-| `agent-app-id` | `AGENT_APP_ID` | Deprecated: App ID, used only when no client ID is set. |
+| `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the GitHub App that publishes the review. |
 | `harness` | `AI_HARNESS`, then `claude` | `opencode` or `claude`. |
 | `opencode-command` | `pr/review` | OpenCode command that reviews the PR (Kompass). Empty uses the review-changes skill prompt. |
 | `opencode-plugins` | `@kompassdev/opencode` | OpenCode plugins. Set `""` when `opencode-command` is empty. |
@@ -267,7 +266,7 @@ reviews the fork in a job with the model credentials, so review only pull reques
 | `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
 | `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
 | `secrets-map` | `""` | `TARGET=SOURCE` lines: which key of the JSON secret feeds each workflow secret; unmapped secrets use their own name. See [Secrets from AWS Secrets Manager](../configuration.md#one-secret-per-organization-and-secrets-map). |
-| `app-role-to-assume` | `""` | IAM role ARN that reads `app-secrets-id`, the GitHub App private keys. With it, only jobs in `publish-environment` that never run the agent or pull request code assume it, and the agent's jobs read only `secrets-id`. Empty keeps one role (deprecated, warned). See [Keep the App keys away from the agent](../configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume). |
+| `app-role-to-assume` | `""` | IAM role ARN that reads `app-secrets-id`, the GitHub App private keys. With it, only jobs in `publish-environment` that never run the agent or pull request code assume it, and the agent's jobs read only `secrets-id`. Required with `aws-role-to-assume`: the run is refused without it. See [Keep the App keys away from the agent](../configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume). |
 | `app-secrets-id` | `""` | Secrets Manager secret with the App private keys, read with `app-role-to-assume`. |
 | `app-secrets-map` | `""` | `TARGET=SOURCE` lines for `app-secrets-id`, like `secrets-map`. |
 | `publish-environment` | `ai-publish` | GitHub environment of the jobs that read `app-secrets-id` when `app-role-to-assume` is set. |

@@ -77,10 +77,6 @@ inputs:
     description: "`implement`, `issue-resolve`, and `dependency-update`: `cycle` (default) runs the reviewer and QA of the quality cycle in this run; `separate` only develops, pushes, and opens the pull request, for callers that run the code review (`code-review.yml`) and QA (`qa.yml`) in their own workflows, joined by `quality-join.yml`. `separate` drops the reviewer and QA agents and skills."
     required: false
     default: cycle
-  context:
-    description: Deprecated, use `instructions`. Free-text context appended to the prompt.
-    required: false
-    default: ""
   profile:
     description: Repository profile path. Empty uses `docs/ai/delivery.md`.
     required: false
@@ -262,7 +258,6 @@ runs:
         AI_TASK_PROJECT_STATUS_FIELD: ${{ inputs.project-status-field }}
         AI_TASK_PROJECT_STATUS_OPTIONS: ${{ inputs.project-status-options }}
         AI_TASK_RESEARCH_SOURCES: ${{ inputs.research-sources }}
-        AI_TASK_CONTEXT: ${{ inputs.context }}
         AI_TASK_INSTRUCTIONS: ${{ inputs.instructions }}
         AI_TASK_TEST_ENVIRONMENT: ${{ inputs.test-environment }}
         AI_TASK_QUALITY_MODE: ${{ inputs.quality-mode }}

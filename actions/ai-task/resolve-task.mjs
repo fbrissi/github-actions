@@ -126,7 +126,7 @@ export const isBotLogin = (login) => /\[bot\]$/i.test(login) || login.toLowerCas
 
 export function readInputs(env = process.env) {
   const inputs = {};
-  for (const name of [...PARAMETERS, 'context', 'instructions', 'test-environment', 'quality-mode', 'dispatch-mode', 'skills', 'agents', 'harness', 'opencode-model']) {
+  for (const name of [...PARAMETERS, 'instructions', 'test-environment', 'quality-mode', 'dispatch-mode', 'skills', 'agents', 'harness', 'opencode-model']) {
     inputs[name] = (env[envName(name)] ?? '').trim();
   }
   inputs.harness ||= DEFAULT_HARNESS;
@@ -352,9 +352,6 @@ export function buildPrompt(inputs, { repository = '', runUrl = '', hasJira = fa
     'Rules:',
     ...rules
   ];
-  if (inputs.context) {
-    sections.push('', 'Additional context from the caller:', inputs.context);
-  }
   if (inputs.instructions) {
     sections.push('', 'Additional instructions for this run:', inputs.instructions);
   }

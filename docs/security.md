@@ -21,10 +21,10 @@
   can read its parent's environment through `/proc`, and hosted runners allow `sudo`. Publish jobs send only queued
   requests their workflow allows, edit only the App's own comments on the pull request, and send GraphQL only as fixed
   documents whose review threads must be on the pull request. Accepted risk: code in the agent's job can read the model and API tokens of
-  its job's secret. `ai-task` and `ai-complement` agents write to GitHub as they work, so their App token comes from a
-  GitHub secret that reaches only the token step (see
+  its job's secret. `ai-task` and `ai-complement` agents write to GitHub as they work, so with AWS secrets their App token
+  comes from a task App key of its own, which reaches only the token step (see
   [Keep the App keys away from the agent](configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume)).
-  Without `app-role-to-assume`, one role serves every job, which is deprecated and warned about in the run.
+  With AWS secrets and no `app-role-to-assume`, these workflows refuse to run.
 - **OpenCode transcript.** `ai-harness` no longer prints the OpenCode session to the job log (public on a public
   repository); `export-session: true` turns it back on.
 - **Explicit secrets.** Reusable workflows declare every secret they read. Pass them explicitly (required

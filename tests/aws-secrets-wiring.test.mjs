@@ -32,8 +32,9 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dir = join(root, '.github', 'workflows');
 const COND = "inputs.aws-role-to-assume != '' && inputs.secrets-id != ''";
-const LEGACY = `inputs.app-role-to-assume == '' && ${COND}`;
-const APP_COND = `inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || ${LEGACY}`;
+const APP_COND = "inputs.app-role-to-assume != '' && inputs.app-secrets-id != ''";
+// social-content-publish runs no agent, so it may read its App keys with one role.
+const ONE_ROLE_COND = `${APP_COND} || inputs.app-role-to-assume == '' && ${COND}`;
 // With app-role-to-assume, a publish job never falls back to the agent's environment.
 const PUBLISH_ENV = "name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || inputs.app-role-to-assume == '' && inputs.environment || '' }}";
 const ENV_CHECK = "      - name: Check the publish environment\n        if: ${{ inputs.app-role-to-assume != '' }}\n";
@@ -41,10 +42,11 @@ const NO_ENV_PUBLISH = "name: ${{ inputs.app-role-to-assume != '' && inputs.publ
 const APP_INPUTS = ['app-role-to-assume', 'app-secrets-id', 'app-secrets-map', 'publish-environment'];
 // Workflows with an agent or pull request code next to an App key, split by app-role-to-assume. The social-content
 // agents need no publish job: with app-role-to-assume they never load an App key and open the review issue with
-// GITHUB_TOKEN. The others never run the agent or pull request code, so a single role is safe there.
+// GITHUB_TOKEN. All of these refuse aws-role-to-assume without app-role-to-assume. The others never run the agent or pull request code, so a single role is safe there.
 const SPLIT = ['ai-complement.yml', 'ai-task.yml', 'branch-update-command.yml', 'branch-update.yml', 'code-review.yml', 'merge-decision.yml', 'pr-fix.yml', 'qa.yml'];
 const SWITCH_ONLY = ['social-content-adjust.yml', 'social-content-generate.yml'];
 const TASK = ['ai-complement.yml', 'ai-task.yml'];
+const REFUSES = [...SPLIT, ...SWITCH_ONLY, 'nfse-watch.yml'];
 const TASK_INPUTS = ['task-role-to-assume', 'task-secrets-id', 'task-secrets-map', 'task-environment', 'task-client-id'];
 const TASK_COND = "inputs.task-role-to-assume != '' && inputs.task-secrets-id != ''";
 const TASK_ENV = "name: ${{ inputs.task-role-to-assume != '' && inputs.task-environment || inputs.task-role-to-assume == '' && inputs.environment || '' }}";
@@ -79,7 +81,7 @@ export const isTokenLoad = (step) => {
     && conditionOf(step).endsWith(`inputs.aws-role-to-assume != '' && inputs.${input} != ''`);
 };
 // The App keys with the App role and secret, or from secrets-id without the App role.
-const isAppForm = (step) => (step.includes(`${APP_COND} }}`) || step.includes(`(${APP_COND}) }}`))
+const isAppForm = (step) => (step.includes(`${ONE_ROLE_COND} }}`) || step.includes(`(${ONE_ROLE_COND}) }}`))
   && /\n {10}role-to-assume: \$\{\{ inputs\.app-role-to-assume \|\| inputs\.aws-role-to-assume \}\}\n/.test(step)
   && /\n {10}secret-id: \$\{\{ inputs\.app-role-to-assume == '' && inputs\.secrets-id \|\| inputs\.app-secrets-id \}\}\n/.test(step)
   && /\n {10}map: \$\{\{ inputs\.app-role-to-assume == '' && inputs\.secrets-map \|\| inputs\.app-secrets-map \}\}\n/.test(step);
@@ -129,7 +131,7 @@ export function taskViolations(job) {
   const violations = [];
   if (!loads.length) return violations;
   if (!job.includes(`\n    environment:\n      ${TASK_ENV}\n`)) violations.push('does not run in task-environment with the task role');
-  if (/inputs\.app-role-to-assume \|\||inputs\.app-secrets-(?:id|map)/.test(job)) violations.push('reads the App keys secret or role');
+  if (/role-to-assume: \$\{\{ inputs\.app-role-to-assume|inputs\.app-role-to-assume \|\||inputs\.app-secrets-(?:id|map)/.test(job)) violations.push('reads the App keys secret or role');
   for (const step of loads) if (!isTaskLoad(step)) violations.push(`loads the task App key from another secret or with other keys: ${label(step)}`);
   const check = steps.findIndex((step) => step.startsWith(TASK_CHECK));
   const first = steps.findIndex((step) => step.includes('actions/aws-secrets@') || runsUntrusted(step));
@@ -149,10 +151,10 @@ export function splitViolations(job, { publishJobs = true } = {}) {
   const violations = [];
   if (runsUntrusted(job)) {
     if (isPublishJob(job)) violations.push('runs the agent, a checkout, or an install or setup command in publish-environment');
-    if (/inputs\.app-role-to-assume \|\||inputs\.app-secrets-(?:id|map)/.test(job)) violations.push('reads the App keys secret or role');
+    if (/role-to-assume: \$\{\{ inputs\.app-role-to-assume|inputs\.app-role-to-assume \|\||inputs\.app-secrets-(?:id|map)/.test(job)) violations.push('reads the App keys secret or role');
     for (const step of appKeyLoads(job)) {
       if (isTaskLoad(step)) continue;
-      if (!step.includes(`${LEGACY} }}`)) violations.push(`loads an App key from AWS with app-role-to-assume: ${label(step)}`);
+      violations.push(`loads an App key from AWS: ${label(step)}`);
     }
     for (const step of stepsOf(job).filter((item) => /\$(INSTALL|SETUP)_COMMAND"/.test(item))) {
       for (const line of step.split('\n').filter((item) => /bash -euo pipefail -c "\$(INSTALL|SETUP)_COMMAND"/.test(item))) {
@@ -195,7 +197,7 @@ describe('aws-secrets wiring', () => {
       });
 
       if (SPLIT.includes(name) || SWITCH_ONLY.includes(name)) {
-        it('declares the App role inputs with defaults that keep the single role', () => {
+        it('declares the App role inputs with empty defaults', () => {
           for (const input of SPLIT.includes(name) ? APP_INPUTS : ['app-role-to-assume']) {
             const value = input === 'publish-environment' ? 'ai-publish' : '""';
             assert.match(text, new RegExp(`\\n {6}${input}:\\n(?: {8}.*\\n)*? {8}type: string\\n {8}default: ${value}\\n`));
@@ -219,13 +221,12 @@ describe('aws-secrets wiring', () => {
             assert.equal(holders.length, 1);
             assert.ok(runsUntrusted(holders[0].text), 'the job that holds the task App key is the agent job');
             assert.deepEqual(taskViolations(holders[0].text), []);
-            assert.match(holders[0].text, /name: Warn about the App key from a GitHub secret\n {8}if: \$\{\{ inputs\.task-role-to-assume == '' \}\}/);
           });
         }
 
-        it('warns that a single role is deprecated wherever a job with the agent can still load an App key', () => {
-          for (const job of jobs(text).filter((item) => runsUntrusted(item.text) && appKeyLoads(item.text).length)) {
-            assert.match(job.text, /name: Warn about the single AWS role\n {8}if: \$\{\{ inputs\.aws-role-to-assume != '' && inputs\.app-role-to-assume == '' \}\}\n {8}run: echo "::warning::/, job.name);
+        it('reads an App key in an agent job only as a GitHub secret, never from the AWS environment', () => {
+          for (const job of jobs(text).filter((item) => runsUntrusted(item.text))) {
+            assert.doesNotMatch(job.text, /env\.(?!TASK_)[A-Z]+_APP_PRIVATE_KEY/, job.name);
           }
         });
       }
@@ -270,11 +271,10 @@ describe('aws-secrets wiring', () => {
               continue;
             }
             if (isPublishJob(job.text)) {
-              // The App keys secret with app-role-to-assume, the single secret without it.
-              assert.ok(step.includes(`${APP_COND} }}`) || step.includes(`(${APP_COND}) }}`), `runs only with both inputs of a role: ${step.split('\n')[1]}`);
-              assert.match(step, /\n {10}role-to-assume: \$\{\{ inputs\.app-role-to-assume \|\| inputs\.aws-role-to-assume \}\}\n/);
-              assert.match(step, /\n {10}secret-id: \$\{\{ inputs\.app-role-to-assume == '' && inputs\.secrets-id \|\| inputs\.app-secrets-id \}\}\n/);
-              assert.match(step, /\n {10}map: \$\{\{ inputs\.app-role-to-assume == '' && inputs\.secrets-map \|\| inputs\.app-secrets-map \}\}\n/, `passes the matching map: ${step.split('\n')[1]}`);
+              assert.ok(step.includes(`${APP_COND} }}`) && !step.includes("inputs.app-role-to-assume == ''"), `runs only with both inputs of a role: ${step.split('\n')[1]}`);
+              assert.match(step, /\n {10}role-to-assume: \$\{\{ inputs\.app-role-to-assume \}\}\n/);
+              assert.match(step, /\n {10}secret-id: \$\{\{ inputs\.app-secrets-id \}\}\n/);
+              assert.match(step, /\n {10}map: \$\{\{ inputs\.app-secrets-map \}\}\n/, `passes the matching map: ${step.split('\n')[1]}`);
             } else {
               assert.ok(step.includes(`${COND} }}`), `runs only with both inputs: ${step.split('\n')[1]}`);
               assert.match(step, /\n {10}role-to-assume: \$\{\{ inputs\.aws-role-to-assume \}\}\n/);
@@ -285,7 +285,7 @@ describe('aws-secrets wiring', () => {
 
         it(`${job.name} falls back to the exported variable for every secret`, () => {
           for (const match of job.text.matchAll(/(?<![\w.])secrets\.([A-Z0-9_]+)(.{0,60})/g)) {
-            if (UNTOUCHED.has(match[1])) continue;
+            if (UNTOUCHED.has(match[1]) || REFUSES.includes(name) && runsUntrusted(job.text) && match[1].endsWith('_APP_PRIVATE_KEY')) continue;
             assert.ok(match[2].startsWith(` || env.${match[1]}`), `${match[0]}`);
           }
         });
@@ -451,12 +451,9 @@ describe('split violations', () => {
   const appLoad = (cond) => `      - name: Load secrets from AWS\n        if: \${{ ${cond} }}\n        uses: fbrissi/github-actions/actions/aws-secrets@v4\n        with:\n          keys: AGENT_APP_PRIVATE_KEY\n`;
   const harness = '      - name: Run\n        uses: fbrissi/github-actions/actions/ai-harness@v4\n';
 
-  it('accepts an App key the agent job loads only without app-role-to-assume', () => {
-    assert.deepEqual(splitViolations(agentJob(appLoad(LEGACY) + harness)), []);
-  });
-
   it('refuses an App key in reach of the agent, the App role there, and an agent or checkout in a publish job', () => {
-    assert.match(splitViolations(agentJob(appLoad(COND) + harness))[0], /loads an App key from AWS with app-role-to-assume/);
+    for (const cond of [COND, `inputs.app-role-to-assume == '' && ${COND}`]) assert.match(splitViolations(agentJob(appLoad(cond) + harness))[0], /loads an App key from AWS/);
+    assert.match(splitViolations(agentJob(`${harness}        with:\n          role-to-assume: \${{ inputs.app-role-to-assume }}\n`))[0], /reads the App keys secret or role/);
     assert.match(splitViolations(agentJob(`${harness}        with:\n          role: \${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}\n`))[0], /reads the App keys secret or role/);
     const publish = `\n  publish:\n    environment:\n      ${PUBLISH_ENV}\n    steps:\n${ENV_CHECK}      - uses: actions/checkout@v7\n`;
     assert.match(splitViolations(publish)[0], /in publish-environment/);

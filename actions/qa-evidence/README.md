@@ -63,6 +63,6 @@ needs read access to the repository.
 | `result` | `""` | QA verdict (`approved`, `changes-required`), shown in the comment. |
 | `check-name` | `AI QA` | QA check run name, shown in the comment. |
 
-Outputs: `count`, the number of files that passed validation (`attached` is a deprecated alias), and `artifact-url`,
+Outputs: `count`, the number of files that passed validation, and `artifact-url`,
 empty when none did. The action
 fails when the upload or the pull request comment fails. Run the tests with `node --test actions/qa-evidence/*.test.mjs`.
