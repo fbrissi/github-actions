@@ -1,0 +1,94 @@
+name: Review Scope
+description: >-
+  Decide, with no AI involved, which files of a pull request must be reviewed: list them from the local git diff,
+  exclude what needs no review with a reason for each file, and split the rest into parts by directory.
+author: Filipe Bojikian Rissi
+
+inputs:
+  working-directory:
+    description: Full-history clone with the base and head commits. The script reads git objects only, never the checked-out files.
+    required: false
+    default: ${{ github.workspace }}
+  base-sha:
+    description: Commit of the base branch the pull request targets. Exclusion rules are read from it.
+    required: true
+  head-sha:
+    description: Head commit to review.
+    required: true
+  config-path:
+    description: Project configuration (JSON) at the base commit, relative to the repository root. A missing file means the defaults.
+    required: false
+    default: .github/review-scope.json
+  previous-review-path:
+    description: File outside the clone with the record of the last complete review of this pull request. Empty reviews everything.
+    required: false
+    default: ""
+  source-reviews-path:
+    description: File outside the clone with the reviews of every pull request merged into a release pull request. Empty excludes nothing for that reason.
+    required: false
+    default: ""
+  max-lines:
+    description: About how many changed lines one part holds. Empty uses the configuration, then `800`.
+    required: false
+    default: ""
+  max-files:
+    description: How many files one part holds. Empty uses the configuration, then `20`.
+    required: false
+    default: ""
+  max-parts:
+    description: Above this number of parts, `over-limit` is `true` and a person must decide. Empty uses the configuration, then `10`.
+    required: false
+    default: ""
+  output-directory:
+    description: Directory outside the clone for `scope.json` and `record.json`. Empty uses `review-scope` in the runner's temporary directory.
+    required: false
+    default: ""
+
+outputs:
+  scope-path:
+    description: Path of the scope (JSON).
+    value: ${{ steps.scope.outputs.scope-path }}
+  record-path:
+    description: Path of the review record (JSON), with `complete` set to `false`.
+    value: ${{ steps.scope.outputs.record-path }}
+  file-count:
+    description: Number of files to review.
+    value: ${{ steps.scope.outputs.file-count }}
+  excluded-count:
+    description: Number of excluded files.
+    value: ${{ steps.scope.outputs.excluded-count }}
+  part-count:
+    description: Number of parts.
+    value: ${{ steps.scope.outputs.part-count }}
+  part-ids:
+    description: JSON array of the part ids, for a job matrix.
+    value: ${{ steps.scope.outputs.part-ids }}
+  over-limit:
+    description: "`true` when there are more parts than `max-parts`."
+    value: ${{ steps.scope.outputs.over-limit }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 24
+    - name: Build the review scope
+      id: scope
+      shell: bash
+      env:
+        REVIEW_SCOPE_DIRECTORY: ${{ inputs.working-directory }}
+        REVIEW_SCOPE_BASE_SHA: ${{ inputs.base-sha }}
+        REVIEW_SCOPE_HEAD_SHA: ${{ inputs.head-sha }}
+        REVIEW_SCOPE_CONFIG_PATH: ${{ inputs.config-path }}
+        REVIEW_SCOPE_PREVIOUS_REVIEW_PATH: ${{ inputs.previous-review-path }}
+        REVIEW_SCOPE_SOURCE_REVIEWS_PATH: ${{ inputs.source-reviews-path }}
+        REVIEW_SCOPE_MAX_LINES: ${{ inputs.max-lines }}
+        REVIEW_SCOPE_MAX_FILES: ${{ inputs.max-files }}
+        REVIEW_SCOPE_MAX_PARTS: ${{ inputs.max-parts }}
+        REVIEW_SCOPE_OUTPUT_DIRECTORY: ${{ inputs.output-directory }}
+      run: node "$GITHUB_ACTION_PATH/main.mjs"
+
+branding:
+  icon: list
+  color: blue
