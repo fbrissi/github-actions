@@ -10,5 +10,10 @@ updates:
       github-actions:
         patterns:
           - "*"
+    # The workflows here run this repository's own actions and workflows by their major tag. A new major is moved to by
+    # the pull request that releases it, never by Dependabot.
+    ignore:
+      - dependency-name: fbrissi/github-actions*
+        update-types: [version-update:semver-major]
     commit-message:
       prefix: chore
