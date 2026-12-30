@@ -341,6 +341,20 @@ jobs:
           merge-workflow: ${{ inputs.merge-workflow }}
           escalation-label: ${{ inputs.escalation-label }}
           check-name: ${{ inputs.check-name }}
+          decision-file: ${{ vars.AI_REVIEW_OBSERVE == 'true' && format('{0}/pr-gate-decision.json', runner.temp) || '' }}
+
+      # Opt-in with the AI_REVIEW_OBSERVE variable (docs/workflows/review-observation.md): records, and never acts. The
+      # decision above is already made, and a failure here changes nothing.
+      - name: Record what v4 would decide
+        if: ${{ vars.AI_REVIEW_OBSERVE == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: fbrissi/github-actions/actions/review-observe@v3
+        with:
+          command: gate
+          decision-file: ${{ format('{0}/pr-gate-decision.json', runner.temp) }}
+          review-workflow: ${{ vars.AI_REVIEW_OBSERVE_WORKFLOW }}
+          review-check-name: ${{ vars.AI_REVIEW_OBSERVE_CHECK_NAME }}
 
   # Past `max-rounds`, a head that is clean (checks, code review, and QA) is decided instead of escalated.
   merge:
@@ -984,6 +998,20 @@ jobs:
           start-sha: ${{ steps.git.outputs.start_sha }}
           outcome: ${{ steps.fix.outcome }}
 
+      # Opt-in with the AI_REVIEW_OBSERVE variable (docs/workflows/review-observation.md): records, and never acts.
+      - name: Record how the pass ended
+        if: ${{ !cancelled() && vars.AI_REVIEW_OBSERVE == 'true' && (steps.fix.outcome == 'success' || steps.fix.outcome == 'failure') && inputs.app-role-to-assume == '' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: fbrissi/github-actions/actions/review-observe@v3
+        with:
+          command: fix
+          kind: ${{ needs.gate.outputs.kind }}
+          pr-number: ${{ needs.gate.outputs.pr_number }}
+          head-sha: ${{ steps.git.outputs.start_sha }}
+          outcome: ${{ steps.fix.outcome }}
+          output-file: ${{ steps.fix.outputs.output-file }}
+
       # A pass that ends `success` with no push leaves a red required check unexplained, and a pushless pass starts no
       # new checks or decision: say what is left, then the follow-up dispatches the merge decision, which decides or
       # hands the pull request off.
@@ -1140,6 +1168,20 @@ jobs:
           conflict-files: ${{ needs.fix.outputs.conflict_files }}
           start-sha: ${{ needs.prepare.outputs.start_sha }}
           outcome: ${{ needs.fix.outputs.agent_outcome == 'success' && steps.publish.outcome || 'failure' }}
+
+      # Opt-in with the AI_REVIEW_OBSERVE variable (docs/workflows/review-observation.md): records, and never acts.
+      - name: Record how the pass ended
+        if: ${{ !cancelled() && vars.AI_REVIEW_OBSERVE == 'true' && steps.files.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: fbrissi/github-actions/actions/review-observe@v3
+        with:
+          command: fix
+          kind: ${{ needs.gate.outputs.kind }}
+          pr-number: ${{ needs.gate.outputs.pr_number }}
+          head-sha: ${{ needs.prepare.outputs.start_sha }}
+          outcome: ${{ needs.fix.outputs.agent_outcome == 'success' && steps.publish.outcome || 'failure' }}
+          output-file: ${{ steps.files.outputs.output }}
 
       # A pass that ends `success` with no push leaves a red required check unexplained, and a pushless pass starts no
       # new checks or decision: say what is left, then the follow-up dispatches the merge decision, which decides or

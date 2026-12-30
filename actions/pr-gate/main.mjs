@@ -2,7 +2,7 @@
 // Deterministic gates and markers of the PR follow-up: whether pr-fix may run a pass or must escalate, whether a merge
 // decision may run, the bot comments that record each pass and decision, and the merge decision dispatch after a pass. Every GitHub call goes through the
 // injected client so the commands are testable.
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { canWrite } from '../ai-complement/main.mjs';
 import { createClient } from '../ai-delivery/github.mjs';
@@ -14,7 +14,7 @@ const NAMES = [
   'merge-check-name', 'output-file', 'qa-check-name', 'review-check-name', 'qa-workflow', 'review-workflow', 'base-ref',
   'infrastructure-steps', 'ignore-jobs', 'run-paths', 'skip-synced-from-default', 'human-approval-min-risk',
   'max-conflict-rounds', 'kind', 'conflict-files', 'max-rounds-hard', 'mode', 'quality-workflow', 'quality-check-name',
-  'dispatch-checks', 'retry-failed', 'max-attempts'
+  'dispatch-checks', 'retry-failed', 'max-attempts', 'decision-file'
 ];
 
 export const envName = (name) => `PR_GATE_${name.toUpperCase().replaceAll('-', '_')}`;
@@ -60,7 +60,7 @@ const skip = (reason) => ({ outputs: { action: 'skip' }, summary: [`skipped: ${r
 
 // Whether pr-fix may run on the pull request at all, and its fix rounds since the last escalation or `/ai-resume pr-fix`.
 // Shared by fix-gate and by merge-gate, which only waits for a queued fix pass the pull request could actually get.
-function fixStanding(ctx, pr, comments, prefixes) {
+export function fixStanding(ctx, pr, comments, prefixes) {
   const number = pr.number;
   const labels = pr.labels.map((label) => label.name);
   const optInLabel = ctx['opt-in-label'];
@@ -133,7 +133,7 @@ async function headIsClean(ctx, api, pr) {
 
 // Past `max-rounds`, an extra round needs a reason: the first one is the diagnostic round (it classifies why the pass
 // does not converge), later ones need progress. A finding that stays open in two rounds in a row stops them at once.
-function extraRound(progress, rounds, maxRounds, hard) {
+export function extraRound(progress, rounds, maxRounds, hard) {
   const last = progress.at(-1);
   const before = progress.at(-2);
   const same = (a, b) => a.toLowerCase() === b.toLowerCase();
@@ -372,7 +372,7 @@ const REVIEW_THREADS = `query($owner: String!, $repo: String!, $number: Int!, $c
   }
 }`;
 
-async function unresolvedThreads(api, repo, number) {
+export async function unresolvedThreads(api, repo, number) {
   const [owner, name] = repo.split('/');
   let unresolved = 0;
   let cursor = null;
@@ -453,7 +453,7 @@ const REPAIR_DISPATCHED = (head) => [
   `<!-- merge-decision conflicts-dispatched head=${head} -->`,
   `<!-- quality-failure dispatched head=${head} -->`
 ];
-async function repairRoute(ctx, pr, comments, kind = 'fix') {
+export async function repairRoute(ctx, pr, comments, kind = 'fix') {
   const workflow = ctx['fix-workflow'];
   if (!workflow) return 'handoff';
   if (!WORKFLOW_FILE.test(workflow)) throw new Error(`'fix-workflow' must be a workflow file name, got '${workflow}'.`);
@@ -471,7 +471,7 @@ async function repairRoute(ctx, pr, comments, kind = 'fix') {
 }
 
 // Runs started by review or check events (such as the feedback dispatcher) are not CI; their checks are ignored.
-const DISPATCHER_EVENTS = new Set(['pull_request_review', 'pull_request_review_comment', 'check_run', 'workflow_run']);
+export const DISPATCHER_EVENTS = new Set(['pull_request_review', 'pull_request_review_comment', 'check_run', 'workflow_run']);
 
 export async function mergeGate(ctx, api, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
   const { repo } = ctx;
@@ -692,7 +692,7 @@ export function reviewOutcome(review = {}, comments = [], { ignored = new Set(),
   return { outcome: 'fix', reason: 'the review asks for changes' };
 }
 
-const JOIN_MARKER = /<!-- quality-join (head=[0-9a-f]{40} review-check=\d+ qa-check=\d+ reviews=\d+) -->/;
+export const JOIN_MARKER = /<!-- quality-join (head=[0-9a-f]{40} review-check=\d+ qa-check=\d+ reviews=\d+) -->/;
 const RUN_ID = /\/actions\/runs\/(\d+)/;
 
 // The newest completed check run of that name on the head whose run is the given workflow, dispatched on the default
@@ -1513,7 +1513,19 @@ export async function main(env = process.env, api = null) {
     appendFileSync(env.GITHUB_OUTPUT, Object.entries(result.outputs).map(([key, value]) => `${key}=${value}\n`).join(''));
   }
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${result.summary.join('\n\n')}\n`);
+  recordDecision(ctx, result);
   return result;
+}
+
+// What `review-observe` compares with the v4 rules. Written last, and a failure to write it changes nothing.
+function recordDecision(ctx, { outputs, summary }) {
+  if (!ctx['decision-file']) return;
+  try {
+    const inputs = Object.fromEntries(NAMES.map((name) => [name, ctx[name]]));
+    writeFileSync(ctx['decision-file'], JSON.stringify({ command: ctx.command, inputs, outputs, summary }));
+  } catch (error) {
+    console.log(`The decision was not written for the observation (${error.code ?? error.name}).`);
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

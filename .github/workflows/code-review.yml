@@ -367,6 +367,9 @@ jobs:
     outputs:
       harness: ${{ steps.review.outputs.harness }}
       started_at: ${{ steps.review-start.outputs.started_at }}
+      # Empty without AI_REVIEW_OBSERVE; only the observation reads them.
+      observed_verdict: ${{ steps.observe.outputs.verdict }}
+      observed_causes: ${{ steps.observe.outputs.causes }}
     steps:
       # With app-role-to-assume, the apps role must trust an environment the agent's jobs never run in.
       - name: Check the publish environment
@@ -728,6 +731,7 @@ jobs:
           claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN }}
           github-token: ${{ steps.app-token.outputs.token || github.token }}
           github-outbox: ${{ steps.outbox.outputs.dir }}
+          usage-file: ${{ vars.AI_REVIEW_OBSERVE == 'true' && format('{0}/ai-harness-usage.json', runner.temp) || '' }}
 
       - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
@@ -784,6 +788,24 @@ jobs:
             echo "The ${HARNESS} harness did not publish a GitHub review for the current commit." >&2
             exit 1
           fi
+
+      # Opt-in with the AI_REVIEW_OBSERVE variable (docs/workflows/review-observation.md): records, and never acts.
+      - name: Record the agent run
+        id: observe
+        if: ${{ !cancelled() && vars.AI_REVIEW_OBSERVE == 'true' && (steps.review.outcome == 'success' || steps.review.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: fbrissi/github-actions/actions/review-observe@v3
+        with:
+          command: agent
+          role: review
+          pr-number: ${{ needs.start-review.outputs.pr_number }}
+          head-sha: ${{ needs.start-review.outputs.head_sha }}
+          base-sha: ${{ needs.start-review.outputs.base_sha }}
+          harness: ${{ inputs.harness || vars.AI_HARNESS || 'claude' }}
+          outcome: ${{ steps.review.outcome }}
+          output-file: ${{ steps.review.outputs.output-file }}
+          usage-file: ${{ format('{0}/ai-harness-usage.json', runner.temp) }}
 
   # The jobs from here to consolidate-review run only with review-in-parts. This one never runs the
   # agent or pull request code: it holds the App key, which signed the record of the last complete review.
@@ -1152,6 +1174,7 @@ jobs:
           github-token: ${{ github.token }}
           github-outbox: ${{ needs.scope.outputs.mode == 'single' && format('{0}/ai-outbox', runner.temp) || '' }}
           opened-files: "true"
+          usage-file: ${{ vars.AI_REVIEW_OBSERVE == 'true' && format('{0}/ai-harness-usage.json', runner.temp) || '' }}
 
       - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
@@ -1183,6 +1206,23 @@ jobs:
           artifact: code-review-part-${{ github.run_id }}-${{ github.run_attempt }}
           outbox: ${{ runner.temp }}/ai-outbox
           files: ${{ steps.review.outputs.output-file }}
+
+      - name: Record the agent run
+        if: ${{ !cancelled() && vars.AI_REVIEW_OBSERVE == 'true' && (steps.review.outcome == 'success' || steps.review.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: fbrissi/github-actions/actions/review-observe@v3
+        with:
+          command: agent
+          role: part
+          part: ${{ matrix.part }}
+          pr-number: ${{ needs.start-review.outputs.pr_number }}
+          head-sha: ${{ needs.start-review.outputs.head_sha }}
+          base-sha: ${{ needs.start-review.outputs.base_sha }}
+          harness: ${{ inputs.harness || vars.AI_HARNESS || 'claude' }}
+          outcome: ${{ steps.review.outcome }}
+          output-file: ${{ steps.review.outputs.output-file }}
+          usage-file: ${{ format('{0}/ai-harness-usage.json', runner.temp) }}
 
   # A script, in a job no agent ran in, compares the results with the scope.
   check-coverage:
@@ -1301,6 +1341,7 @@ jobs:
           claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN }}
           github-token: ${{ github.token }}
           opened-files: "true"
+          usage-file: ${{ vars.AI_REVIEW_OBSERVE == 'true' && format('{0}/ai-harness-usage.json', runner.temp) || '' }}
 
       - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
@@ -1322,6 +1363,23 @@ jobs:
           result-file: ${{ steps.prepare.outputs.result-file }}
           output-file: ${{ steps.review.outputs.output-file }}
           opened-files-file: ${{ steps.review.outputs.opened-files-file }}
+
+      - name: Record the agent run
+        if: ${{ !cancelled() && vars.AI_REVIEW_OBSERVE == 'true' && (steps.review.outcome == 'success' || steps.review.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: fbrissi/github-actions/actions/review-observe@v3
+        with:
+          command: agent
+          role: missing
+          part: missing
+          pr-number: ${{ needs.start-review.outputs.pr_number }}
+          head-sha: ${{ needs.start-review.outputs.head_sha }}
+          base-sha: ${{ needs.start-review.outputs.base_sha }}
+          harness: ${{ inputs.harness || vars.AI_HARNESS || 'claude' }}
+          outcome: ${{ steps.review.outcome }}
+          output-file: ${{ steps.review.outputs.output-file }}
+          usage-file: ${{ format('{0}/ai-harness-usage.json', runner.temp) }}
 
   consolidate-review:
     name: Conclude Code Review
@@ -1415,6 +1473,7 @@ jobs:
           claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_OAUTH_TOKEN }}
           github-token: ${{ github.token }}
           github-outbox: ${{ runner.temp }}/ai-outbox
+          usage-file: ${{ vars.AI_REVIEW_OBSERVE == 'true' && format('{0}/ai-harness-usage.json', runner.temp) || '' }}
 
       - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
@@ -1435,6 +1494,22 @@ jobs:
           outbox: ${{ runner.temp }}/ai-outbox
           files: ${{ steps.review.outputs.output-file }}
 
+      - name: Record the agent run
+        if: ${{ !cancelled() && vars.AI_REVIEW_OBSERVE == 'true' && (steps.review.outcome == 'success' || steps.review.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: fbrissi/github-actions/actions/review-observe@v3
+        with:
+          command: agent
+          role: consolidate
+          pr-number: ${{ needs.start-review.outputs.pr_number }}
+          head-sha: ${{ needs.start-review.outputs.head_sha }}
+          base-sha: ${{ needs.start-review.outputs.base_sha }}
+          harness: ${{ inputs.harness || vars.AI_HARNESS || 'claude' }}
+          outcome: ${{ steps.review.outcome }}
+          output-file: ${{ steps.review.outputs.output-file }}
+          usage-file: ${{ format('{0}/ai-harness-usage.json', runner.temp) }}
+
   # With app-role-to-assume: the only job that reads the App key for the review. It never checks out or runs the pull
   # request or the agent: it validates the review the agent queued and publishes it on the reviewed head.
   publish-review:
@@ -1454,6 +1529,8 @@ jobs:
       stale: ${{ steps.conclude.outputs.stale == 'true' || steps.moved.outputs.stale == 'true' }}
       verdict: ${{ steps.conclude.outputs.verdict }}
       record: ${{ steps.conclude.outputs.record }}
+      observed_causes: ${{ steps.observe.outputs.causes }}
+      observed_coverage: ${{ steps.observe.outputs.coverage }}
     environment:
       name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || inputs.app-role-to-assume == '' && inputs.environment || '' }}
     steps:
@@ -1587,6 +1664,16 @@ jobs:
             exit 1
           fi
 
+      - name: Record the coverage of the parts
+        id: observe
+        if: ${{ !cancelled() && vars.AI_REVIEW_OBSERVE == 'true' && steps.conclude.outputs.verdict != '' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: fbrissi/github-actions/actions/review-observe@v3
+        with:
+          command: coverage
+          prefix: ${{ needs.scope.outputs.prefix }}
+
   finish-review:
     name: Finish Code Review
     needs: [start-review, review, scope, check-coverage, consolidate-review, publish-review]
@@ -1684,3 +1771,23 @@ jobs:
             ${{ env.REVIEW_PERSON || 'The code review of this commit failed before it finished (a harness, model, or API error; see the run linked
             below), so the review and QA cannot be joined. Fix the cause if it is not transient, then resume to review
             again.' }}
+
+      # After the check run is complete, so the observation never delays it.
+      - name: Record the review
+        if: ${{ !cancelled() && vars.AI_REVIEW_OBSERVE == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: fbrissi/github-actions/actions/review-observe@v3
+        with:
+          command: review
+          pr-number: ${{ needs.start-review.outputs.pr_number }}
+          head-sha: ${{ needs.start-review.outputs.head_sha }}
+          result: ${{ env.REVIEW_RESULT }}
+          stale: ${{ env.REVIEW_STALE }}
+          verdict: ${{ needs.publish-review.outputs.verdict || needs.review.outputs.observed_verdict }}
+          causes: ${{ needs.publish-review.outputs.observed_causes || needs.review.outputs.observed_causes }}
+          coverage: ${{ needs.publish-review.outputs.observed_coverage }}
+          in-parts: ${{ inputs.review-in-parts }}
+          mode: ${{ needs.scope.outputs.mode }}
+          parts: ${{ needs.scope.outputs.parts }}
+          started-at: ${{ needs.review.outputs.started_at || needs.scope.outputs.started_at }}
