@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { envName } from '../pr-gate/main.mjs';
 import { HEAD, OLD, REPO, round, withGitHub, world } from './github.fixture.mjs';
 import { coverageCauses, partialCauses, readVerdictLine, supervise } from './main.mjs';
+import { SECOND_PASS } from '../review-parts/results.mjs';
 import { clean, fixArtifact } from './records.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -140,6 +141,29 @@ it('reads why a review in parts is partial from the results conclude read', asyn
   assert.equal(record, null);
 });
 
+it('counts the files of a review in parts that were not seen being opened, without their paths', async () => {
+  const scope = { files: ['a', 'b', 'c', 'd'].map((path) => ({ path, status: path === 'd' ? 'deleted' : 'modified' })), parts: [{ id: '1', files: ['a', 'b'], lines: 1 }, { id: '2', files: ['c', 'd'], lines: 1 }] };
+  const put = (id, files, opened) => {
+    const part = join(dir, 'review-parts/parts', `result-${id}`);
+    mkdirSync(part, { recursive: true });
+    writeFileSync(join(part, 'status.json'), JSON.stringify({ schema: 1, part: id, outcome: 'success' }));
+    writeFileSync(join(part, 'result.json'), JSON.stringify({ schema: 1, part: id, filesReviewed: files, findings: [], notConfirmed: [], failure: null }));
+    writeFileSync(join(part, 'opened-files.json'), JSON.stringify({ schema: 1, available: opened !== null, files: opened ?? [] }));
+  };
+  const counts = async () => JSON.parse((await observe({ COMMAND: 'coverage', PREFIX: 'result-' })).outputs.coverage);
+  mkdirSync(join(dir, 'review-parts/scope'), { recursive: true });
+  file('review-parts/scope/scope.json', JSON.stringify(scope));
+  put('1', ['a', 'b'], ['a']);
+  put('2', ['c', 'd'], []);
+  assert.deepEqual(await counts(), { files: 4, unopenedFirst: 2, unopenedSecond: 2, lists: 'all', secondPass: 'no-list' });
+  put(SECOND_PASS, ['b', 'c'], ['b']);
+  assert.deepEqual(await counts(), { files: 4, unopenedFirst: 2, unopenedSecond: 1, lists: 'all', secondPass: 'list' });
+  put('2', ['c', 'd'], null);
+  assert.equal((await counts()).lists, 'some');
+  put('1', ['a', 'b'], ['a', 'b']);
+  assert.deepEqual(await counts(), { files: 4, unopenedFirst: 0, unopenedSecond: 0, lists: 'some', secondPass: 'not-needed' });
+});
+
 describe('the records of a review and of a fix pass', () => {
   const review = { COMMAND: 'review', PR_NUMBER: '7', HEAD_SHA: HEAD, RESULT: 'success', IN_PARTS: 'false' };
 
@@ -158,7 +182,10 @@ describe('the records of a review and of a fix pass', () => {
 
   it('counts the parts of a review in parts', async () => {
     const { record } = await observe({ ...review, IN_PARTS: 'true', MODE: 'parts', PARTS: '["1","2","3"]', VERDICT: 'approve' });
-    assert.deepEqual([record.mode, record.parts, record.verdict], ['parts', 3, 'approve']);
+    assert.deepEqual([record.mode, record.parts, record.verdict, record.coverage], ['parts', 3, 'approve', null]);
+    const coverage = { files: 4, unopenedFirst: 2, unopenedSecond: 1, lists: 'all', secondPass: 'list' };
+    assert.deepEqual((await observe({ ...review, COVERAGE: JSON.stringify({ ...coverage, path: SECRET }) })).record.coverage, coverage);
+    assert.equal((await observe({ ...review, COVERAGE: JSON.stringify({ ...coverage, files: SECRET }) })).record.coverage, null);
   });
 
   it('records the size, time, cost, and verdict of an agent, and none of its text', async () => {

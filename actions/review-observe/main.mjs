@@ -7,9 +7,9 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createClient } from '../ai-delivery/github.mjs';
 import { settleReport } from '../pr-gate/review-verdict.mjs';
-import { coverage } from '../review-parts/results.mjs';
+import { SECOND_PASS, coverage, partsOf, readResult } from '../review-parts/results.mjs';
 import { observeGate, v3Decision } from './decide.mjs';
-import { PREFIX, VERDICTS, clean, fixArtifact, fixSuffix } from './records.mjs';
+import { PREFIX, VERDICTS, clean, isCoverage, fixArtifact, fixSuffix } from './records.mjs';
 
 const LIMIT_MS = 20_000;
 const SHA = /^[0-9a-f]{40}$/;
@@ -21,13 +21,14 @@ const read = (file) => {
     return '';
   }
 };
-const readJson = (file) => {
+const parseJson = (text) => {
   try {
-    return JSON.parse(readFileSync(file, 'utf8'));
+    return JSON.parse(text);
   } catch {
     return null;
   }
 };
+const readJson = (file) => parseJson(read(file));
 const now = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 const secondsSince = (start) => (Number.isNaN(Date.parse(start)) ? null : Math.max(0, Math.round((Date.now() - Date.parse(start)) / 1000)));
 
@@ -58,6 +59,20 @@ export function coverageCauses({ missing, invalid, results }) {
   const causes = invalid.map(({ reason }) => words[reason] ?? 'invalid-result');
   if (results.some((result) => result.failure !== null)) causes.push('failure-reported');
   return [...new Set(causes.length > 0 ? causes : ['files-not-reviewed'])];
+}
+
+// How many files the results declare as reviewed that the harness did not see the agent open, after each pass.
+export function coverageCounts(scope, root, prefix, covered) {
+  const again = new Set(covered.secondPass);
+  const first = partsOf(scope).map((part) => ({ part, ...readResult(root, prefix, part.id, part.files) })).filter(({ result }) => result);
+  const listed = first.filter(({ opened }) => opened).length;
+  return {
+    files: scope.files.length,
+    unopenedFirst: first.flatMap(({ part, result }) => part.files.filter((path) => again.has(path) && result.filesReviewed.includes(path))).length,
+    unopenedSecond: covered.unopened.length,
+    lists: listed === 0 ? 'none' : listed === first.length ? 'all' : 'some',
+    secondPass: again.size === 0 ? 'not-needed' : readResult(root, prefix, SECOND_PASS, covered.secondPass).opened ? 'list' : 'no-list'
+  };
 }
 
 // Changed files and lines between the two commits, or null. The checkout belongs to a pull request: no command its
@@ -94,21 +109,24 @@ const COMMANDS = {
 
   coverage(env) {
     const root = join(env.RUNNER_TEMP, 'review-parts');
-    const covered = coverage(JSON.parse(readFileSync(join(root, 'scope', 'scope.json'), 'utf8')), join(root, 'parts'), env.PREFIX);
-    return { outputs: { causes: coverageCauses(covered).join(' ') } };
+    const scope = JSON.parse(readFileSync(join(root, 'scope', 'scope.json'), 'utf8'));
+    const covered = coverage(scope, join(root, 'parts'), env.PREFIX);
+    return { outputs: { causes: coverageCauses(covered).join(' '), coverage: JSON.stringify(coverageCounts(scope, join(root, 'parts'), env.PREFIX, covered)) } };
   },
 
   review(env) {
     const result = env.STALE === 'true' ? 'stale' : env.RESULT === 'success' ? 'success' : 'failure';
     const said = VERDICTS.includes(env.VERDICT) ? env.VERDICT : '';
     const planned = env.PARTS ? JSON.parse(env.PARTS).length : 1;
+    const counts = parseJson(env.COVERAGE);
     const mode = env.IN_PARTS === 'true' ? env.MODE || 'unknown' : 'whole';
     const causes = (env.CAUSES ?? '').split(' ').filter(Boolean);
     const record = {
       kind: 'review', pr: Number(env.PR_NUMBER), head: env.HEAD_SHA, result, mode, parts: planned,
       verdict: result === 'success' ? said || 'missing' : 'none',
       causes: mode === 'person' ? [planned > 1 ? 'over-limit' : 'nothing-to-review'] : causes.length > 0 ? causes : said === 'partial' ? ['unknown'] : [],
-      seconds: secondsSince(env.STARTED_AT)
+      seconds: secondsSince(env.STARTED_AT),
+      coverage: isCoverage(counts) ? counts : null
     };
     // The artifact v4 trusts as the proof of a verdict, with the name it gives it.
     const proof = record.verdict === 'missing' || record.verdict === 'none' ? '' : `code-review-verdict-${record.pr}-${record.head}-${env.GITHUB_RUN_ATTEMPT}-${record.verdict}`;

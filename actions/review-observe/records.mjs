@@ -18,6 +18,9 @@ const V3 = { decision: oneOf(...NEXT) };
 const V4 = { decision: oneOf(...NEXT, 'unknown'), code };
 const TOKENS = { input: count, output: count, cacheRead: count, cacheWrite: count };
 const SIZE = { files: count, additions: count, deletions: count };
+// Files of a review in parts. `lists`: whether the harness listed the opened files of all, some, or none of the parts;
+// `secondPass`: whether one was needed, and whether it had such a list. Without a list, a count of 0 says nothing.
+const COVERAGE = { files: count, unopenedFirst: count, unopenedSecond: count, lists: oneOf('all', 'some', 'none'), secondPass: oneOf('not-needed', 'list', 'no-list') };
 const COMMON = {
   schema: (value) => value === 1,
   kind: oneOf('gate', 'agent', 'review', 'fix'),
@@ -31,10 +34,12 @@ const KINDS = {
   // `verdict`: `missing` is a review that finished without a valid line, `none` no finished review, `unknown` not read.
   gate: { gate: oneOf('join', 'fix', 'merge'), v3: object(V3), v4: object(V4), verdict: oneOf(...VERDICTS, 'missing', 'none', 'unknown'), reviewRun: count, unread: codes },
   agent: { role: oneOf('review', 'part', 'missing', 'consolidate'), part: matches(/^[a-z0-9]{0,10}$/), outcome: oneOf('success', 'failure'), harness: oneOf('claude', 'opencode', 'unknown'), timedOut: orNull((value) => typeof value === 'boolean'), seconds: orNull(count), costUsd: orNull(amount), tokens: orNull(object(TOKENS)), size: orNull(object(SIZE)) },
-  review: { result: oneOf('success', 'failure', 'stale'), verdict: oneOf(...VERDICTS, 'missing', 'none'), mode: oneOf('whole', 'single', 'parts', 'person', 'unknown'), parts: count, causes: codes, seconds: orNull(count) },
+  review: { result: oneOf('success', 'failure', 'stale'), verdict: oneOf(...VERDICTS, 'missing', 'none'), mode: oneOf('whole', 'single', 'parts', 'person', 'unknown'), parts: count, causes: codes, seconds: orNull(count), coverage: orNull(object(COVERAGE)) },
   fix: { state: oneOf('settled', 'open', 'missing', 'invalid', 'failed'), findings: count }
 };
-const NESTED = { v3: V3, v4: V4, tokens: TOKENS, size: SIZE };
+const NESTED = { v3: V3, v4: V4, tokens: TOKENS, size: SIZE, coverage: COVERAGE };
+
+export const isCoverage = object(COVERAGE);
 
 // The record with only its known fields, or null when one of them is not valid.
 export function clean(record) {

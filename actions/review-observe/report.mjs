@@ -205,6 +205,20 @@ export function render(collected, { days }) {
   const costed = reviews.filter((review) => review.costUsd !== null);
   lines.push(costs.length > 0 ? `Known cost: ${dollars(sum(costs))} for ${costs.length} reviews of ${pulls(costed)} pull requests, ${dollars(sum(costs) / pulls(costed))} for each pull request. The harness estimates it at API prices.` : 'No review reported a cost.', '');
 
+  lines.push('## Files not seen being opened, in reviews in parts', '');
+  // Without the harness list of every part, no unopened file is not known from no list.
+  const inParts = finished.filter((review) => review.coverage);
+  const listed = inParts.filter((review) => review.coverage.lists === 'all');
+  const after = (group) => group.filter((review) => review.coverage.secondPass !== 'no-list');
+  const unopened = (group, key) => share(group.filter((review) => review.coverage[key] > 0).length, group.length);
+  lines.push(...table(['Changed lines', 'Reviews with a list', 'With an unopened file, first pass', 'With an unopened file, second pass', 'Files in scope', 'Unopened, first pass', 'Unopened, second pass'], [...SIZES.map(([name]) => name), 'unknown', 'all'].flatMap((name) => {
+    const group = listed.filter((review) => name === 'all' || sizeOf(review.size) === name);
+    if (group.length === 0) return [];
+    const files = (items, key) => sum(items.map((review) => review.coverage[key]));
+    return [[name, group.length, unopened(group, 'unopenedFirst'), unopened(after(group), 'unopenedSecond'), files(group, 'files'), files(group, 'unopenedFirst'), files(after(group), 'unopenedSecond')]];
+  })), '');
+  lines.push(`Unknown: ${finished.length - inParts.length} finished reviews have no counts (not in parts), ${inParts.length - listed.length} have no harness list for every part, and ${listed.length - after(listed).length} have none for the second pass only.`,
+    'An unopened file is a signal, not proof: the agent may have read it another way, for example in the diff or with a shell command.', '');
   lines.push('## Not read', '');
   const gaps = collected.flatMap(({ repo, error, unread, otherBranch }) => [
     ...(error ? [`- ${repo}: nothing could be read (${error}).`] : []),

@@ -1530,6 +1530,7 @@ jobs:
       verdict: ${{ steps.conclude.outputs.verdict }}
       record: ${{ steps.conclude.outputs.record }}
       observed_causes: ${{ steps.observe.outputs.causes }}
+      observed_coverage: ${{ steps.observe.outputs.coverage }}
     environment:
       name: ${{ inputs.app-role-to-assume != '' && inputs.publish-environment || inputs.app-role-to-assume == '' && inputs.environment || '' }}
     steps:
@@ -1663,9 +1664,9 @@ jobs:
             exit 1
           fi
 
-      - name: Record why the review is partial
+      - name: Record the coverage of the parts
         id: observe
-        if: ${{ !cancelled() && vars.AI_REVIEW_OBSERVE == 'true' && steps.conclude.outputs.verdict == 'partial' }}
+        if: ${{ !cancelled() && vars.AI_REVIEW_OBSERVE == 'true' && steps.conclude.outputs.verdict != '' }}
         continue-on-error: true
         timeout-minutes: 1
         uses: fbrissi/github-actions/actions/review-observe@v3
@@ -1785,6 +1786,7 @@ jobs:
           stale: ${{ env.REVIEW_STALE }}
           verdict: ${{ needs.publish-review.outputs.verdict || needs.review.outputs.observed_verdict }}
           causes: ${{ needs.publish-review.outputs.observed_causes || needs.review.outputs.observed_causes }}
+          coverage: ${{ needs.publish-review.outputs.observed_coverage }}
           in-parts: ${{ inputs.review-in-parts }}
           mode: ${{ needs.scope.outputs.mode }}
           parts: ${{ needs.scope.outputs.parts }}

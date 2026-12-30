@@ -28,7 +28,7 @@ and the records expire on their own.
 | Record | When | Content |
 |---|---|---|
 | Gate | The quality join, the PR Fix gate, or the merge gate decided | Pull request, commit, the v3 decision, the v4 decision and its code, the verdict, and the facts that could not be read |
-| Review | The code review ended | Result, verdict, causes of a partial or missing one, parts, and time |
+| Review | The code review ended | Result, verdict, causes of a partial or missing one, parts, and time. In parts also counts: files in scope, files declared as reviewed but not seen being opened after the first and after the second pass, and whether the harness listed the opened files |
 | Agent | An agent of the review ended | Time, cost, tokens, and the number of changed files and lines |
 | Fix | A fix pass ended | Whether it settled every finding, and how many it listed |
 
@@ -73,6 +73,9 @@ It only sends `GET` requests. `--json` prints the records behind the numbers.
   `verdict-not-uploaded-yet` is a gate that ran in the seconds between the end of the review and its record.
 - **Cost** is what the harness estimates at API prices, also when a claude.ai plan paid. With OpenCode only the
   agents that review a part report one. A review counts in the cost only when each of its agents reported one.
+- **Files not seen being opened** shows whether [review in parts](code-review.md#review-in-parts) stops an agent from
+  claiming files it did not open, by size of change. Such a file is a signal, not proof: the agent may have read it
+  another way, for example in the diff. Reviews not in parts, and those without the harness list, are unknown.
 - **Not read** lists what is missing from the numbers. Read it before the rest.
 
 Two limits of the comparison: each decision is compared on the state v3 led to, so what v4 would have done after a

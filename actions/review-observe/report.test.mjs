@@ -29,7 +29,7 @@ function zip(text, { stored = false } = {}) {
 }
 
 const common = (kind, run, extra) => ({ schema: 1, kind, pr: 7, head: HEAD, run, attempt: 1, at: '2026-01-10T00:00:00Z', ...extra });
-const review = (run, extra) => common('review', run, { result: 'success', verdict: 'approve', mode: 'whole', parts: 1, causes: [], seconds: 600, ...extra });
+const review = (run, extra) => common('review', run, { result: 'success', verdict: 'approve', mode: 'whole', parts: 1, causes: [], seconds: 600, coverage: null, ...extra });
 const agent = (run, extra) => common('agent', run, { role: 'review', part: '', outcome: 'success', harness: 'claude', timedOut: false, seconds: 500, costUsd: 1.5, tokens: null, size: { files: 1, additions: 100, deletions: 50 }, ...extra });
 const gate = (run, name, v3, v4, code, extra) => common('gate', run, { gate: name, v3: { decision: v3 }, v4: { decision: v4, code }, verdict: 'approve', reviewRun: 0, unread: [], ...extra });
 const data = (records, extra) => [{ repo: 'acme/app', records: records.map((record) => ({ repo: 'acme/app', ...record })), otherBranch: 0, unread: {}, error: null, ...extra }];
@@ -114,6 +114,20 @@ describe('the report', () => {
     assert.match(render(many(2), { days: 14 }), /BLOCKS: fewer than 2%/);
     assert.match(render(data([review(1)]), { days: 14 }), /PASS: fewer than 2%.*collect more/);
     assert.match(render(data([]), { days: 14 }), /NO DATA: fewer than 2%/);
+  });
+
+  it('shows the unopened files of reviews in parts by size, and counts the rest as unknown', () => {
+    const counts = (extra) => ({ files: 10, unopenedFirst: 0, unopenedSecond: 0, lists: 'all', secondPass: 'not-needed', ...extra });
+    const text = render(data([
+      review(1, { coverage: counts() }), agent(1),
+      review(2, { coverage: counts({ unopenedFirst: 3, unopenedSecond: 1, secondPass: 'list' }) }), agent(2),
+      review(3, { coverage: counts({ unopenedFirst: 2, unopenedSecond: 2, secondPass: 'no-list' }) }), agent(3),
+      review(4, { coverage: counts({ lists: 'none' }) }), agent(4),
+      review(5), agent(5)
+    ]), { days: 14 });
+    assert.match(text, /\| 101-400 \| 3 \| 2 of 3 \(66\.7%\) \| 1 of 2 \(50\.0%\) \| 30 \| 5 \| 1 \|/);
+    assert.match(text, /Unknown: 1 finished reviews have no counts \(not in parts\), 1 have no harness list for every part, and 1 have none for the second pass only/);
+    assert.match(text, /a signal, not proof/);
   });
 
   it('counts a rerun once, with the cost of both attempts', () => {

@@ -84,6 +84,10 @@ inputs:
     description: "`review`: the `causes` output of `agent` or `coverage`."
     required: false
     default: ""
+  coverage:
+    description: "`review`: the `coverage` output of `coverage`. Empty is recorded as unknown."
+    required: false
+    default: ""
   in-parts:
     description: "`review`: `true` with `review-in-parts`."
     required: false
@@ -108,6 +112,9 @@ outputs:
   causes:
     description: "`agent`, `coverage`: words that say why the review is partial or has no verdict."
     value: ${{ steps.run.outputs.causes }}
+  coverage:
+    description: "`coverage`: JSON counts of the files in scope and of those declared as reviewed but not seen being opened."
+    value: ${{ steps.run.outputs.coverage }}
 
 runs:
   using: composite
@@ -152,6 +159,7 @@ runs:
         STALE: ${{ inputs.stale }}
         VERDICT: ${{ inputs.verdict }}
         CAUSES: ${{ inputs.causes }}
+        COVERAGE: ${{ inputs.coverage }}
         IN_PARTS: ${{ inputs.in-parts }}
         MODE: ${{ inputs.mode }}
         PARTS: ${{ inputs.parts }}
