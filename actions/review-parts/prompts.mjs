@@ -35,7 +35,7 @@ export function buildPrompt({ agent, single, part, parts, pull, repo, directory,
       `Use the review-changes skill to review ${target} and publish the review on GitHub. The whole change is one part and you are its only reviewer, so you both review the part and conclude the review.`,
       scope,
       empty
-        ? 'The scope has no file to review, which is not an approval by itself. Check what the package changes in `dependencies` do to the code that uses them, the reasons in `excluded`, and the earlier findings that are still open, and conclude from that.'
+        ? 'The scope has no file to review, which is not an approval by itself. Check what the package changes in `dependencies` do to the code that uses them, that each `origin` is where that package should come from, the reasons in `excluded`, and the earlier findings that are still open, and conclude from that.'
         : `${assigned} ${reading}`,
       ...(release ? [together] : []),
       `${partResult(part, resultFile)} The workflow needs that file besides the review you publish.`,

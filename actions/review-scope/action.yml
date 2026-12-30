@@ -28,11 +28,11 @@ inputs:
     required: false
     default: ""
   max-lines:
-    description: About how many changed lines one part holds. Empty uses the configuration, then `800`.
+    description: About how many changed lines one part holds. Empty uses the configuration, then `3000`.
     required: false
     default: ""
   max-files:
-    description: How many files one part holds. Empty uses the configuration, then `20`.
+    description: How many files one part holds. Empty uses the configuration, then `100`.
     required: false
     default: ""
   max-parts:

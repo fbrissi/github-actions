@@ -329,20 +329,59 @@ const clean = (value) => {
   return text.length > 200 ? `${text.slice(0, 200)}... (${hash(value)})` : text;
 };
 
+// Where a version comes from: the scheme and host of each URL its lockfile entry names. A host alone says too little when
+// anybody can publish there, so a code host keeps the owner, and a URL that does not name the package keeps the start
+// of its path (a registry that serves `foo` from the address of `bar`).
+const CODE_HOST = /(?:^|\.|\/\/)(?:github|githubusercontent|gitlab|bitbucket|codeberg)\./;
+const squash = (text) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+export function originsOf(name, version, source) {
+  const origins = new Set();
+  const text = `${version}\n${source}`;
+  const own = squash(name.slice(name.lastIndexOf('/') + 1));
+  const add = (scheme, host, path) => {
+    const parts = path.split('/').filter((part) => part && part !== 'repos');
+    const at = `${scheme.toLowerCase()}://${host.slice(host.lastIndexOf('@') + 1).toLowerCase()}`;
+    if (CODE_HOST.test(host.toLowerCase())) origins.add([at, ...parts.slice(0, 1)].join('/'));
+    else origins.add(parts.length === 0 || squash(path).includes(own) ? at : [at, ...parts.slice(0, 2)].join('/'));
+  };
+  for (const [, scheme, host, path] of text.matchAll(/([a-z][a-z0-9+.-]*):\/\/([^/\s"'#?,)}\]\\]+)([^\s"'#?,)}\]\\]*)/gi)) add(scheme, host, path);
+  for (const [, host, path] of text.matchAll(/(?:^|[\s"'@])[\w.-]+@([\w-]+(?:\.[\w-]+)+):(?!\/\/)([^\s"'#?,)}\]\\]+)/g)) add('ssh', host, path);
+  // Yarn Berry: the entry of one name resolved to the package of another.
+  for (const [, real] of text.matchAll(/"(@?[^@"\s]+)@npm:/g)) if (real !== name) origins.add(`npm:${real}`);
+  return origins;
+}
+
 // The packages whose versions differ between two parsed lockfiles. `from` or `to` is null for a package or version that
 // was added or removed; a version kept with another URL, checksum, or revision is reported as `(source changed)`.
-export function dependencyChanges(before, after, lockfile) {
+// `origin` is where the new versions come from, or null when the lockfile does not say. `unknown` lists the changes
+// whose origin is new: one no package of the lockfile had or, on a code host, another owner than the package had. The
+// owner of a package that was not there is only reported: on a code host, almost every new package has a new one.
+export function compareLockfiles(before, after, lockfile) {
   const changes = [];
+  const unknown = [];
+  const originsIn = (name, versions) => new Set([...versions].flatMap(([version, source]) => [...originsOf(name, version, source)]));
+  const hostOf = (origin) => (CODE_HOST.test(origin) ? origin.split('/').slice(0, 3).join('/') : origin);
+  const known = new Set([...before].flatMap(([name, versions]) => [...originsIn(name, versions)].map(hostOf)));
+  const report = (name, from, to, versions) => {
+    const origins = originsIn(name, versions);
+    const own = originsIn(name, before.get(name) ?? new Map());
+    const change = { name: clean(name), from, to, origin: origins.size ? clean([...origins].sort(byText).join(', ')) : null, lockfile };
+    changes.push(change);
+    // A lockfile that did not exist, or named no origin, has nothing to compare with.
+    const isNew = (origin) => !own.has(origin) && (!known.has(hostOf(origin)) || (own.size > 0 && CODE_HOST.test(origin)));
+    if (known.size && [...origins].some(isNew)) unknown.push(change);
+  };
   for (const name of [...new Set([...before.keys(), ...after.keys()])].sort(byText)) {
     const old = before.get(name) ?? new Map();
     const now = after.get(name) ?? new Map();
     const removed = [...old.keys()].filter((version) => !now.has(version)).sort(byText);
     const added = [...now.keys()].filter((version) => !old.has(version)).sort(byText);
     const list = (versions) => (versions.length ? versions.map(clean).join(', ') : null);
-    if (removed.length || added.length) changes.push({ name: clean(name), from: list(removed), to: list(added), lockfile });
+    if (removed.length || added.length) report(name, list(removed), list(added), added.map((version) => [version, now.get(version)]));
     for (const version of [...now.keys()].filter((value) => old.has(value) && old.get(value) !== now.get(value)).sort(byText)) {
-      changes.push({ name: clean(name), from: clean(version), to: `${clean(version)} (source changed)`, lockfile });
+      report(name, clean(version), `${clean(version)} (source changed)`, [[version, now.get(version)]]);
     }
   }
-  return changes;
+  return { changes, unknown };
 }

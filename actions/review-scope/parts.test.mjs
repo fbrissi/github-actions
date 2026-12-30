@@ -58,7 +58,7 @@ describe('splitParts', () => {
 
 describe('packing', () => {
   // The fewest parts the totals allow.
-  const fewest = (input) => Math.max(Math.ceil(input.reduce((sum, file) => sum + file.additions, 0) / LIMITS.maxLines), Math.ceil(input.length / LIMITS.maxFiles));
+  const fewest = (input) => Math.max(Math.ceil(input.reduce((sum, file) => sum + file.additions, 0) / DEFAULT_LIMITS.maxLines), Math.ceil(input.length / DEFAULT_LIMITS.maxFiles));
   // `count` files over nested directories, each code file followed by its test: mostly small, some of a few hundred lines.
   const change = (count, lines) => {
     const sizes = Array.from({ length: count }, (_, index) => (index % 9 === 4 ? 40 : index % 4 === 1 ? 12 : (index * 7) % 5 + 1));
@@ -70,18 +70,24 @@ describe('packing', () => {
     })));
   };
 
-  for (const [count, lines] of [[22, 1050], [25, 1550], [30, 3900], [80, 4400], [100, 5200], [110, 5950]]) {
+  for (const [count, lines] of [[40, 3900], [120, 2500], [130, 6200], [250, 12000], [400, 17600], [550, 23800]]) {
     it(`stays close to the fewest parts for ${count} files and ${lines} lines, within the default limit`, () => {
       const input = change(count, lines);
       const parts = splitParts(input, DEFAULT_LIMITS);
       assert.ok(parts.length <= Math.ceil(fewest(input) * 1.25), `${parts.length} parts, ${fewest(input)} at least: ${parts.map((part) => `${part.lines}/${part.files.length}`).join(' ')}`);
       assert.ok(parts.length <= DEFAULT_LIMITS.maxParts);
-      assert.ok(parts.every((part) => part.lines <= LIMITS.maxLines && part.files.length <= LIMITS.maxFiles));
+      assert.ok(parts.every((part) => part.lines <= DEFAULT_LIMITS.maxLines && part.files.length <= DEFAULT_LIMITS.maxFiles));
       assert.deepEqual(parts.flatMap((part) => part.files).sort(), input.map((file) => file.path).sort());
       for (let pair = 0; pair < Math.floor(count / 2); pair += 1) assertTogether(parts, input[pair * 2].path, input[pair * 2 + 1].path);
-      parts.forEach((a, index) => parts.slice(index + 1).forEach((b) => assert.ok(a.lines + b.lines > LIMITS.maxLines || a.files.length + b.files.length > LIMITS.maxFiles, `parts ${a.id} and ${b.id} fit in one`)));
+      parts.forEach((a, index) => parts.slice(index + 1).forEach((b) => assert.ok(a.lines + b.lines > DEFAULT_LIMITS.maxLines || a.files.length + b.files.length > DEFAULT_LIMITS.maxFiles, `parts ${a.id} and ${b.id} fit in one`)));
     });
   }
+
+  it('keeps a change of up to 3000 lines and 100 files in one part', () => {
+    assert.equal(splitParts(change(100, 2900), DEFAULT_LIMITS).length, 1);
+    assert.ok(splitParts(change(101, 2900), DEFAULT_LIMITS).length > 1);
+    assert.ok(splitParts(change(100, 3300), DEFAULT_LIMITS).length > 1);
+  });
 
   it('joins the rest of a split directory with other directories', () => {
     const parts = split({ 'a/x/1.go': 700, 'a/x/2.go': 700, 'a/y.go': 20, 'b/1.go': 700, 'b/2.go': 30, 'b/3.go': 700, 'c.go': 40 });

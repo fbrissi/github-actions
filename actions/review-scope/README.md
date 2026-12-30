@@ -35,8 +35,8 @@ The runner needs git 2.41 or later, and the clone needs the full history with bo
 | `config-path` | no | `.github/review-scope.json` | Project configuration at the base commit. A missing file means the defaults. |
 | `previous-review-path` | no | | File outside the clone with the record of the last complete review. See [After a new push](#after-a-new-push). |
 | `source-reviews-path` | no | | File outside the clone with the reviews of the merged source pull requests. See [Release pull requests](#release-pull-requests). |
-| `max-lines` | no | configuration, then `800` | About how many changed lines one part holds. |
-| `max-files` | no | configuration, then `20` | How many files one part holds. |
+| `max-lines` | no | configuration, then `3000` | About how many changed lines one part holds. |
+| `max-files` | no | configuration, then `100` | How many files one part holds. |
 | `max-parts` | no | configuration, then `12` | Above it, `over-limit` is `true`. |
 | `output-directory` | no | `review-scope` in `RUNNER_TEMP` | Directory outside the clone for the two JSON files. |
 
@@ -59,7 +59,7 @@ The runner needs git 2.41 or later, and the clone needs the full history with bo
   "head": "<head>",
   "files": [{ "path": "src/new.js", "status": "renamed", "previousPath": "src/old.js", "additions": 3, "deletions": 1 }],
   "excluded": [{ "path": "yarn.lock", "reason": "lockfile: its package changes are in `dependencies`" }],
-  "dependencies": [{ "name": "left-pad", "from": "1.0.0", "to": "1.1.0", "lockfile": "yarn.lock" }],
+  "dependencies": [{ "name": "left-pad", "from": "1.0.0", "to": "1.1.0", "origin": "https://registry.npmjs.org", "lockfile": "yarn.lock" }],
   "parts": [{ "id": "1", "title": "src", "files": ["src/new.js"], "lines": 4 }],
   "overLimit": false
 }
@@ -77,9 +77,9 @@ The runner needs git 2.41 or later, and the clone needs the full history with bo
 
 | Reason | Rule |
 |---|---|
-| Lockfile | A known lockfile name whose packages could be read. Its version changes go to `dependencies`. |
+| Lockfile | A known lockfile name whose packages could be read and come from known origins. Its version changes go to `dependencies`. |
 | Project configuration | A pattern of `exclude`. |
-| Generated file | `linguist-generated` in `.gitattributes`, or a default pattern: `*.min.js`, `*.min.css`, `*.js.map`, `*.css.map`, `*.pb.go`, `*_pb2.py`, `*_pb2_grpc.py`, `*.g.dart`, `*.freezed.dart`. `-linguist-generated` turns a default pattern off. |
+| Generated file | `linguist-generated` in `.gitattributes`, or a source map (`*.js.map`, `*.css.map`), which `-linguist-generated` keeps in the review. Generated code, such as `*.min.js` or `*.pb.go`, is excluded only when the project says so: its name does not prove who wrote it. |
 | Binary file | An image, font, audio, video, or PDF extension, or the `binary` attribute, and the content is really binary on both sides. |
 | Approved in a source pull request | See [Release pull requests](#release-pull-requests). |
 | Unchanged since the last complete review | See [After a new push](#after-a-new-push). |
@@ -101,6 +101,13 @@ Versions are read from `package-lock.json`, `npm-shrinkwrap.json`, `composer.loc
 `to` is `null` for an added or removed version, and a version kept with another URL, checksum, or revision has `to`
 `<version> (source changed)`.
 
+`origin` is where the new versions come from, as the lockfile says it: the scheme and host of each URL, with the owner on
+a code host such as GitHub, and the start of the path when the URL does not name the package. It is `null` when the
+lockfile names none (`go.sum`, for example). The lockfile stays in the review, with a notice, when a package comes from an
+origin no package of the lockfile had, or moves to another owner on a code host. Two cases are only reported, so the
+reviewer must read `origin`: a new package on a code host the lockfile already used, where almost every package has its
+own owner, and a lockfile that is new or named no origin before.
+
 A lockfile that cannot be read (broken, conflict markers, or a known name without a parser, such as `flake.lock` or
 `Podfile.lock`) stays in the review with a notice.
 
@@ -110,8 +117,8 @@ A lockfile that cannot be read (broken, conflict markers, or a known name withou
 {
   "exclude": ["docs/api/**", { "pattern": "fixtures/**/*.json", "reason": "recorded responses" }],
   "include": ["public/legacy.min.js", "tools/yarn.lock"],
-  "maxLines": 800,
-  "maxFiles": 20,
+  "maxLines": 3000,
+  "maxFiles": 100,
   "maxParts": 12
 }
 ```
@@ -175,6 +182,6 @@ A test stays with the code it tests, matched by name (such as `OrderTest.php`, `
 `order.spec.ts`) and by the directories both have in common; a test without a match goes with its module when the
 directories show it. A file above `max-lines` is one part with its tests.
 
-The default `max-parts` leaves room for a change of about 6000 lines, which needs at least 8 parts by its lines alone.
+The default `max-parts` leaves room for a change of about 24000 lines, which needs at least 8 parts by its lines alone.
 
 `over-limit` only reports: `parts` is complete, and the caller decides who reviews.

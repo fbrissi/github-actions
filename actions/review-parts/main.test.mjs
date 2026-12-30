@@ -500,7 +500,7 @@ describe('a review in parts, end to end', () => {
   it('reviews two parts, publishes one approval, and then reviews only what a push changed', async (t) => {
     const repo = repository(t);
     const base = repo.commit({ 'a/one.js': text(5), 'b/two.js': text(5) });
-    const head = repo.commit({ 'a/one.js': text(500), 'b/two.js': text(500) });
+    const head = repo.commit({ 'a/one.js': text(1600), 'b/two.js': text(1600) });
     const review1 = buildScope(repo.context(base, head));
     assert.equal(review1.scope.parts.length, 2);
 
@@ -517,7 +517,7 @@ describe('a review in parts, end to end', () => {
     await publish({ AI_PUBLISH_DIR: join(r.root, 'final'), GITHUB_REPOSITORY: REPO, AI_PUBLISH_PR_NUMBER: '7', AI_PUBLISH_HEAD_SHA: head, AI_PUBLISH_ALLOW: 'POST repos/{repo}/pulls/{pr}/reviews commit_id={head}' }, github);
     assert.deepEqual(sent, [['POST', `/repos/${REPO}/pulls/7/reviews`, { event: 'APPROVE', commit_id: head }]]);
 
-    const next = repo.commit({ 'a/one.js': text(501) });
+    const next = repo.commit({ 'a/one.js': text(1601) });
     const signed = JSON.stringify(openRecord(outputs.record, { key: KEY, repo: REPO, pull: '7' }));
     let fetched = '';
     const { 'previous-review-path': path } = fetchForScope({ DIRECTORY: r.root, RECORD: signed }, (env, extra) => { fetched = extra; });

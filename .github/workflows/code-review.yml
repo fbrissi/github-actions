@@ -95,7 +95,7 @@ on:
         description: With `review-in-parts`, maximum harness run time of one part, and of the second pass over missing files.
         required: false
         type: number
-        default: 15
+        default: 25
       check-name:
         description: Name of the check run reported on the PR head commit.
         required: false
