@@ -80,9 +80,10 @@ function unitsOf(files) {
     const anchor = near ? [...near.item.directories, test.path.slice(test.path.lastIndexOf('/') + 1)].join('/') : test.path;
     units.set(test.path, { anchor, files: [test.file] });
   }
-  return [...units.values()].sort((a, b) => byText(a.anchor, b.anchor) || byText(a.files[0].path, b.files[0].path));
+  return [...units.values()].sort(byUnit);
 }
 
+const byUnit = (a, b) => byText(a.anchor, b.anchor) || byText(a.files[0].path, b.files[0].path);
 const linesOf = (files) => files.reduce((sum, file) => sum + file.additions + file.deletions, 0);
 
 function group(units) {
@@ -90,32 +91,39 @@ function group(units) {
   return { units, files: files.length, lines: linesOf(files) };
 }
 
-const join = (a, b) => ({ units: [...a.units, ...b.units], files: a.files + b.files, lines: a.lines + b.lines });
+const join = (a, b) => ({ units: [...a.units, ...b.units].sort(byUnit), files: a.files + b.files, lines: a.lines + b.lines });
 
-// Splits only a directory that does not fit, then joins neighbors that do. A directory that had to be split is not mixed
-// with its neighbors.
-function pack(units, depth, fits) {
-  const whole = group(units);
-  if (fits(whole) || units.length === 1) return [whole];
+// Packs from the deepest directory up, so files only share a part with another directory after their own directory was
+// packed, and a directory that fits is never split. In each directory the fullest group goes first, into the fullest
+// part that can still take it. No two parts of the result would fit in one.
+function pack(units, depth, limits) {
+  const fullness = (candidate) => Math.max(candidate.lines / limits.maxLines, candidate.files / limits.maxFiles);
   const children = new Map();
+  const groups = [];
   for (const unit of units) {
     const path = segments(unit.anchor);
-    const key = path.length > depth + 1 ? `${path[depth]}/` : `${path.slice(depth).join('/')}\0${unit.files[0].path}`;
-    if (!children.has(key)) children.set(key, []);
-    children.get(key).push(unit);
-  }
-  const packed = [];
-  let open = null;
-  for (const child of children.values()) {
-    const groups = child.length === 1 ? [group(child)] : pack(child, depth + 1, fits);
-    if (groups.length > 1) {
-      packed.push(...groups);
-      open = null;
-    } else if (open !== null && fits(join(packed[open], groups[0]))) {
-      packed[open] = join(packed[open], groups[0]);
-    } else {
-      open = packed.push(groups[0]) - 1;
+    if (path.length <= depth + 1) {
+      groups.push(group([unit]));
+      continue;
     }
+    if (!children.has(path[depth])) children.set(path[depth], []);
+    children.get(path[depth]).push(unit);
+  }
+  for (const child of children.values()) groups.push(...pack(child, depth + 1, limits));
+  groups.sort((a, b) => fullness(b) - fullness(a) || byUnit(a.units[0], b.units[0]));
+  const packed = [];
+  for (const item of groups) {
+    let best = -1;
+    let filled = 0;
+    packed.forEach((part, index) => {
+      const full = fullness({ files: part.files + item.files, lines: part.lines + item.lines });
+      if (full <= 1 && full > filled) {
+        best = index;
+        filled = full;
+      }
+    });
+    if (best < 0) packed.push(item);
+    else packed[best] = join(packed[best], item);
   }
   return packed;
 }
@@ -132,7 +140,6 @@ function titleOf(units) {
 
 export function splitParts(files, { maxLines, maxFiles }) {
   if (files.length === 0) return [];
-  const fits = (candidate) => candidate.files <= maxFiles && candidate.lines <= maxLines;
   // A code file and its tests stay together whatever their size, unless there are too many files for one part.
   const units = unitsOf(files).flatMap((unit) => {
     if (unit.files.length <= maxFiles) return [unit];
@@ -140,7 +147,8 @@ export function splitParts(files, { maxLines, maxFiles }) {
     for (let index = 0; index < unit.files.length; index += maxFiles) slices.push({ anchor: unit.anchor, files: unit.files.slice(index, index + maxFiles) });
     return slices;
   });
-  return pack(units, 0, fits).map((part, index) => ({
+  const parts = pack(units, 0, { maxLines, maxFiles }).sort((a, b) => byUnit(a.units[0], b.units[0]));
+  return parts.map((part, index) => ({
     id: String(index + 1),
     title: titleOf(part.units),
     files: part.units.flatMap((unit) => unit.files.map((file) => file.path)),
