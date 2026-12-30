@@ -102,12 +102,13 @@ changes. The caller grants the same permissions either way.
 | Conclude Code Review | Checks the interaction between the parts and queues one review. | one | model |
 | Publish Code Review | Checks the coverage again, then publishes one review and signs its record. | no | App key |
 
-- **Small pull requests.** With one part, the agent that reviews it also concludes: one agent run, as without the input.
+- **One reviewer is the rule.** A change of up to about 3000 lines and 100 files, not counting excluded files, is one
+  part, and the agent that reviews it also concludes: one agent run, as without the input.
   Several parts take one run each plus one to conclude, and one more only when files are missing. With the default limit
   of 12 parts that is at most 14 runs. Each run also reads the shared context again, so the cost grows a little faster
   than the number of parts.
 - **Time.** Parts run in groups of `max-parallel-parts`, each run up to `part-timeout-minutes`. At the defaults, 12 parts
-  are three groups: up to 45 minutes, plus 15 for missing files and 25 to conclude.
+  are three groups: up to 75 minutes, plus 25 for missing files and 25 to conclude.
 - **Coverage.** A file counts when a valid result of the part it was assigned to lists it. A failed run or an invalid
   result covers nothing. Files still missing after the second pass make the review `partial`: it is published as a
   comment with a `Not covered:` line, never as an approval. When the harness reports which files it opened, a file that
@@ -244,7 +245,7 @@ reviews the fork in a job with the model credentials, so review only pull reques
 | `base-skills-path` | `.rulesync/skills` | Skills directory read from the base commit with `base`. |
 | `review-in-parts` | `false` | Reviews in parts with a scripted coverage check. See [Review in parts](#review-in-parts). |
 | `max-parallel-parts` | `4` | With `review-in-parts`, how many parts are reviewed at the same time. |
-| `part-timeout-minutes` | `15` | With `review-in-parts`, harness run timeout of one part and of the second pass. `timeout-minutes` limits the concluding run. |
+| `part-timeout-minutes` | `25` | With `review-in-parts`, harness run timeout of one part and of the second pass. `timeout-minutes` limits the concluding run. |
 | `check-name` | `Code Review` | Check run name. |
 | `environment` | `code-review` | Environment of the review job; its secrets are visible to the job. |
 | `runs-on` | `CI_RUNNER_CODE_REVIEW`, then `CI_RUNNER`, then `ubuntu-latest` | Runner label of every job, or a JSON `runs-on` value (`{"group":"..."}`). |

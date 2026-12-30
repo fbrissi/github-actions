@@ -14,7 +14,7 @@ New features are off by default, and callers need no new permission. One change 
 ### Added
 
 - **Review in parts in `code-review.yml`:** new input `review-in-parts` (off by default). A script decides which files
-  must be reviewed and splits them, one agent reviews each part, a script checks that every file was covered, one second
+  must be reviewed; up to 3000 lines and 100 files go to one agent, and above that they are split, with one agent per part; a script checks that every file was covered, one second
   pass reads what is missing, and one review is published. Files still missing end in a comment, never an approval. A
   small pull request still needs one agent. The next push leaves out files unchanged since the last complete review, and
   a release pull request leaves out files whose content was already approved in their source pull request. New inputs

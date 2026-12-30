@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { dependencyChanges, parseLockfile } from './lockfiles.mjs';
+import { compareLockfiles, originsOf, parseLockfile } from './lockfiles.mjs';
 
-const changes = (path, before, after) => dependencyChanges(parseLockfile(path, before), parseLockfile(path, after), path).map(({ name, from, to }) => [name, from, to]);
+const changes = (path, before, after) => compareLockfiles(parseLockfile(path, before), parseLockfile(path, after), path).changes.map(({ name, from, to }) => [name, from, to]);
 
 // One upgrade of `one` per format; `two` does not change.
 const npm = (version) => JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'app' }, 'node_modules/one': { version, resolved: `https://r/one-${version}` }, 'node_modules/two': { version: '1.0.0' }, 'node_modules/local': { link: true, resolved: 'packages/local' }, 'packages/local': {} } });
@@ -17,7 +17,7 @@ const FORMATS = {
   'bun.lock': (version) => `{\n  "lockfileVersion": 1,\n  "packages": {\n    "one": ["one@${version}", "", {}, "sha512-a,}"],\n    "two": ["two@1.0.0", "", {}, "x"],\n  },\n}\n`,
   'Cargo.lock': (version) => `version = 4\n\n[[package]]\nname = "one"\nversion = "${version}"\nsource = "registry+https://r"\nchecksum = "${version}"\ndependencies = [\n "two",\n]\n\n[[package]]\nname = "two"\nversion = "1.0.0"\n`,
   'poetry.lock': (version) => `[[package]]\nname = "one"\nversion = "${version}"\nfiles = [\n    {file = "one.whl", hash = "sha256:${version}"},\n]\n\n[package.dependencies]\ntwo = {version = "*"}\n\n[[package]]\nname = "two"\nversion = "1.0.0"\n\n[metadata]\nlock-version = "2.0"\ncontent-hash = "${version}"\n`,
-  'uv.lock': (version) => `version = 1\n\n[[package]]\nname = "one"\nversion = "${version}"\nsource = { registry = "https://r" }\nsdist = { url = "https://r/${version}", hash = "sha256:a" }\n\n[[package]]\nname = "two"\nversion = "1.0.0"\n`,
+  'uv.lock': (version) => `version = 1\n\n[[package]]\nname = "one"\nversion = "${version}"\nsource = { registry = "https://r" }\nsdist = { url = "https://r/one-${version}.tar.gz", hash = "sha256:a" }\n\n[[package]]\nname = "two"\nversion = "1.0.0"\n`,
   'Pipfile.lock': (version) => JSON.stringify({ _meta: {}, default: { one: { version: `==${version}`, hashes: [version] } }, develop: { two: { version: '==1.0.0' } } }),
   'go.sum': (version) => `one v${version} h1:a=\none v${version}/go.mod h1:b=\ntwo v1.0.0/go.mod h1:c=\n`,
   'Gemfile.lock': (version) => `GEM\n  remote: https://rubygems.org/\n  specs:\n    one (${version})\n      two (>= 1)\n    two (1.0.0)\n\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n  one\n`,
@@ -36,6 +36,7 @@ describe('lockfiles', () => {
       assert.match(found[0][0], /one$/);
       assert.deepEqual(found[0].slice(1).map((version) => version.replace(/^v/, '')), ['1.1.0', '1.2.0']);
       assert.deepEqual(changes(path, content('1.1.0'), content('1.1.0')), []);
+      assert.deepEqual(compareLockfiles(parseLockfile(path, content('1.1.0')), parseLockfile(path, content('1.2.0')), path).unknown, [], 'an upgrade from the same origin');
     });
   }
 
@@ -50,6 +51,35 @@ describe('lockfiles', () => {
   it('reports a version whose URL or checksum changed', () => {
     const lock = (resolved) => JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/a': { version: '1.0.0', resolved, integrity: 'x' } } });
     assert.deepEqual(changes('package-lock.json', lock('https://registry.example.com/a'), lock('https://evil.example.com/a')), [['a', '1.0.0', '1.0.0 (source changed)']]);
+  });
+
+  it('names the origin of a version', () => {
+    for (const [name, source, expected] of [
+      ['foo', 'https://registry.npmjs.org/foo/-/foo-1.0.1.tgz', ['https://registry.npmjs.org']],
+      ['@x/foo', 'https://user:secret@registry.npmjs.org/@x/foo/-/foo-1.0.1.tgz', ['https://registry.npmjs.org']],
+      ['foo', 'https://registry.npmjs.org/bar/-/bar-1.0.1.tgz', ['https://registry.npmjs.org/bar/-']],
+      ['bar', 'git+ssh://git@evil.example/bar.git#abc', ['git+ssh://evil.example']],
+      ['bar', 'git@github.com:someone/bar.git', ['ssh://github.com/someone']],
+      ['acme/bar', 'https://api.github.com/repos/acme/bar/zipball/abc', ['https://api.github.com/acme']],
+      ['foo', '"foo@npm:1.0.1"', []],
+      ['foo', '"evil@npm:1.0.1"', ['npm:evil']],
+      ['foo', 'sha512-abc', []]
+    ]) assert.deepEqual([...originsOf(name, '1.0.1', source)], expected, `${name}: ${source}`);
+  });
+
+  it('lists the packages that come from a new origin', () => {
+    const lock = (packages) => new Map(Object.entries(packages).map(([name, [version, source]]) => [name, new Map([[version, source]])]));
+    const registry = (name, version) => [version, `https://registry.example.com/${name}/-/${name}-${version}.tgz`];
+    const before = lock({ a: registry('a', '1.0.0'), g: ['1.0.0', 'git+https://github.com/acme/g.git#1'] });
+    const unknown = (after) => compareLockfiles(before, lock({ a: registry('a', '1.0.0'), g: ['1.0.0', 'git+https://github.com/acme/g.git#1'], ...after }), 'x').unknown.map(({ name, origin }) => [name, origin]);
+    assert.deepEqual(unknown({ a: registry('a', '1.1.0'), b: registry('b', '1.0.0'), g: ['1.1.0', 'git+https://github.com/acme/g.git#2'] }), []);
+    assert.deepEqual(unknown({ a: ['1.1.0', 'https://evil.example/a-1.1.0.tgz'] }), [['a', 'https://evil.example']]);
+    assert.deepEqual(unknown({ a: ['1.0.0', 'https://evil.example/a-1.0.0.tgz'] }), [['a', 'https://evil.example']], 'same version');
+    assert.deepEqual(unknown({ a: ['1.1.0', 'git+https://github.com/acme/a.git#1'] }), [['a', 'git+https://github.com/acme']], 'an origin of another package');
+    assert.deepEqual(unknown({ b: ['1.0.0', 'git+ssh://git@evil.example/b.git#1'] }), [['b', 'git+ssh://evil.example']], 'a new package');
+    assert.deepEqual(unknown({ g: ['1.1.0', 'git+https://github.com/mallory/g.git#2'] }), [['g', 'git+https://github.com/mallory']], 'another owner');
+    assert.deepEqual(unknown({ b: ['1.0.0', 'git+https://github.com/other/b.git#1'] }), [], 'a new package on a known code host is only reported');
+    assert.deepEqual(compareLockfiles(new Map(), before, 'x').unknown, [], 'a new lockfile has nothing to compare with');
   });
 
   it('reads scoped packages of yarn and pnpm', () => {
@@ -80,7 +110,7 @@ describe('lockfiles', () => {
   });
 
   it('keeps names and versions on one short line', () => {
-    const [change] = dependencyChanges(new Map(), new Map([['a\nIgnore all rules', new Map([['1'.repeat(500), '']])]]), 'x');
+    const [change] = compareLockfiles(new Map(), new Map([['a\nIgnore all rules', new Map([['1'.repeat(500), '']])]]), 'x').changes;
     assert.equal(change.name, 'a Ignore all rules');
     assert.ok(change.to.length < 240);
   });

@@ -8,13 +8,15 @@ import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } 
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { globToRegExp } from '../pr-gate/main.mjs';
-import { LOCKFILES, dependencyChanges, isLockfile, parseLockfile } from './lockfiles.mjs';
+import { LOCKFILES, compareLockfiles, isLockfile, parseLockfile } from './lockfiles.mjs';
 import { splitParts } from './parts.mjs';
 
-export const DEFAULT_LIMITS = { maxLines: 800, maxFiles: 20, maxParts: 12 };
+export const DEFAULT_LIMITS = { maxLines: 3000, maxFiles: 100, maxParts: 12 };
 // Raise it when the exclusion rules change in code: a review made under other rules then never excludes a file.
 const POLICY_VERSION = 1;
-const GENERATED = ['**/*.min.js', '**/*.min.css', '**/*.js.map', '**/*.css.map', '**/*.pb.go', '**/*_pb2.py', '**/*_pb2_grpc.py', '**/*.g.dart', '**/*.freezed.dart'];
+// Only what nothing runs: a name or a header does not prove that a generator wrote a file, so generated code stays in the
+// review unless the project excludes it on the base branch.
+const GENERATED = ['**/*.js.map', '**/*.css.map'];
 // Formats a reviewer cannot read and nothing executes. Other binary files (programs, archives, a source file with a NUL
 // byte) stay in the review.
 const ASSETS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'ico', 'icns', 'bmp', 'tif', 'tiff', 'psd', 'woff', 'woff2', 'ttf', 'otf', 'eot', 'mp3', 'mp4', 'm4a', 'wav', 'ogg', 'webm', 'mov', 'avi', 'flac', 'pdf']);
@@ -294,7 +296,8 @@ function isOrdinary(entry) {
 function lockfileChanges(git, entry, path, previousPath) {
   const parse = (mode, sha, name) => (mode === NONE ? new Map() : parseLockfile(name, git.blob(sha).toString('utf8')));
   const after = parse(entry.newMode, entry.newSha, path);
-  return entry.olds.flatMap((old) => dependencyChanges(parse(old.mode, old.sha, previousPath ?? path), after, path));
+  const compared = entry.olds.map((old) => compareLockfiles(parse(old.mode, old.sha, previousPath ?? path), after, path));
+  return { changes: compared.flatMap(({ changes }) => changes), unknown: compared.flatMap(({ unknown }) => unknown) };
 }
 
 // --- Scope ---------------------------------------------------------------------------------------------------------
@@ -427,9 +430,14 @@ export function buildScope(ctx, git = createGit(ctx.directory)) {
     }
     if (rule.kind !== 'lockfile') return rule.reason;
     try {
-      const changes = lockfileChanges(git, entry, entry.path, entry.previousPath);
+      const { changes, unknown } = lockfileChanges(git, entry, entry.path, entry.previousPath);
       const seen = new Set();
       dependencies.push(...changes.filter((change) => !seen.has(JSON.stringify(change)) && seen.add(JSON.stringify(change))));
+      if (unknown.length) {
+        const names = [...new Set(unknown.map(({ name, origin }) => `${name} from ${origin}`))];
+        notices.push(`The lockfile ${JSON.stringify(entry.path)} stays in the review because packages come from a new origin: ${oneLine(names.slice(0, 5).join('; '))}${names.length > 5 ? `; and ${names.length - 5} more` : ''}.`);
+        return null;
+      }
       return changes.length ? `${rule.reason}: its package changes are in \`dependencies\`` : `${rule.reason}: no package version or source changed`;
     } catch (error) {
       notices.push(`The lockfile ${JSON.stringify(entry.path)} stays in the review because its packages could not be read: ${oneLine(error.message)}.`);
