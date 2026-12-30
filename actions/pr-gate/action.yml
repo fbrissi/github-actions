@@ -188,6 +188,10 @@ inputs:
     description: "`recheck`: a run is rerun only while its attempts are below this number, and each `dispatch-checks` workflow is dispatched at most this many times per head (counted from its `<!-- pr-recheck dispatch head=<sha> workflow=<file> -->` bot comments)."
     required: false
     default: "3"
+  decision-file:
+    description: "File that receives the inputs and the result of the command, for `review-observe`. Empty writes nothing; a failed write never fails the command."
+    required: false
+    default: ""
 
 outputs:
   action:
@@ -341,6 +345,7 @@ runs:
         PR_GATE_DISPATCH_CHECKS: ${{ inputs.dispatch-checks }}
         PR_GATE_RETRY_FAILED: ${{ inputs.retry-failed }}
         PR_GATE_MAX_ATTEMPTS: ${{ inputs.max-attempts }}
+        PR_GATE_DECISION_FILE: ${{ inputs.decision-file }}
       run: node "$GITHUB_ACTION_PATH/main.mjs"
 
 branding:

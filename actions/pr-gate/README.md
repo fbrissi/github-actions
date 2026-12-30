@@ -83,6 +83,7 @@ jobs:
 | `dispatch-checks` | `""` | `recheck`: `workflow=check name` lines dispatched with `pr_number` on the default branch. |
 | `retry-failed` | `false` | `recheck`: `true` also retries failed runs and failed checks (always on `/recheck`). |
 | `max-attempts` | `3` | `recheck`: a run is rerun only while its attempts are below this number; each `dispatch-checks` workflow is dispatched at most this many times per head. |
+| `decision-file` | `""` | File that receives what the command decided, for [`review-observe`](../review-observe/README.md). Empty writes nothing; a write that fails changes nothing. |
 
 Outputs (`quality-failure`: `action`, `pr_number`, `head_sha`, `round`, `handoff`, `repair_reason`; `qa-scope`: `action`, `pr_number`, `result`, `reason`; `recheck`: `action`, `rechecked`; `pr-ready`: `ready`, `draft`, `pr_number`, `head_sha`): `action`, `pr_number`, `round`, `head_ref`, `head_sha`, `base_ref`, `base_sha`, `check_run_id`,
 `required_approvals`, `request_review`, `handoff`, `repair`, `repair_reason`, `result`, and `reason`.
