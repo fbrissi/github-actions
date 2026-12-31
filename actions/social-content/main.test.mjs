@@ -618,15 +618,20 @@ describe('openReview', () => {
       const path = write('youtube', '2026-12-01-youtube', { ...manifest, items: status === 'failed' ? [] : manifest.items, failed_items });
       writeFileSync(path.replace('manifest.json', 'copy-guard.json'), JSON.stringify({ schema: 'social-copy-guard-report/v1', status, batch_id: manifest.batch_id, rejected: [], failed_items }));
       const api = fakeApi([['GET', /\/issues\?state=open/, tracked], ['GET', /\/labels\//, {}], ['POST', /\/issues$/, { number: 21, html_url: 'https://github.com/octo/app/issues/21' }], ['PATCH', /\/issues\/21$/, {}]]);
-      const result = await openReview(baseCtx(root), api, silent, { run: fakeRun().run }).catch((error) => error);
-      return { result, api };
+      const warnings = [];
+      const log = { ...silent, warning: (message) => warnings.push(message) };
+      const result = await openReview(baseCtx(root), api, log, { run: fakeRun().run }).catch((error) => error);
+      return { result, api, warnings };
     };
     for (const [status, code] of [['failed', 'copy-guard-all'], ['correcting', 'copy-guard-correcting']]) {
-      const { result, api } = await open(status, [{ number: 31, state: 'open', body: header('youtube', '2026-12-01-youtube') }]);
+      const { result, api } = await open(status);
       assert.ok(result instanceof Error, status);
       assert.deepEqual(JSON.parse(result.outputs.failures), [{ code, rules: ['em-dash'] }]);
       assert.match(result.outputs.week, /^2026-1/);
-      assert.equal(api.calls.length, 0);
+      assert.equal(api.calls.some((call) => call.method !== 'GET'), false);
+      const reviewed = await open(status, [{ number: 31, state: 'open', body: header('youtube', '2026-12-01-youtube') }]);
+      assert.deepEqual(reviewed.result, { opened: '[]', tracked: '[31]' });
+      assert.match(reviewed.warnings.join('\n'), /Ignored the copy guard report of 2026-12-01-youtube, which is already in review/);
     }
     assert.deepEqual((await open('passed')).result, { opened: '[21]', tracked: '[]' });
   });
@@ -643,6 +648,32 @@ describe('openReview', () => {
         assert.doesNotMatch(error.message, /secret text/);
         return true;
       });
+    }
+  });
+
+  it('fails on a report without a manifest only when the run left no other batch, and ignores one that passed', async () => {
+    const open = async (status, { issues = null, extra = {} } = {}) => {
+      const { root, write } = workspace();
+      const orphan = write('youtube', 'orphan', manifest);
+      rmSync(orphan);
+      writeFileSync(orphan.replace('manifest.json', 'copy-guard.json'), JSON.stringify({ schema: 'social-copy-guard-report/v1', status, batch_id: null, rejected: [], failed_items: [] }));
+      if (issues) write('youtube', '2026-12-01-youtube', manifest);
+      const api = fakeApi([['GET', /\/issues\?state=open/, issues ?? []], ['GET', /\/labels\//, {}], ['POST', /\/issues$/, { number: 21, html_url: 'https://github.com/octo/app/issues/21' }], ['PATCH', /\/issues\/21$/, {}]]);
+      return openReview(baseCtx(root, extra), api, silent, { run: fakeRun().run }).catch((error) => JSON.parse(error.outputs.failures).map(({ code }) => code));
+    };
+    assert.deepEqual(await open('correcting'), ['copy-guard-correcting']);
+    assert.deepEqual(await open('passed'), { opened: '[]', tracked: '[]' });
+    assert.deepEqual(await open('passed', { extra: { 'agent-outcome': 'failure' } }), ['no-batch']);
+    assert.deepEqual(await open('correcting', { issues: [] }), { opened: '[21]', tracked: '[]' });
+    assert.deepEqual(await open('failed', { issues: [{ number: 31, state: 'open', body: header('youtube', '2026-12-01-youtube') }] }), { opened: '[]', tracked: '[31]' });
+  });
+
+  it('names the copy guard gate, not the upload, when the gate refused the batch', async () => {
+    for (const [code, expected] of [[4, /the copy guard gate refused the batch \(no\)/], [1, /the upload failed \(no\)/]]) {
+      const { root, write } = workspace();
+      write('youtube', '2026-12-01-youtube', manifest);
+      const { run } = fakeRun({ 'review-batch.mjs upload': () => ({ code, stdout: '', stderr: 'no' }) });
+      await assert.rejects(openReview(baseCtx(root), fakeApi([['GET', /\/issues\?state=open/, []]]), silent, { run }), expected);
     }
   });
 

@@ -59,7 +59,8 @@ issue. The agent step has `continue-on-error`: a deterministic step
 then opens the issue for each batch the agent wrote in this run that no open issue tracks, only after the copy guard
 and validation pass. The job fails when the agent failed and left no batch, when the batch's `copy-guard.json` (written by
 ai-skills versions that correct copy in the same run) says every item failed or the agent stopped while correcting, or
-when a batch cannot be opened. When only some items failed, the others go to review. With an approval channel, Slack is
+when a batch cannot be opened. When only some items failed, the others go to review. A `copy-guard.json` that did not
+pass is ignored for a batch already in review and, without a manifest, when the run left another batch in review. With an approval channel, Slack is
 told why a job failed ([Failure notice](#failure-notice)).
 
 ```yaml

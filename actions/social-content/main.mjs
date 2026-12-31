@@ -755,6 +755,9 @@ const GATE_MESSAGES = {
   'copy-guard-error': 'the copy guard could not run'
 };
 
+// Exit 4 of `review-batch.mjs` is its copy guard gate, not the step it stopped.
+const stepMessage = (code, step, output) => `${code === 'copy-guard-stale' ? 'the copy guard gate refused the batch' : step} (${tail(output)})`;
+
 function manifestWeek(manifest) {
   try {
     return safeWeek(batchWeek(manifest));
@@ -782,8 +785,12 @@ async function openBatches(ctx, api, log, found, { run = runNode } = {}) {
   }
   if (!isRepoPath(batchesDir)) throw new Error(`batches_dir must be a relative path inside the repository, got '${batchesDir}'.`);
 
-  const manifests = newManifests(ctx.cwd, batchesDir, platform, since);
-  if (!manifests.length) {
+  const gateOf = (path) => gateReason(readText(join(dirname(path), GUARD_REPORT)));
+  const written = newManifests(ctx.cwd, batchesDir, platform, since);
+  const manifests = written.filter((path) => existsSync(path));
+  // A report without a manifest matters only when it is all the run left.
+  const orphans = written.filter((path) => !existsSync(path) && gateOf(path));
+  if (!manifests.length && !orphans.length) {
     if (ctx['agent-outcome'] !== 'success') {
       found.reasons.push({ code: 'no-batch' });
       throw new Error(`The ${platform} agent failed and wrote no batch under ${batchesDir}/${platform}; nothing to open.`);
@@ -795,17 +802,18 @@ async function openBatches(ctx, api, log, found, { run = runNode } = {}) {
   const opened = [];
   const tracked = [];
   const failures = [];
+  const failBatch = (path, reason, message) => {
+    failures.push(`${path}: ${message}`);
+    found.reasons.push(reason);
+    found.week ||= found.current;
+  };
   for (const path of manifests) {
     const relative = path.slice(ctx.cwd.length + 1);
     let manifest;
-    const fail = (reason, message) => {
-      failures.push(`${relative}: ${message}`);
-      found.reasons.push(reason);
-      found.week ||= found.current;
-    };
+    const fail = (reason, message) => failBatch(relative, reason, message);
     found.current = '';
     // The agent's exit code does not tell a batch its copy guard refused. Older ai-skills versions write no report.
-    const gate = gateReason(readText(join(dirname(path), GUARD_REPORT)));
+    const gate = gateOf(path);
     try {
       manifest = JSON.parse(readFileSync(path, 'utf8'));
       found.current = manifestWeek(manifest);
@@ -821,14 +829,16 @@ async function openBatches(ctx, api, log, found, { run = runNode } = {}) {
       fail({ code: 'manifest' }, `platform is ${manifest.platform}, expected ${platform}`);
       continue;
     }
-    if (gate) {
-      fail(gate, GATE_MESSAGES[gate.code]);
-      continue;
-    }
     const existing = await trackingIssue(api, ctx.repo, ctx.label, manifest);
     if (existing) {
       tracked.push(existing);
       log.info(`${manifest.batch_id} is tracked by #${existing}.`);
+      // `upload` refuses a batch its gate did not pass, so the report is not of the copy in review.
+      if (gate) log.warning(`Ignored the copy guard report of ${manifest.batch_id}, which is already in review: ${GATE_MESSAGES[gate.code]}.`);
+      continue;
+    }
+    if (gate) {
+      fail(gate, GATE_MESSAGES[gate.code]);
       continue;
     }
     log.warning(`The ${platform} agent did not open a review issue for ${manifest.batch_id}; opening it deterministically.`);
@@ -846,12 +856,14 @@ async function openBatches(ctx, api, log, found, { run = runNode } = {}) {
     if (ctx['drive-root']) uploadArgs.push('--root', ctx['drive-root']);
     const upload = run(uploadArgs, options);
     if (upload.code !== 0) {
-      fail({ code: uploadCode(upload) }, `the Drive upload failed (${tail(upload.stderr || upload.stdout)})`);
+      const code = uploadCode(upload);
+      fail({ code }, stepMessage(code, code === 'upload' ? 'the upload failed' : 'the Drive upload failed', upload.stderr || upload.stdout));
       continue;
     }
     const body = run([script('social-review', 'review-batch.mjs'), 'issue-body', relative, '--profile', ctx.profile], options);
     if (body.code !== 0) {
-      fail({ code: uploadCode(body, 'issue-body') }, `the issue body failed (${tail(body.stderr)})`);
+      const code = uploadCode(body, 'issue-body');
+      fail({ code }, stepMessage(code, 'the issue body failed', body.stderr));
       continue;
     }
     await ensureLabel(api, ctx.repo, ctx.label);
@@ -869,6 +881,13 @@ async function openBatches(ctx, api, log, found, { run = runNode } = {}) {
     }
     await api.request('PATCH', `/repos/${ctx.repo}/issues/${created.number}`, { body: final.stdout });
     log.info(`Opened #${created.number} for ${manifest.batch_id}.`);
+  }
+  if (!opened.length && !tracked.length) {
+    found.current = '';
+    for (const path of orphans) {
+      const gate = gateOf(path);
+      failBatch(dirname(path).slice(ctx.cwd.length + 1), gate, GATE_MESSAGES[gate.code]);
+    }
   }
   if (failures.length) throw new Error(`Could not open every ${platform} review issue:\n${failures.join('\n')}`);
   return { opened: JSON.stringify(opened), tracked: JSON.stringify(tracked) };
