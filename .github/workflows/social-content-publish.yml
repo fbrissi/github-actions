@@ -107,7 +107,7 @@ on:
         description: Tag or commit SHA of fbrissi/ai-skills with the publisher scripts.
         required: false
         type: string
-        default: v1
+        default: v2
       facebook-page-id:
         description: Facebook Page ID (Facebook and Instagram). Empty uses the `FACEBOOK_PAGE_ID` variable.
         required: false
@@ -432,7 +432,7 @@ jobs:
       - name: Read manual run platform
         id: manual-target
         if: ${{ steps.mode.outputs.mode == 'resume' || steps.mode.outputs.mode == 'item' }}
-        uses: fbrissi/github-actions/actions/social-content@v3
+        uses: fbrissi/github-actions/actions/social-content@v4
         with:
           command: target
           github-token: ${{ github.token }}
@@ -451,7 +451,7 @@ jobs:
       - name: Find approved batches
         id: pending
         if: ${{ steps.mode.outputs.mode == 'sweep' }}
-        uses: fbrissi/github-actions/actions/social-content@v3
+        uses: fbrissi/github-actions/actions/social-content@v4
         with:
           command: pending
           github-token: ${{ github.token }}
@@ -488,7 +488,7 @@ jobs:
     steps:
       - name: Load secrets from AWS
         if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -532,7 +532,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ success() && (steps.settings.outputs.app == 'true') && (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -559,7 +559,7 @@ jobs:
       - name: Check comment
         id: gate
         if: ${{ github.event_name == 'issue_comment' && (needs.select.outputs.mode == 'approve' || needs.select.outputs.mode == 'item') }}
-        uses: fbrissi/github-actions/actions/social-content@v3
+        uses: fbrissi/github-actions/actions/social-content@v4
         with:
           command: gate
           github-token: ${{ steps.app-token.outputs.token || github.token }}
@@ -576,7 +576,7 @@ jobs:
       - name: Check issue
         id: target
         if: ${{ steps.gate.outcome == 'skipped' }}
-        uses: fbrissi/github-actions/actions/social-content@v3
+        uses: fbrissi/github-actions/actions/social-content@v4
         with:
           command: target
           github-token: ${{ steps.app-token.outputs.token || github.token }}
@@ -630,7 +630,7 @@ jobs:
       - name: Fetch publisher scripts
         id: skills
         if: ${{ steps.resolved.outputs.allowed == 'true' }}
-        uses: fbrissi/github-actions/actions/social-content@v3
+        uses: fbrissi/github-actions/actions/social-content@v4
         with:
           command: fetch-skills
           # Only this platform's publisher, so a skills-ref without the X or Threads publisher still serves the others.
@@ -639,7 +639,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ success() && (steps.resolved.outputs.platform == 'threads' && needs.select.outputs.mode != 'approve' && steps.skills.outcome == 'success' && steps.settings.outputs.secrets-app == 'true' && inputs.threads-token-secret-id == '') && (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -666,7 +666,7 @@ jobs:
       - name: Read Threads token age
         id: threads-age
         if: ${{ steps.threads-secrets-token.outcome == 'success' || (steps.resolved.outputs.platform == 'threads' && needs.select.outputs.mode != 'approve' && steps.skills.outcome == 'success' && inputs.threads-token-secret-id != '') }}
-        uses: fbrissi/github-actions/actions/social-content@v3
+        uses: fbrissi/github-actions/actions/social-content@v4
         with:
           command: secret-age
           github-token: ${{ steps.threads-secrets-token.outputs.token }}
@@ -677,7 +677,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ success() && (steps.skills.outcome == 'success') && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -688,7 +688,7 @@ jobs:
 
       - name: Load repository secrets from AWS
         if: ${{ success() && (steps.skills.outcome == 'success') && inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -699,7 +699,7 @@ jobs:
       # the rotated value is saved.
       - name: Load X refresh token from AWS
         if: ${{ success() && (steps.skills.outcome == 'success' && steps.resolved.outputs.platform == 'x') && inputs.aws-role-to-assume != '' && inputs.x-token-secret-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -708,7 +708,7 @@ jobs:
 
       - name: Load Threads token from AWS
         if: ${{ success() && (steps.skills.outcome == 'success' && steps.resolved.outputs.platform == 'threads') && inputs.aws-role-to-assume != '' && inputs.threads-token-secret-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -718,7 +718,7 @@ jobs:
       - name: Publish
         id: publish
         if: ${{ steps.skills.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/social-content@v3
+        uses: fbrissi/github-actions/actions/social-content@v4
         env:
           GOOGLE_DRIVE_CLIENT_ID: ${{ inputs.google-drive-client-id || vars.GOOGLE_DRIVE_CLIENT_ID || (secrets.GOOGLE_DRIVE_CLIENT_ID || env.GOOGLE_DRIVE_CLIENT_ID) }}
           GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET || env.GOOGLE_DRIVE_CLIENT_SECRET }}
@@ -802,7 +802,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ always() && steps.resolved.outputs.platform == 'x' && steps.skills.outcome == 'success' && steps.settings.outputs.secrets-app == 'true' && inputs.x-token-secret-id == '' && (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -829,7 +829,7 @@ jobs:
       - name: Save rotated X refresh token
         id: rotate
         if: ${{ always() && steps.resolved.outputs.platform == 'x' && steps.skills.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/social-content@v3
+        uses: fbrissi/github-actions/actions/social-content@v4
         with:
           command: rotate-secret
           github-token: ${{ steps.secrets-token.outputs.token }}
@@ -843,7 +843,7 @@ jobs:
       - name: Save refreshed Threads token
         id: rotate-threads
         if: ${{ always() && steps.resolved.outputs.platform == 'threads' && needs.select.outputs.mode != 'approve' && steps.skills.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/social-content@v3
+        uses: fbrissi/github-actions/actions/social-content@v4
         with:
           command: rotate-secret
           github-token: ${{ steps.threads-secrets-token.outputs.token }}
@@ -856,7 +856,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ always() && steps.skills.outcome == 'success' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -866,7 +866,7 @@ jobs:
 
       - name: Load repository secrets from AWS
         if: ${{ always() && steps.skills.outcome == 'success' && inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -879,7 +879,7 @@ jobs:
       - name: Save state
         id: save
         if: ${{ always() && steps.skills.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/social-content@v3
+        uses: fbrissi/github-actions/actions/social-content@v4
         env:
           GOOGLE_DRIVE_CLIENT_ID: ${{ inputs.google-drive-client-id || vars.GOOGLE_DRIVE_CLIENT_ID || (secrets.GOOGLE_DRIVE_CLIENT_ID || env.GOOGLE_DRIVE_CLIENT_ID) }}
           GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET || env.GOOGLE_DRIVE_CLIENT_SECRET }}
@@ -904,7 +904,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ always() && steps.resolved.outputs.allowed == 'true' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -914,7 +914,7 @@ jobs:
 
       - name: Load repository secrets from AWS
         if: ${{ always() && steps.resolved.outputs.allowed == 'true' && inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -923,7 +923,7 @@ jobs:
 
       - name: Report
         if: ${{ always() && steps.resolved.outputs.allowed == 'true' }}
-        uses: fbrissi/github-actions/actions/social-content@v3
+        uses: fbrissi/github-actions/actions/social-content@v4
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN || env.SLACK_BOT_TOKEN }}
         with:

@@ -4,15 +4,15 @@ on:
   workflow_call:
     inputs:
       fix-workflow:
-        description: Workflow dispatched with `pr_number` when a review asks for changes or comments (except a clean grade, which goes to `merge-workflow`). Empty disables it.
+        description: Workflow dispatched with `pr_number` on a request for changes, a person's comment review, or a bot's one with a new inline comment. Empty disables it.
         required: false
         type: string
         default: pr-fix.yml
       merge-workflow:
         description: >-
-          Workflow dispatched with `pr_number` when a review approves, when a `commented` review is a clean grade (only
-          `★★★★★`, plus `Ticket:` lines, with no inline comments; open threads are left to the merge gate), or when
-          `merge-check-name` completes successfully. Empty disables it.
+          Workflow dispatched with `pr_number` when a review approves, when a bot's `commented` review has a body and no new
+          inline comment (the merge gate reads its verdict, not its text), or when `merge-check-name` completes
+          successfully. Empty disables it.
         required: false
         type: string
         default: merge-decision.yml
@@ -55,7 +55,7 @@ jobs:
     steps:
       # Dispatches on the default branch, so a pull request can never change its own fixer or merger.
       - name: Dispatch from the review or check run
-        uses: fbrissi/github-actions/actions/pr-gate@v3
+        uses: fbrissi/github-actions/actions/pr-gate@v4
         with:
           command: feedback-dispatch
           fix-workflow: ${{ inputs.fix-workflow }}
@@ -63,3 +63,33 @@ jobs:
           ignore-authors: ${{ inputs.ignore-authors }}
           ignore-reply-authors: ${{ inputs.ignore-reply-authors }}
           merge-check-name: ${{ inputs.merge-check-name }}
+
+  # A dispatch that failed started nothing, so without this the pull request would wait in silence. A cancelled run posts
+  # nothing. The merge decision reads the whole state and sends what is not clean to a fix pass, so it is the stage to
+  # resume. A check run of several pull requests hands off the first.
+  dispatch-failed:
+    name: Hand Off Failed Dispatch
+    needs: dispatch
+    if: ${{ always() && !cancelled() && needs.dispatch.result == 'failure' && (github.event.pull_request.head.repo.full_name == github.repository || github.event.check_run.pull_requests[0]) }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      pull-requests: write
+    timeout-minutes: 5
+    concurrency:
+      group: feedback-dispatch-handoff-${{ github.repository }}-${{ github.event.pull_request.number || github.event.check_run.pull_requests[0].number }}
+      cancel-in-progress: false
+    steps:
+      # GITHUB_TOKEN posts it, a bot `/ai-resume` does not trust by default, so the handoff names the stage to resume.
+      - name: Hand off the failed dispatch
+        uses: fbrissi/github-actions/actions/ai-delivery@v4
+        with:
+          command: handoff
+          github-token: ${{ github.token }}
+          task: ${{ inputs.merge-workflow != '' && 'merge-decision' || 'pr-fix' }}
+          stage-workflows: ${{ inputs.merge-workflow != '' && format('merge-decision={0}', inputs.merge-workflow) || inputs.fix-workflow != '' && format('pr-fix={0}', inputs.fix-workflow) || '' }}
+          pr: ${{ github.event.pull_request.number || github.event.check_run.pull_requests[0].number }}
+          head-marker: feedback-dispatch failed
+          blocker: >-
+            The dispatch after a review or check failed, so neither a fix pass nor the merge decision may have followed. Read
+            the failed job of the run linked below and fix its cause if it is not transient (an API error, or a permission
+            the caller does not grant), then re-run that job, or resume.

@@ -43,7 +43,7 @@ The [`ai-task.yml`](../../docs/workflows/ai-task.md) reusable workflow does all 
 ## Usage
 
 ```yaml
-- uses: fbrissi/github-actions/actions/ai-task@v3
+- uses: fbrissi/github-actions/actions/ai-task@v4
   with:
     task: implement
     issue: ${{ inputs.issue }}
@@ -84,7 +84,6 @@ Task parameters (see the [task table](#ai-task) for which are required):
 | `test-environment` | – | Command that started the test environment before this action (the `setup-command` of `ai-task.yml`). The `implement`, `issue-resolve`, and `dependency-update` prompts then tell QA it is running. |
 | `quality-mode` | `cycle` | `implement`, `issue-resolve`, and `dependency-update`: `cycle` asks for the reviewer and QA of the quality cycle; `separate` asks only for the change, its checks, and the pull request, and drops the reviewer and QA agents and skills, for callers that run [the review and QA in separate jobs](../../docs/workflows/review-and-qa.md). |
 | `instructions` | – | Per-run instructions appended to the prompt under `Additional instructions for this run:`. |
-| `context` | – | Deprecated, use `instructions`. Free text appended to the prompt. |
 | `profile` | `docs/ai/delivery.md` (`docs/ai/dependency-updates.md` for `dependency-update`) | Repository profile path. |
 | `implement-workflow` | profile, then `ai-implement.yml` | Workflow file `orchestrate` dispatches per issue. |
 | `max-parallel` | profile, then `3` | Implement runs `orchestrate` keeps in progress. |
@@ -103,7 +102,7 @@ Run settings and credentials:
 | `claude-model` | `""` | Claude Code model. |
 | `claude-effort` | `""` | Claude Code effort level. |
 | `rtk` | `true` | Passed to `ai-harness` `rtk`; `false` runs the agent without [rtk](../ai-harness/README.md#rtk). |
-| `ai-skills-ref` | `v1` | `fbrissi/ai-skills` tag or SHA the skills and agents come from. |
+| `ai-skills-ref` | `v2` | `fbrissi/ai-skills` tag or SHA the skills and agents come from. |
 | `timeout-minutes` | `50` | Harness run timeout. GitHub App installation tokens expire after one hour. |
 | `github-token` | – (required) | GitHub App token used for `gh` and `git push`. |
 | `openai-api-key` | `""` | OpenAI API key. Required by `opencode` with an `openai/` model. |
@@ -146,8 +145,8 @@ prompt says the environment is already running, so QA uses it instead. The `impl
 ## Notes
 
 - **Nested action.** A composite action cannot use a relative `./` path to a sibling action once it is called from a
-  remote ref, so this action calls `fbrissi/github-actions/actions/ai-harness@v3`, the same major tag the reusable
-  workflows use. Pinning `ai-task` to `@v3.0.0` or a SHA therefore still runs the latest `v3` `ai-harness`.
+  remote ref, so this action calls `fbrissi/github-actions/actions/ai-harness@v4`, the same major tag the reusable
+  workflows use. Pinning `ai-task` to `@v4.0.0` or a SHA therefore still runs the latest `v4` `ai-harness`.
 - **Token lifetime.** GitHub App installation tokens expire after one hour, so keep `timeout-minutes` under that, or
   the agent's last `git push` and `gh` calls fail.
 - **Workflow files.** The token pattern above cannot push changes under `.github/workflows/`; that needs the

@@ -8,7 +8,7 @@ on:
   workflow_call:
     inputs:
       qa-check-name:
-        description: Check run of the QA workflow (`qa.yml`) joined with the code review.
+        description: Check run of the QA workflow (`qa.yml`) joined with the code review. Empty joins nothing, and each review dispatches on its own.
         required: false
         type: string
         default: AI QA
@@ -68,7 +68,7 @@ jobs:
     steps:
       # Dispatches on the default branch, so a pull request can never change its own fixer or merger.
       - name: Join the review with QA
-        uses: fbrissi/github-actions/actions/pr-gate@v3
+        uses: fbrissi/github-actions/actions/pr-gate@v4
         with:
           command: feedback-dispatch
           fix-workflow: ${{ inputs.fix-workflow }}
@@ -78,3 +78,34 @@ jobs:
           review-check-name: ${{ inputs.review-check-name }}
           qa-workflow: ${{ inputs.qa-workflow }}
           review-workflow: ${{ inputs.review-workflow }}
+
+  # A join that failed dispatched nothing, so without this the pull request would wait in silence. A cancelled run or a join
+  # its group dropped posts nothing. It uses the permission the join already has, and its own group: a handoff pending
+  # in the join's group would drop a join.
+  join-failed:
+    name: Hand Off Failed Join
+    needs: join
+    if: ${{ always() && !cancelled() && needs.join.result == 'failure' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      pull-requests: write
+    timeout-minutes: 5
+    concurrency:
+      group: quality-join-handoff-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      # GITHUB_TOKEN posts it, a bot `/ai-resume` does not trust by default, so the handoff names the stage to resume.
+      - name: Hand off the failed join
+        uses: fbrissi/github-actions/actions/ai-delivery@v4
+        with:
+          command: handoff
+          github-token: ${{ github.token }}
+          task: qa
+          stage-workflows: qa=${{ inputs.qa-workflow }}
+          pr: ${{ github.event.pull_request.number }}
+          head-marker: quality-join failed
+          blocker: >-
+            The join of the code review and QA failed, so neither a fix pass nor the merge decision may have followed. Read
+            the failed job of the run linked below and fix its cause if it is not transient (an API error, or a permission
+            the caller does not grant), then re-run that job (it joins again), or resume to run QA again, which joins when
+            it ends.

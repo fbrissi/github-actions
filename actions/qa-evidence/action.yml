@@ -42,9 +42,6 @@ outputs:
   artifact-url:
     description: Download URL of the artifact; empty when nothing passed validation.
     value: ${{ steps.upload.outputs.artifact-url }}
-  attached:
-    description: Deprecated alias of `count`, kept for v1 callers.
-    value: ${{ steps.prepare.outputs.count }}
 
 runs:
   using: composite

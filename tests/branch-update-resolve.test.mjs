@@ -21,14 +21,8 @@ describe('branch-update resolve job', () => {
     assert.doesNotMatch(agent, /app-token|APP_PRIVATE_KEY/);
   });
 
-  it('keeps the App keys loaded from AWS out of the environment while the agent runs', () => {
-    const agent = job.indexOf('name: Resolve the update');
-    const token = job.indexOf('create-github-app-token');
-    const before = job.lastIndexOf('name: Clear secrets from AWS', agent);
-    assert.ok(job.indexOf('name: Check settings') < before && /APPLY_APP_PRIVATE_KEY=/.test(job.slice(before, agent)), 'cleared after the settings check');
-    const reload = job.lastIndexOf('name: Load secrets from AWS', token);
-    assert.ok(agent < reload, 'loaded again only for the token');
-    assert.match(job.slice(reload, token), /if: \$\{\{ success\(\) && \(steps\.decide\.outputs\.resolution == 'resolved'\) && inputs\.app-role-to-assume == '' && inputs\.aws-role-to-assume != '' && inputs\.secrets-id != '' \}\}/);
+  it('never loads an App key from AWS in the job of the agent', () => {
+    assert.doesNotMatch(job, /env\.[A-Z]+_APP_PRIVATE_KEY|keys: [^\n]*_APP_PRIVATE_KEY/);
   });
 
   it('with app-role-to-assume, pushes the resolution from a job that never checks out or runs the agent', () => {

@@ -1,6 +1,6 @@
 # Social Content
 
-Three reusable workflows run the social content flow of `fbrissi/ai-skills` (`v1`, `docs/social-content.md`
+Three reusable workflows run the social content flow of `fbrissi/ai-skills` (`v2`, `docs/social-content.md`
 there): an agent per platform (`facebook-content`, `instagram-content`, `youtube-content`, `linkedin-content`,
 `x-content`, `threads-content`) generates a batch and opens
 a review issue, writers ask for changes with `/adjust` or approve with `/aprove`, and deterministic publishers (no
@@ -82,7 +82,7 @@ permissions: {}
 
 jobs:
   generate:
-    uses: fbrissi/github-actions/.github/workflows/social-content-generate.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/social-content-generate.yml@v4
     permissions:
       contents: read
       id-token: write
@@ -106,7 +106,7 @@ jobs:
 | `instructions` | `""` | Extra instructions for this run. |
 | `video` | `true` | Video tools and `video-shorts` for Facebook and Instagram; YouTube always gets them. |
 | `extra-skills` | `""` | Optional skills the agents use when installed, for example `copywriting social remotion-best-practices ffmpeg dev`. |
-| `skills-ref` | `v1` | fbrissi/ai-skills tag or SHA. |
+| `skills-ref` | `v2` | fbrissi/ai-skills tag or SHA. |
 | `harness`, `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort` | variables | See [Variables](../configuration.md#variables). |
 | `timeout-minutes` / `job-timeout-minutes` | `90` / `120` | Agent and job timeouts. |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Optional GitHub App; without it (or its key) the job uses `GITHUB_TOKEN`. |
@@ -121,7 +121,7 @@ jobs:
 | `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
 | `secrets-map` | `""` | `TARGET=SOURCE` lines: which key of the JSON secret feeds each workflow secret; unmapped secrets use their own name. See [Secrets from AWS Secrets Manager](../configuration.md#one-secret-per-organization-and-secrets-map). |
 | `repo-secrets-id` | `""` | Secrets Manager secret with only this repository's keys (`GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN`, `GOOGLE_API_KEY`, `AZURE_SPEECH_KEY`, `SLACK_BOT_TOKEN`), read with `aws-role-to-assume` right after the same keys of `secrets-id`: a key in either secret works, this one wins, and a GitHub secret still wins over both. The model tokens stay in `secrets-id`. See [All credentials in AWS](#all-credentials-in-aws). |
-| `app-role-to-assume` | `""` | Set it when the App keys live in their own secret: the agent's job then never loads an App key from AWS and opens the review issue with `GITHUB_TOKEN` (or a GitHub secret `AGENT_APP_PRIVATE_KEY`). Empty keeps loading the App key from `secrets-id` (deprecated, warned). See [Keep the App keys away from the agent](../configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume). |
+| `app-role-to-assume` | `""` | Set it when the App keys live in their own secret: the agent's job then never loads an App key from AWS and opens the review issue with `GITHUB_TOKEN` (or a GitHub secret `AGENT_APP_PRIVATE_KEY`). Required with `aws-role-to-assume`: the run is refused without it. See [Keep the App keys away from the agent](../configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume). |
 
 Secrets: `GOOGLE_DRIVE_CLIENT_SECRET` and `GOOGLE_DRIVE_REFRESH_TOKEN` (scope `drive.file`, required, as GitHub secrets
 or `secrets-id` keys); `ANTHROPIC_API_KEY`
@@ -154,7 +154,7 @@ jobs:
       && contains(github.event.issue.labels.*.name, 'marketing-content')
       && github.event.comment.user.type != 'Bot'
       && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) }}
-    uses: fbrissi/github-actions/.github/workflows/social-content-adjust.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/social-content-adjust.yml@v4
     permissions:
       contents: read
       id-token: write
@@ -261,7 +261,7 @@ jobs:
       && contains(github.event.issue.labels.*.name, 'marketing-content')
       && github.event.comment.user.type != 'Bot'
       && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) }}
-    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v4
     permissions:
       contents: read
       id-token: write
@@ -355,7 +355,7 @@ on:
     - cron: "0 12 * * 2,4" # LinkedIn: Tuesday and Thursday, 9:00 in America/Sao_Paulo
 jobs:
   publish:
-    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v4
     permissions:
       contents: read
       id-token: write
@@ -423,7 +423,7 @@ on:
     - cron: "0 12,18 * * 1-5" # X: 9:00 and 15:00 in America/Sao_Paulo
 jobs:
   publish:
-    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/social-content-publish.yml@v4
     permissions:
       contents: read
       id-token: write

@@ -25,9 +25,9 @@ inputs:
     required: false
     default: "0"
   require-green-checks:
-    description: "`context`: `true` refuses `/apply` while other checks of the head are not green."
+    description: "`context`: `true` refuses `/apply` while other checks of the head are not green; `false` turns the gate off."
     required: false
-    default: "false"
+    default: "true"
   ignored-checks:
     description: "`context`: regular expressions (one per line or comma separated) of check run names and status contexts the `/apply` checks gate ignores."
     required: false
@@ -38,6 +38,10 @@ inputs:
     default: ""
   apply-without-approval:
     description: "`context`: GitHub logins (one per line or comma separated) that run `/apply` and `/unlock` without an `apply-approvers` approval."
+    required: false
+    default: ""
+  apply-force-users:
+    description: "`context`: GitHub logins (one per line or comma separated) that, being repository admins too, may run `/apply --force <reason>`, which skips only the checks gate. List the people who can bypass the merge rules. Empty turns it off."
     required: false
     default: ""
   pr-number:
@@ -142,6 +146,7 @@ runs:
         TERRAFORM_PR_IGNORED_CHECKS: ${{ inputs.ignored-checks }}
         TERRAFORM_PR_APPLY_APPROVERS: ${{ inputs.apply-approvers }}
         TERRAFORM_PR_APPLY_WITHOUT_APPROVAL: ${{ inputs.apply-without-approval }}
+        TERRAFORM_PR_APPLY_FORCE_USERS: ${{ inputs.apply-force-users }}
       run: node "$GITHUB_ACTION_PATH/main.mjs"
 
 branding:

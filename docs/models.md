@@ -11,7 +11,7 @@ differs from that.
 
 | Stage (`<STAGE>`) | Model | Effort | Why |
 |---|---|---|---|
-| `IMPLEMENT` | `claude-opus-5-5` | `high` | Writes the code and runs the review and QA cycle as subagents (they inherit the model). The largest time share (about 19 h a month in nota-profile), median 17 min, p90 36 min, and the only stage that hit its 50-minute timeout (2 runs). A weaker model here costs more rounds downstream. |
+| `IMPLEMENT` | `claude-opus-5-5` | `high` | Writes the code and runs the review and QA cycle as subagents (they inherit the model). The largest time share (about 19 h a month in the measured repository), median 17 min, p90 36 min, and the only stage that hit its 50-minute timeout (2 runs). A weaker model here costs more rounds downstream. |
 | `ISSUE_RESOLVE` | `claude-opus-5-5` | `high` | Same work as `IMPLEMENT`, starting from a production error. |
 | `TECHNICAL_REFINEMENT` | `claude-opus-5-5` | `high` | Designs the change against the code base; p90 17-22 min, and its plan drives `IMPLEMENT`. |
 | `BUSINESS_REFINEMENT` | `claude-sonnet-5-5` | `medium` | Turns a ticket into scoped issues; reading and writing, median 3 min. |
@@ -28,8 +28,7 @@ differs from that.
 | `SOCIAL_CONTENT_GENERATE`, `SOCIAL_CONTENT_ADJUST` | `claude-sonnet-5-5` | `medium` | Copywriting from a release note. |
 
 `ai-resume.yml` runs no agent. Caller-specific agents that call `ai-harness` directly use their workflow name as the
-stage (for example `INPI_RPI_WATCH`); nota-profile's `nfse-technical-notes.yml` keeps its own `NFSE_AGENT_CLAUDE_*`
-override (Opus, `high`).
+stage (for example `INPI_RPI_WATCH`), or keep variables of their own (for example `NFSE_AGENT_CLAUDE_*`).
 
 Fable 5.2 (`claude-fable-5-2`) costs twice Opus 5.5 per token; no stage showed failures that a stronger model would fix,
 so none uses it. Haiku 5.5 is about 40 times cheaper than Opus 5.5, so it is used only where the output is checked by
@@ -37,8 +36,8 @@ code or by a later stage.
 
 ## Evidence
 
-From oliblish-dev/nota-profile, the last 30 days to 2026-12-02 (AI step only, minutes). It ran Sonnet `medium` until
-2026-11-27 and Opus `high` after.
+From one repository that runs these stages, the last 30 days to 2026-12-02 (AI step only, minutes). It ran Sonnet
+`medium` until 2026-11-27 and Opus `high` after.
 
 | Stage | Runs | Success | Median / p90 | Timeouts |
 |---|---|---|---|---|

@@ -197,7 +197,6 @@ describe('buildPrompt', () => {
       'status-labels': 'ready=state:ready\n\n done=state:done ',
       project: 'octo/7',
       'project-status-options': 'needs-review=Technical Refinement\nbusiness-blocked=Blocked',
-      context: 'Keep the public API stable.',
       instructions: 'Skip the BDD scenarios.'
     }), { repository: 'octo/app', runUrl: 'https://github.com/octo/app/actions/runs/42' });
     assert.match(prompt, /^You are the task-implementer agent running the `implement` task .* in the GitHub repository octo\/app/);
@@ -206,7 +205,7 @@ describe('buildPrompt', () => {
     assert.match(prompt, /- project: octo\/7\n- project-status-options:\n {4}needs-review=Technical Refinement\n {4}business-blocked=Blocked\n/);
     assert.match(prompt, /repository profile \(`docs\/ai\/delivery\.md`\)/);
     assert.match(prompt, /When issue #12 is already delivered .* open no pull request: comment on the issue where it was delivered .* set its status to `done` .* close it as completed, and stop\. Never leave it `in-progress` or `in-review` without a pull request\./);
-    assert.match(prompt, /Additional context from the caller:\nKeep the public API stable\.\n\nAdditional instructions for this run:\nSkip the BDD scenarios\.\n$/);
+    assert.match(prompt, /\n\nAdditional instructions for this run:\nSkip the BDD scenarios\.\n$/);
     assert.doesNotMatch(prompt, /milestone:|source:|JIRA_/);
   });
 

@@ -6,7 +6,8 @@
    on a head branch matching `branch-prefixes` (when set), without `hold-labels`, free of conflicts, with every check
    run and commit status on the head commit completed and
    successful (`neutral` and `skipped` count; runs started by review or check events, such as the dispatcher, are
-   ignored), with no standing `CHANGES_REQUESTED`, at least `required-human-approvals` approvals on the head commit by
+   ignored), with a merge decision by the [verdict of the code review](review-verdict.md) (no standing
+   `CHANGES_REQUESTED`, comment, or finding without an answer), at least `required-human-approvals` approvals on the head commit by
    users (not bots or Apps; none when the base branch matches `human-approval-exempt-base-prefixes` and the author
    matches `human-approval-exempt-authors`, unless the pull request has one of the `approval-labels`; with
    `human-approval-min-risk`, see [Risk-based human approval](#risk-based-human-approval) below), no unresolved review threads, and no decision recorded for the head
@@ -20,9 +21,10 @@
    failed CI checks, and failed commit statuses get a `fix-workflow` pass (which merges the base and repairs CI) when
    one could run on the head (opted in, not escalated, rounds left, no pass on this head yet): the job dispatches it
    with the App token (which needs Actions write) and records a `repair-dispatched` marker of the head, so later
-   decisions on that head wait for the pass. A failed AI check (Code Review, AI QA, PR Fix), a person's standing
-   request for changes, a pass that cannot run, or a failed dispatch posts one `merge-decision` handoff to the
-   requester instead. A request for changes by a bot counts only on the head it reviewed. A decision that holds the
+   decisions on that head wait for the pass. Changes the review, a person, or failed QA ask for on this head get one
+   too, unless the join or the review event already dispatched it. A failed AI check (Code Review, PR Fix), a partial or
+   missing verdict, a pass that left a finding open or did not report, a person's request for changes on an earlier
+   commit, a pass that cannot run, or a failed dispatch posts one `merge-decision` handoff to the requester instead. A request for changes by a bot counts only on the head it reviewed. A decision that holds the
    pull request (merge-risk above the base's maximum or a path floor) also hands off, and so do a failed code review
    (stage `code-review`) and QA without a verdict (stage `qa`); `/ai-resume` reruns those stages. For `/ai-resume` to
    find the review and QA handoffs, list their App in the resume caller's `trusted-bots`.
@@ -45,6 +47,9 @@
    from `/ai-resume merge-decision <text>`) can only make the decision stricter: the prompt says they never raise the
    max risk, add base branches, lower approvals, remove hold labels, or turn auto-merge on. Agents get `gh` from
    [`setup-gh`](../../actions/setup-gh/README.md) when the runner lacks it.
+
+When the gate itself fails, **Hand Off Failed Gate** posts one handoff per commit; see
+[When a gate fails](pr-feedback-loop.md#when-a-gate-fails).
 
 ### Risk-based human approval
 
@@ -112,7 +117,7 @@ permissions: {}
 jobs:
   merge-decision:
     name: Merge Decision
-    uses: fbrissi/github-actions/.github/workflows/merge-decision.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/merge-decision.yml@v4
     permissions:
       actions: read
       checks: read
@@ -124,6 +129,7 @@ jobs:
     with:
       pr-number: ${{ inputs.pr_number }}
       auto-merge: false
+      # qa-check-name: "" # without qa.yml
     secrets: inherit
 ```
 
@@ -147,14 +153,16 @@ The review request uses the same App with `pull-requests: write`.
 | `fix-opt-in-label`, `fix-branch-prefixes`, `fix-max-rounds`, `fix-escalation-label` | `ai:auto-fix`, `""`, `3`, `ai:needs-human` | Set them as the `opt-in-label`, `branch-prefixes`, `max-rounds`, and `escalation-label` of the PR Fix caller, so the gate only waits for a pass the pull request could get. |
 | `fix-max-conflict-rounds` | `2` | The `max-conflict-rounds` of the PR Fix caller. A conflict is sent to a conflict pass while it has rounds left, whatever the other fix rounds used; after them, a person gets the handoff. |
 | `fix-ignore-authors` | `""` | The `ignore-authors` of the PR Feedback Dispatch caller; their feedback never waits for a queued fix run. |
+| `review-check-name` | `Code Review` | Check run of the code review whose [verdict](review-verdict.md) the gate reads. Set it to `""` only when the repository has no AI code review. |
+| `review-workflow` | `code-review.yml` | File name of the code review caller. |
+| `qa-check-name` | `AI QA` | Check run of the QA workflow. The gate waits until it reported on the head commit. Set it to `""` only when [no QA workflow reports one](review-verdict.md#repositories-without-qa). |
 | `branch-prefixes` | `""` | Head branch prefixes a pull request must match (`startsWith`), for example `feature/ release/ hotfix/ bugfix/`; empty decides on every pull request. |
 | `skills` | `merge-risk` | Skills installed for the harness. |
 | `agents` | `""` | Agents installed for the harness (Claude Code or OpenCode agents of the same name). |
 | `prompt` | `""` | Overrides the generated prompt. |
 | `instructions` | `""` | Per-run instructions appended to the prompt under `Additional instructions for this run:`. |
-| `prompt-append` | `""` | Deprecated, use `instructions`. Appended to the prompt. |
 | `skill-source` | `ai-skills` | `ai-skills` (at `ai-skills-ref`), `base` (the base branch tip), or `none`. |
-| `ai-skills-ref` | `v1` | `fbrissi/ai-skills` tag or SHA used with `ai-skills`. |
+| `ai-skills-ref` | `v2` | `fbrissi/ai-skills` tag or SHA used with `ai-skills`. |
 | `base-skills-path` | `.rulesync/skills` | Skills directory read from the base branch tip with `base`. |
 | `environment` | `merge-decision` | Environment of the decision job; its secrets are visible to the job. |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the merge GitHub App. |
@@ -164,7 +172,7 @@ The review request uses the same App with `pull-requests: write`.
 | `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
 | `secrets-id` | `""` | Secrets Manager secret (ID or ARN, a JSON object) whose keys stand in for the secrets the caller does not pass. Empty uses only GitHub secrets. |
 | `secrets-map` | `""` | `TARGET=SOURCE` lines: which key of the JSON secret feeds each workflow secret; unmapped secrets use their own name. See [Secrets from AWS Secrets Manager](../configuration.md#one-secret-per-organization-and-secrets-map). |
-| `app-role-to-assume` | `""` | IAM role ARN that reads `app-secrets-id`, the GitHub App private keys. With it, only jobs in `publish-environment` that never run the agent or pull request code assume it, and the agent's jobs read only `secrets-id`. Empty keeps one role (deprecated, warned). See [Keep the App keys away from the agent](../configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume). |
+| `app-role-to-assume` | `""` | IAM role ARN that reads `app-secrets-id`, the GitHub App private keys. With it, only jobs in `publish-environment` that never run the agent or pull request code assume it, and the agent's jobs read only `secrets-id`. Required with `aws-role-to-assume`: the run is refused without it. See [Keep the App keys away from the agent](../configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume). |
 | `app-secrets-id` | `""` | Secrets Manager secret with the App private keys, read with `app-role-to-assume`. |
 | `app-secrets-map` | `""` | `TARGET=SOURCE` lines for `app-secrets-id`, like `secrets-map`. |
 | `publish-environment` | `ai-publish` | GitHub environment of the jobs that read `app-secrets-id` when `app-role-to-assume` is set. |

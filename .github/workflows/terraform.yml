@@ -63,10 +63,10 @@ on:
       require-green-checks:
         description: >-
           `true` refuses `/apply` while another check run or commit status of the head is running, pending, or failed
-          (this workflow's own are ignored). Off by default in v3; it becomes the default in the next major.
+          (this workflow's own are ignored). `false` turns the gate off.
         required: false
         type: string
-        default: "false"
+        default: "true"
       ignored-checks:
         description: >-
           Regular expressions, one per line or comma separated, matched against check run names and status contexts
@@ -86,6 +86,15 @@ on:
         description: >-
           GitHub logins, one per line or comma separated, that run `/apply` and `/unlock` without an `apply-approvers`
           approval.
+        required: false
+        type: string
+        default: ""
+      apply-force-users:
+        description: >-
+          GitHub logins, one per line or comma separated, that may run `/apply --force <reason>` in an emergency; they must
+          be repository admins too. It skips only the checks gate, never the approval, the plan, or the up-to-date
+          branch, and the reply records who, why, and which checks. List the people who can bypass the merge rules.
+          Empty uses the `TF_APPLY_FORCE_USERS` variable; both empty turn it off.
         required: false
         type: string
         default: ""
@@ -119,6 +128,8 @@ jobs:
     timeout-minutes: 5
     if: ${{ github.event_name == 'pull_request' || (github.event_name == 'issue_comment' && github.event.issue.pull_request && (startsWith(github.event.comment.body, '/plan') || startsWith(github.event.comment.body, '/apply') || startsWith(github.event.comment.body, '/unlock'))) }}
     permissions:
+      actions: read
+      checks: read
       contents: read
       pull-requests: write
       statuses: write
@@ -130,7 +141,7 @@ jobs:
       lock-id: ${{ steps.context.outputs.lock-id }}
     steps:
       - id: context
-        uses: fbrissi/github-actions/actions/terraform-pr@v3
+        uses: fbrissi/github-actions/actions/terraform-pr@v4
         with:
           command: context
           roots: ${{ inputs.roots }}
@@ -140,6 +151,7 @@ jobs:
           ignored-checks: ${{ inputs.ignored-checks }}
           apply-approvers: ${{ inputs.apply-approvers }}
           apply-without-approval: ${{ inputs.apply-without-approval }}
+          apply-force-users: ${{ inputs.apply-force-users || vars.TF_APPLY_FORCE_USERS }}
 
   plan:
     name: Terraform / plan ${{ matrix.root.name }}
@@ -163,7 +175,7 @@ jobs:
       TF_SHA: ${{ needs.context.outputs.sha }}
       TF_PR: ${{ needs.context.outputs.pr-number }}
     steps:
-      - uses: fbrissi/github-actions/actions/terraform-pr@v3
+      - uses: fbrissi/github-actions/actions/terraform-pr@v4
         with:
           command: status
           sha: ${{ env.TF_SHA }}
@@ -175,7 +187,7 @@ jobs:
           ref: ${{ env.TF_SHA }}
           persist-credentials: false
       - id: run
-        uses: fbrissi/github-actions/actions/terraform-run@v3
+        uses: fbrissi/github-actions/actions/terraform-run@v4
         with:
           mode: plan
           root-name: ${{ matrix.root.name }}
@@ -193,7 +205,7 @@ jobs:
           sha: ${{ env.TF_SHA }}
       - id: render
         if: ${{ always() && steps.run.outputs.text-file != '' }}
-        uses: fbrissi/github-actions/actions/terraform-pr@v3
+        uses: fbrissi/github-actions/actions/terraform-pr@v4
         with:
           command: render
           kind: plan
@@ -205,14 +217,14 @@ jobs:
           sha: ${{ env.TF_SHA }}
           plan-sha256: ${{ steps.run.outputs.plan-sha256 }}
       - if: ${{ always() && steps.render.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/terraform-pr@v3
+        uses: fbrissi/github-actions/actions/terraform-pr@v4
         with:
           command: comment
           pr-number: ${{ env.TF_PR }}
           marker: <!-- terraform:plan:${{ matrix.root.name }} -->
           body-file: ${{ runner.temp }}/terraform-plan-${{ matrix.root.name }}.md
       - if: ${{ always() }}
-        uses: fbrissi/github-actions/actions/terraform-pr@v3
+        uses: fbrissi/github-actions/actions/terraform-pr@v4
         with:
           command: status
           sha: ${{ env.TF_SHA }}
@@ -230,7 +242,7 @@ jobs:
     permissions:
       statuses: write
     steps:
-      - uses: fbrissi/github-actions/actions/terraform-pr@v3
+      - uses: fbrissi/github-actions/actions/terraform-pr@v4
         with:
           command: gate
           roots: ${{ inputs.roots }}
@@ -261,7 +273,7 @@ jobs:
           ref: ${{ env.TF_SHA }}
           persist-credentials: false
       - id: run
-        uses: fbrissi/github-actions/actions/terraform-run@v3
+        uses: fbrissi/github-actions/actions/terraform-run@v4
         with:
           mode: check
           plan-sha256: ${{ matrix.root.plan-sha256 }}
@@ -279,7 +291,7 @@ jobs:
           sha: ${{ env.TF_SHA }}
       - id: render
         if: ${{ always() && steps.run.outputs.text-file != '' }}
-        uses: fbrissi/github-actions/actions/terraform-pr@v3
+        uses: fbrissi/github-actions/actions/terraform-pr@v4
         with:
           command: render
           kind: check
@@ -290,7 +302,7 @@ jobs:
           sha: ${{ env.TF_SHA }}
           plan-sha256: ${{ steps.run.outputs.plan-sha256 }}
       - if: ${{ always() && steps.render.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/terraform-pr@v3
+        uses: fbrissi/github-actions/actions/terraform-pr@v4
         with:
           command: comment
           pr-number: ${{ env.TF_PR }}
@@ -377,14 +389,14 @@ jobs:
       TF_SHA: ${{ needs.context.outputs.sha }}
       TF_PR: ${{ needs.context.outputs.pr-number }}
     steps:
-      - uses: fbrissi/github-actions/actions/terraform-pr@v3
+      - uses: fbrissi/github-actions/actions/terraform-pr@v4
         with:
           command: status
           sha: ${{ env.TF_SHA }}
           context: terraform/apply/${{ matrix.root.name }}
           state: pending
           description: Applying
-      - uses: fbrissi/github-actions/actions/terraform-pr@v3
+      - uses: fbrissi/github-actions/actions/terraform-pr@v4
         with:
           command: verify-head
           pr-number: ${{ env.TF_PR }}
@@ -394,7 +406,7 @@ jobs:
           ref: ${{ env.TF_SHA }}
           persist-credentials: false
       - id: run
-        uses: fbrissi/github-actions/actions/terraform-run@v3
+        uses: fbrissi/github-actions/actions/terraform-run@v4
         with:
           mode: apply
           plan-sha256: ${{ matrix.root.plan-sha256 }}
@@ -413,7 +425,7 @@ jobs:
           sha: ${{ env.TF_SHA }}
       - id: render
         if: ${{ always() && steps.run.outputs.text-file != '' }}
-        uses: fbrissi/github-actions/actions/terraform-pr@v3
+        uses: fbrissi/github-actions/actions/terraform-pr@v4
         with:
           command: render
           kind: apply
@@ -424,13 +436,13 @@ jobs:
           sha: ${{ env.TF_SHA }}
           plan-sha256: ${{ steps.run.outputs.plan-sha256 }}
       - if: ${{ always() && steps.render.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/terraform-pr@v3
+        uses: fbrissi/github-actions/actions/terraform-pr@v4
         with:
           command: comment
           pr-number: ${{ env.TF_PR }}
           body-file: ${{ runner.temp }}/terraform-apply-${{ matrix.root.name }}.md
       - if: ${{ always() }}
-        uses: fbrissi/github-actions/actions/terraform-pr@v3
+        uses: fbrissi/github-actions/actions/terraform-pr@v4
         with:
           command: status
           sha: ${{ env.TF_SHA }}
@@ -448,7 +460,7 @@ jobs:
     permissions:
       statuses: write
     steps:
-      - uses: fbrissi/github-actions/actions/terraform-pr@v3
+      - uses: fbrissi/github-actions/actions/terraform-pr@v4
         with:
           command: gate
           roots: ${{ inputs.roots }}
@@ -480,7 +492,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - id: run
-        uses: fbrissi/github-actions/actions/terraform-run@v3
+        uses: fbrissi/github-actions/actions/terraform-run@v4
         with:
           mode: unlock
           root-name: ${{ matrix.root.name }}
@@ -497,7 +509,7 @@ jobs:
           lock-id: ${{ needs.context.outputs.lock-id }}
       - id: render
         if: ${{ always() && steps.run.outputs.text-file != '' }}
-        uses: fbrissi/github-actions/actions/terraform-pr@v3
+        uses: fbrissi/github-actions/actions/terraform-pr@v4
         with:
           command: render
           kind: unlock
@@ -507,7 +519,7 @@ jobs:
           body-file: ${{ runner.temp }}/terraform-unlock-${{ matrix.root.name }}.md
           sha: ${{ env.TF_SHA }}
       - if: ${{ always() && steps.render.outcome == 'success' }}
-        uses: fbrissi/github-actions/actions/terraform-pr@v3
+        uses: fbrissi/github-actions/actions/terraform-pr@v4
         with:
           command: comment
           pr-number: ${{ env.TF_PR }}

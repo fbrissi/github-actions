@@ -34,14 +34,18 @@
    `merge-workflow` (for example `merge-decision.yml`) in the caller and `Actions: Read and write` on the fixer App;
    without them a pass that pushes nothing leaves the pull request waiting for the next event.
 
+When the gate itself fails, or the merge decision of a clean head or after a pass cannot be dispatched, **Hand Off Failed Gate** posts one
+handoff per commit; see [When a gate fails](pr-feedback-loop.md#when-a-gate-fails).
+
 ### Extra rounds and diagnostic mode
 
 `max-rounds` is no longer a wall. When the rounds are used up (or a finding stays open in two rounds in a row), the gate
 decides before it escalates:
 
-1. **Clean head**: when every check of the head (the code review and QA included) is green, nothing is pending, and no
-   review thread is open, it outputs `merge` and the **Dispatch Merge Decision** job dispatches `merge-workflow`
-   instead of escalating (needs `merge-workflow`).
+1. **Clean head**: when the [review verdict](review-verdict.md) decides for the merge decision (every check of the head
+   green, QA included, nothing pending, and no review thread open), it outputs `merge` and the **Dispatch Merge Decision** job dispatches `merge-workflow`
+   instead of escalating (needs `merge-workflow`). A partial or missing verdict escalates at once: no fix pass completes
+   a review.
 2. **Diagnostic round**: otherwise one extra round runs with `fix-escalation-model` and `fix-escalation-effort` (Claude
    Code only). It does not start by fixing: it reads the ledger (`<!-- ai-pr-fix-ledger v1 -->`, one comment edited in
    place by the fixer, a table of finding, attempts, and status) and the `<!-- pr-fix progress ... -->` round comments,
@@ -55,8 +59,12 @@ decides before it escalates:
    threads". `max-rounds-hard` equal to `max-rounds` keeps the old fixed budget.
 
 Each round comment ends with `<!-- pr-fix progress round=N start=<sha> end=<sha> mode=normal|diagnostic open=<ids> -->`
-and `- fixed <id>: ...` / `- open (environment|defect) <id>: ...` lines, written from the report lines
-`pr-fix-fixed: <id>: <what>` and `pr-fix-unfixed: environment|defect: <id>: <reason>`; ids are compared without case.
+a `pr-fix-state: settled|open|missing|invalid|failed findings=<n>` line, and `- fixed <id>: ...` / `- refused <id>: ...` /
+`- open (environment|defect) <id>: ...` lines, written from the report lines `pr-fix-findings: <id>, <id>` (or `none`),
+`pr-fix-fixed: <id>: <what>`, `pr-fix-refused: <id>: <reason>`, and `pr-fix-unfixed: environment|defect: <id>: <reason>`; ids
+are compared without case. After a pass that pushes nothing, only a `settled` report reaches the merge decision; a custom
+`prompt` or skill that does not print these lines hands the pull request to a person. See
+[After a fix pass without a push](review-verdict.md#after-a-fix-pass-without-a-push).
 Conflict passes keep their own rounds and never take part in this budget. Before pushing, the fixer runs what failed on
 the head (a single scenario with its own filter, the coverage command on the touched files) and says what it could not
 run; the default `timeout-minutes` is `40`.
@@ -94,8 +102,9 @@ permissions: {}
 jobs:
   pr-fix:
     name: PR Fix
-    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v4
     permissions:
+      actions: read
       checks: write
       id-token: write
       issues: read
@@ -103,11 +112,16 @@ jobs:
     with:
       pr-number: ${{ inputs.pr_number }}
       branch-prefixes: ai/
+      # qa-check-name: "" # without qa.yml
       instructions: ${{ inputs.instructions }}
       node-version: "24"
       install-command: npm ci
     secrets: inherit
 ```
+
+The caller job must grant `actions: read`: past `max-rounds` the gate lists the Actions runs of the head to tell
+whether it is [clean](#extra-rounds-and-diagnostic-mode). A caller that does not grant it gets a startup failure on every
+run, with no job and no handoff. The permission is new in v4; granting it while still on v3 changes nothing.
 
 The fixer GitHub App needs `Contents: Read and write`, `Pull requests: Read and write`, `Issues: Read`,
 `Actions: Read` (`Read and write` with `merge-workflow`), and `Checks: Read`. When it is not the agent App, add its bot to `trusted-bots` of the
@@ -128,13 +142,15 @@ The fixer GitHub App needs `Contents: Read and write`, `Pull requests: Read and 
 | `agents` | `""` | Agents installed for the harness (Claude Code or OpenCode agents of the same name). |
 | `prompt` | `""` | Overrides the generated prompt. |
 | `instructions` | `""` | Per-run instructions appended to the prompt under `Additional instructions for this run:`. |
-| `prompt-append` | `""` | Deprecated, use `instructions`. Appended to the prompt. |
 | `skill-source` | `ai-skills` | `ai-skills` (at `ai-skills-ref`), `base` (the PR base commit), or `none`. |
-| `ai-skills-ref` | `v1` | `fbrissi/ai-skills` tag or SHA used with `ai-skills`. |
+| `ai-skills-ref` | `v2` | `fbrissi/ai-skills` tag or SHA used with `ai-skills`. |
 | `base-skills-path` | `.rulesync/skills` | Skills directory read from the base commit with `base`. |
 | `check-name` | `PR Fix` | Check run name. |
 | `merge-workflow` | `""` | Workflow dispatched with `pr_number` after a successful pass, for example `merge-decision.yml`. Needs `Actions: Read and write` on the fixer App. Empty disables it. |
-| `qa-check-name` | `""` | QA check run of [`qa.yml`](review-and-qa.md): the pass also fixes the findings in the report of its newest failing run on the head commit and answers them in one pull request comment. Empty fixes review feedback only. |
+| `qa-check-name` | `AI QA` | QA check run of [`qa.yml`](review-and-qa.md): the pass also fixes the findings in the report of its newest failing run on the head commit and answers them in one pull request comment. Past `max-rounds`, the gate waits for it before a merge decision. Set it to `""` only when [no QA workflow reports one](review-verdict.md#repositories-without-qa). |
+| `ignore-authors` | `""` | The `ignore-authors` of the PR Feedback Dispatch caller: past `max-rounds`, their comments never ask for a fix. |
+| `review-check-name` | `Code Review` | Check run of the code review whose [verdict](review-verdict.md) the gate reads. Set it to `""` only when the repository has no AI code review. |
+| `review-workflow` | `code-review.yml` | File name of the code review caller. |
 | `environment` | `pr-fix` | Environment of the fix and follow-up jobs; its secrets are visible to them. |
 | `agent-client-id` | `AGENT_APP_CLIENT_ID` | Client ID of the fixer GitHub App. |
 | `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC to read `secrets-id`; the caller job needs `id-token: write`. See [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager). |
@@ -143,7 +159,7 @@ The fixer GitHub App needs `Contents: Read and write`, `Pull requests: Read and 
 | `secrets-map` | `""` | `TARGET=SOURCE` lines: which key of the JSON secret feeds each workflow secret; unmapped secrets use their own name. See [Secrets from AWS Secrets Manager](../configuration.md#one-secret-per-organization-and-secrets-map). |
 | `repo-secrets-id` | `""` | Secrets Manager secret with only this repository's keys, read in the agent's job with `aws-role-to-assume` for the `runtime-env-keys`. With it, `secrets-id` is no longer read for `RUNTIME_ENV`. See [Repository secrets](../configuration.md#repository-secrets-repo-secrets-id-runtime-env-keys). |
 | `runtime-env-keys` | `""` | Comma-, space-, or newline-separated keys of `repo-secrets-id` composed into the [runtime environment](../delivery/runtime-environment.md) (`KEY=value` lines); a non-empty `RUNTIME_ENV` secret wins. Missing keys are skipped. Pass `''` when the run must not get them. |
-| `app-role-to-assume` | `""` | IAM role ARN that reads `app-secrets-id`, the GitHub App private keys. With it, only jobs in `publish-environment` that never run the agent or pull request code assume it, and the agent's jobs read only `secrets-id`. Empty keeps one role (deprecated, warned). See [Keep the App keys away from the agent](../configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume). |
+| `app-role-to-assume` | `""` | IAM role ARN that reads `app-secrets-id`, the GitHub App private keys. With it, only jobs in `publish-environment` that never run the agent or pull request code assume it, and the agent's jobs read only `secrets-id`. Required with `aws-role-to-assume`: the run is refused without it. See [Keep the App keys away from the agent](../configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume). |
 | `app-secrets-id` | `""` | Secrets Manager secret with the App private keys, read with `app-role-to-assume`. |
 | `app-secrets-map` | `""` | `TARGET=SOURCE` lines for `app-secrets-id`, like `secrets-map`. |
 | `publish-environment` | `ai-publish` | GitHub environment of the jobs that read `app-secrets-id` when `app-role-to-assume` is set. |

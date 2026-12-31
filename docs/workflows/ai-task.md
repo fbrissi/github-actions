@@ -28,8 +28,8 @@ for the current one, and only the newest waiting run is kept.
 
 Task parameters are the [`ai-task` action inputs](../../actions/ai-task/README.md#inputs) under the same names: `task`,
 `source`, `source-tracker`, `source-language`, `milestone`, `issue`, `branch`, `base-branch`, `milestone-template`,
-`output-language`, `status-labels`, `project`, `project-status-field`, `project-status-options`, `research-sources`, `instructions`, `context` (deprecated alias), `profile`,
-`implement-workflow`, `max-parallel`, `skills`, `agents`, and `ai-skills-ref` (default `v1`). The workflow adds:
+`output-language`, `status-labels`, `project`, `project-status-field`, `project-status-options`, `research-sources`, `instructions`, `profile`,
+`implement-workflow`, `max-parallel`, `skills`, `agents`, and `ai-skills-ref` (default `v2`). The workflow adds:
 
 | Input | Default | Description |
 |---|---|---|
@@ -64,11 +64,11 @@ Task parameters are the [`ai-task` action inputs](../../actions/ai-task/README.m
 | `secrets-map` | `""` | `TARGET=SOURCE` lines: which key of the JSON secret feeds each workflow secret; unmapped secrets use their own name. See [Secrets from AWS Secrets Manager](../configuration.md#one-secret-per-organization-and-secrets-map). |
 | `repo-secrets-id` | `""` | Secrets Manager secret with only this repository's keys, read in the agent's job with `aws-role-to-assume`: `SENTRY_AUTH_TOKEN` for the issue tasks (over `secrets-id`) and the `runtime-env-keys`. With it, `secrets-id` is no longer read for `RUNTIME_ENV`. See [Repository secrets](../configuration.md#repository-secrets-repo-secrets-id-runtime-env-keys). |
 | `runtime-env-keys` | `""` | Comma-, space-, or newline-separated keys of `repo-secrets-id` composed into the [runtime environment](../delivery/runtime-environment.md) (`KEY=value` lines); a non-empty `RUNTIME_ENV` secret wins. Missing keys are skipped; never for `dependency-update`. Pass `''` when the run must not get them. |
-| `app-role-to-assume` | `""` | IAM role ARN that reads `app-secrets-id`, the GitHub App private keys. With it, only jobs in `publish-environment` that never run the agent or pull request code assume it, and the agent's jobs read only `secrets-id`. Empty keeps one role (deprecated, warned). See [Keep the App keys away from the agent](../configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume). |
+| `app-role-to-assume` | `""` | IAM role ARN that reads `app-secrets-id`, the GitHub App private keys. With it, only jobs in `publish-environment` that never run the agent or pull request code assume it, and the agent's jobs read only `secrets-id`. Required with `aws-role-to-assume`: the run is refused without it. See [Keep the App keys away from the agent](../configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume). |
 | `app-secrets-id` | `""` | Secrets Manager secret with the App private keys, read with `app-role-to-assume`. |
 | `app-secrets-map` | `""` | `TARGET=SOURCE` lines for `app-secrets-id`, like `secrets-map`. |
 | `publish-environment` | `ai-publish` | GitHub environment of the jobs that read `app-secrets-id` when `app-role-to-assume` is set. |
-| `task-role-to-assume` | `""` | IAM role ARN that reads `task-secrets-id`, the task App key, so the agent's job mints its token from it in `task-environment` and never reads the apps secret. Empty uses the `AGENT_APP_PRIVATE_KEY` GitHub secret (deprecated, warned). See [Task App for the agents that write](../configuration.md#task-app-for-the-agents-that-write-task-role-to-assume). |
+| `task-role-to-assume` | `""` | IAM role ARN that reads `task-secrets-id`, the task App key, so the agent's job mints its token from it in `task-environment` and never reads the apps secret. Required with AWS secrets: the run is refused without it. Empty, with no AWS role, uses the `AGENT_APP_PRIVATE_KEY` GitHub secret, which is less isolated. See [Task App for the agents that write](../configuration.md#task-app-for-the-agents-that-write-task-role-to-assume). |
 | `task-secrets-id` | `""` | Secrets Manager secret with only `TASK_APP_PRIVATE_KEY`, read with `task-role-to-assume`. |
 | `task-secrets-map` | `""` | `TARGET=SOURCE` lines for `task-secrets-id`, like `secrets-map`. |
 | `task-environment` | `ai-task` | GitHub environment of the agent's job with `task-role-to-assume`; must differ from `publish-environment`. |
@@ -78,7 +78,7 @@ Task parameters are the [`ai-task` action inputs](../../actions/ai-task/README.m
 
 | Secret | Required | Description |
 |---|---|---|
-| `AGENT_APP_PRIVATE_KEY` | yes | Private key of the GitHub App the agent acts as. With `task-role-to-assume`, the agent's token comes from `TASK_APP_PRIVATE_KEY` in `task-secrets-id` instead, and this key only reaches the gate and follow-up jobs (from `app-secrets-id`). Without it, the agent's job takes this key from a GitHub secret (deprecated). |
+| `AGENT_APP_PRIVATE_KEY` | yes | Private key of the GitHub App the agent acts as. With `task-role-to-assume`, the agent's token comes from `TASK_APP_PRIVATE_KEY` in `task-secrets-id` instead, and this key only reaches the gate and follow-up jobs (from `app-secrets-id`). With GitHub secrets only, the agent's job uses this key too. |
 | `OPEN_AI_TOKEN` | `opencode` with an `openai/` model | OpenAI API key. |
 | `ANTHROPIC_API_KEY` | `claude`: this or the next | Anthropic API key. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | `claude`: this or the previous | Claude Code OAuth token (claude.ai plan), tried first; `ANTHROPIC_API_KEY` is the [fallback](../../actions/ai-harness/README.md#plan-first-api-key-fallback) when the plan limit is reached. |

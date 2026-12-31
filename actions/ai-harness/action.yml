@@ -49,9 +49,9 @@ inputs:
     required: false
     default: fbrissi/ai-skills
   skills-ref:
-    description: Tag or commit SHA of `skills-repository` to download the skills from. Use a release tag, such as the moving major tag `v1`, or a commit SHA; never a branch.
+    description: Tag or commit SHA of `skills-repository` to download the skills from. Use a release tag, such as the moving major tag `v2`, or a commit SHA; never a branch.
     required: false
-    default: v1
+    default: v2
   skills-path:
     description: Directory, inside `skills-repository`, that contains one folder per skill.
     required: false
@@ -93,6 +93,13 @@ inputs:
     description: >-
       Install the pinned rtk (Apache-2.0 edition) and register its hook, so the agent's shell commands return
       condensed output, and write its token savings to the job summary. `false` skips it.
+    required: false
+    default: "true"
+  project-settings:
+    description: >-
+      `false` keeps the harness from loading the configuration in the checkout: settings with their hooks, plugins,
+      skills, agents, commands, and the guides (`CLAUDE.md`, `AGENTS.md`). For an agent that must not take instructions
+      from the change it judges. What this action installs is still loaded.
     required: false
     default: "true"
   timeout-minutes:
@@ -139,6 +146,12 @@ inputs:
       run. Off by default: on a public repository the log is public.
     required: false
     default: "false"
+  opened-files:
+    description: >-
+      `true` lists the repository files the agent opened with the harness's read tool in `opened-files-file`. A file
+      that is not listed may still have been read, for example through a shell command. `false` changes nothing.
+    required: false
+    default: "false"
 
 outputs:
   harness:
@@ -147,6 +160,9 @@ outputs:
   output-file:
     description: File that holds the harness output.
     value: ${{ steps.resolve.outputs.output-file }}
+  opened-files-file:
+    description: JSON file with the repository-relative paths the agent opened. Empty unless `opened-files` is `true`.
+    value: ${{ steps.resolve.outputs.opened-files-file }}
   rtk-gain-file:
     description: File with `rtk gain --all --format json` for the run. Empty when rtk did not run.
     value: ${{ steps.rtk-report.outputs.gain-file }}
@@ -161,8 +177,17 @@ runs:
         HARNESS: ${{ inputs.harness }}
         OUTPUT_FILE: ${{ inputs.output-file }}
         RTK: ${{ inputs.rtk }}
+        OPENED_FILES: ${{ inputs.opened-files }}
+        PROJECT_SETTINGS: ${{ inputs.project-settings }}
       run: |
         set -euo pipefail
+        case "${PROJECT_SETTINGS:-true}" in
+          true | false) ;;
+          *)
+            echo "::error::project-settings must be 'true' or 'false', got '${PROJECT_SETTINGS}'."
+            exit 1
+            ;;
+        esac
         harness="${HARNESS:-claude}"
         case "$harness" in
           opencode | claude) ;;
@@ -176,6 +201,10 @@ runs:
         if [ "$harness" = 'claude' ] && ! command -v npm >/dev/null 2>&1; then
           setup_node=true
         fi
+        # opened-files.mjs runs after OpenCode too, which itself needs no Node.js.
+        if [ "${OPENED_FILES:-false}" = 'true' ] && ! command -v node >/dev/null 2>&1; then
+          setup_node=true
+        fi
 
         case "${RTK:-true}" in
           true | '') rtk=true ;;
@@ -187,10 +216,19 @@ runs:
         esac
 
         output_file="${OUTPUT_FILE:-$RUNNER_TEMP/ai-harness-output}"
+        case "${OPENED_FILES:-false}" in
+          true) opened_files_file="$output_file.opened-files.json" ;;
+          false) opened_files_file='' ;;
+          *)
+            echo "::error::opened-files must be 'true' or 'false', got '${OPENED_FILES}'."
+            exit 1
+            ;;
+        esac
         echo "AI harness: $harness"
         {
           echo "harness=$harness"
           echo "output-file=$output_file"
+          echo "opened-files-file=$opened_files_file"
           echo "setup-node=$setup_node"
           echo "rtk=$rtk"
         } >> "$GITHUB_OUTPUT"
@@ -226,10 +264,17 @@ runs:
       shell: bash
       env:
         OPENCODE_PLUGINS: ${{ inputs.opencode-plugins }}
+        PROJECT_SETTINGS: ${{ inputs.project-settings }}
       run: |
         set -euo pipefail
+        scope=()
+        if [ "$PROJECT_SETTINGS" = 'false' ]; then
+          # Without --global, the plugin is added to the configuration of the checkout, which is not loaded then.
+          scope=(--global)
+          export OPENCODE_DISABLE_PROJECT_CONFIG=1
+        fi
         for plugin in $OPENCODE_PLUGINS; do
-          timeout --foreground --kill-after=30s 5m opencode plugin "$plugin"
+          timeout --foreground --kill-after=30s 5m opencode plugin ${scope[@]+"${scope[@]}"} "$plugin"
         done
 
     - name: Setup Node
@@ -298,6 +343,8 @@ runs:
         AI_PROMPT: ${{ inputs.prompt }}
         AI_INSTRUCTIONS: ${{ inputs.instructions }}
         AI_OUTPUT_FILE: ${{ steps.resolve.outputs.output-file }}
+        AI_OPENED_FILES_FILE: ${{ steps.resolve.outputs.opened-files-file }}
+        AI_PROJECT_SETTINGS: ${{ inputs.project-settings }}
         AI_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
         OPENCODE_COMMAND: ${{ inputs.opencode-command }}
         OPENCODE_MODEL: ${{ inputs.opencode-model }}

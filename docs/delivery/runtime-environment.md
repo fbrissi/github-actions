@@ -34,6 +34,8 @@ run must not get them. A non-empty `RUNTIME_ENV` secret still wins, and values m
       aws-role-to-assume: ${{ vars.AI_MODELS_ROLE_ARN }}
       secrets-id: ci/<organization>/models
       repo-secrets-id: ci/<organization>/<repository>
+      app-role-to-assume: ${{ vars.AI_APPS_ROLE_ARN }}
+      app-secrets-id: ci/<organization>/apps
       runtime-env-keys: ${{ needs.runtime-env.outputs.allowed == 'true' && 'DIGITALSIGN_CREDENTIALS DIGITALSIGN_SCHEDULING_CREDENTIALS' || '' }}
 ```
 

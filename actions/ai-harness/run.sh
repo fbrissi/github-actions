@@ -48,6 +48,13 @@ if [ -n "${AI_RTK_DIR:-}" ]; then
   export RTK_DB_PATH="$AI_RTK_DIR/history.db" RTK_RECALL_DB="$AI_RTK_DIR/recall.db"
 fi
 
+# Opt-in list of the files the agent opened. A list left by an earlier run must never pass for this run's.
+opened_files="${AI_OPENED_FILES_FILE:-}"
+opened_files_script="$(dirname "${BASH_SOURCE[0]}")/opened-files.mjs"
+if [ -n "$opened_files" ]; then
+  rm -f "$opened_files"
+fi
+
 agent="${AI_AGENT:-}"
 if [ -n "$agent" ] && ! [[ "$agent" =~ ^[A-Za-z0-9_.:-]+$ ]]; then
   echo "::error::Invalid agent name '${agent}'."
@@ -57,6 +64,11 @@ fi
 case "$AI_HARNESS" in
   opencode)
     command=(opencode run --thinking --dangerously-skip-permissions)
+    if [ "${AI_PROJECT_SETTINGS:-true}" = 'false' ]; then
+      # The first leaves out opencode.json, .opencode/, and the guides of the checkout; the second .claude/ and .agents/
+      # skills, also those of the home directory. install-assets.sh uses neither.
+      export OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_DISABLE_EXTERNAL_SKILLS=1
+    fi
     if [ -n "${OPENCODE_MODEL:-}" ]; then
       command+=("--model=${OPENCODE_MODEL}")
     fi
@@ -83,8 +95,21 @@ case "$AI_HARNESS" in
       fi
       command+=("--agent=${agent}")
     fi
+    if [ -n "$opened_files" ]; then
+      # The export holds the full transcript: keep it under RUNNER_TEMP and remove it afterwards.
+      export_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/opencode-export.XXXXXX")"
+      trap 'rm -rf "$export_dir"' EXIT
+      # A title of its own finds this run's session among others in the same OpenCode data directory.
+      session_title="ai-harness-$(basename "$export_dir")"
+      command+=("--title=${session_title}")
+    fi
     command+=("$AI_PROMPT")
-    timeout --foreground --kill-after=30s "${timeout_minutes}m" "${command[@]}" 2>&1 | tee "$AI_OUTPUT_FILE"
+    status=0
+    timeout --foreground --kill-after=30s "${timeout_minutes}m" "${command[@]}" 2>&1 | tee "$AI_OUTPUT_FILE" || status=$?
+    if [ -n "$opened_files" ]; then
+      node "$opened_files_script" opencode "$session_title" "$export_dir" "$opened_files" || true
+    fi
+    exit "$status"
     ;;
   claude)
     if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
@@ -95,7 +120,16 @@ case "$AI_HARNESS" in
     # subagents and shells in the foreground, drop Monitor (not covered by the variable), and judge the JSON result.
     export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1
     # --strict-mcp-config without --mcp-config keeps project MCP servers (.mcp.json) from starting.
-    command=(claude --print --output-format json --dangerously-skip-permissions --strict-mcp-config --disallowedTools Monitor)
+    output_format=(--output-format json)
+    if [ -n "$opened_files" ]; then
+      # The event stream shows the tool calls and ends with the same result object; print mode requires --verbose for it.
+      output_format=(--output-format stream-json --verbose)
+    fi
+    command=(claude --print "${output_format[@]}" --dangerously-skip-permissions --strict-mcp-config --disallowedTools Monitor)
+    if [ "${AI_PROJECT_SETTINGS:-true}" = 'false' ]; then
+      # Leaves out .claude/ (settings, hooks, skills, agents, commands) and CLAUDE.md of the checkout.
+      command+=(--setting-sources user)
+    fi
     if [ -n "${CLAUDE_MODEL:-}" ]; then
       command+=(--model "$CLAUDE_MODEL")
     fi
@@ -128,7 +162,14 @@ case "$AI_HARNESS" in
     # The run output can hold the agent's full answer: keep it under RUNNER_TEMP and remove it afterwards.
     stdout_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/claude-stdout.XXXXXX")"
     stderr_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/claude-stderr.XXXXXX")"
-    trap 'rm -f "$stdout_file" "$stderr_file"' EXIT
+    stream_file=''
+    trap 'rm -f "$stdout_file" "$stderr_file" ${stream_file:+"$stream_file"}' EXIT
+    run_file="$stdout_file"
+    if [ -n "$opened_files" ]; then
+      # The stream is the full transcript, so it never reaches the log or the output file.
+      stream_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/claude-stream.XXXXXX")"
+      run_file="$stream_file"
+    fi
     summary_rows=()
     write_summary() {
       [ -n "${GITHUB_STEP_SUMMARY:-}" ] || return 0
@@ -150,14 +191,20 @@ case "$AI_HARNESS" in
       fi
       echo "Claude Code attempt $((index + 1)) uses ${credential}."
       : >"$stdout_file"
+      : >"$run_file"
       : >"$stderr_file"
       status=0
       # stdout (the JSON result) goes to a file; stderr streams to the log as it comes (a killed step still shows it)
       # and is kept for the result check. With pipefail the status is the CLI's (or timeout's) when it fails.
       printf '%s' "$AI_PROMPT" |
-        env -u "$unset_other" timeout --foreground --kill-after=30s "${timeout_minutes}m" "${command[@]}" 2>&1 >"$stdout_file" |
+        env -u "$unset_other" timeout --foreground --kill-after=30s "${timeout_minutes}m" "${command[@]}" 2>&1 >"$run_file" |
         tee "$stderr_file" >&2 ||
         status=$?
+      if [ -n "$opened_files" ]; then
+        # Leaves in stdout_file what `--output-format json` would have printed. After a fallback the list is of the last
+        # attempt only, the one that gave the answer.
+        node "$opened_files_script" claude "$stream_file" "$stdout_file" "$opened_files" || true
+      fi
       if [ $((index + 1)) -lt "${#credentials[@]}" ] &&
         node "$result_script" --plan-limit "$stdout_file" "$stderr_file" "$status"; then
         echo "::warning::The claude.ai plan usage limit was reached; running the same prompt again with ${credentials[$((index + 1))]}. Work the first attempt already pushed or posted stays; the stage is expected to pick it up."

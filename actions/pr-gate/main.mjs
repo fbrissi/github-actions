@@ -6,6 +6,8 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { canWrite } from '../ai-complement/main.mjs';
 import { createClient } from '../ai-delivery/github.mjs';
+import { fixStateLine, paginateKey, readFixPass, readReview, readReviews, trustedCheckRun } from './review-facts.mjs';
+import { decideReview, settleReport } from './review-verdict.mjs';
 
 const NAMES = [
   'command', 'fix-branch-prefixes', 'pr-number', 'opt-in-label', 'branch-prefixes', 'max-rounds', 'escalation-label', 'check-name',
@@ -31,6 +33,8 @@ const WORKFLOW_FILE = /^[A-Za-z0-9_.-]+\.ya?ml$/;
 
 export function readContext(env = process.env) {
   const ctx = Object.fromEntries(NAMES.map((name) => [name, (env[envName(name)] ?? '').trim()]));
+  // An empty `qa-check-name` is a repository without QA; `auto` is an input the caller did not set.
+  ctx['qa-check-name'] = (env[envName('qa-check-name')] ?? 'auto').trim();
   ctx.repo = env.GITHUB_REPOSITORY ?? '';
   ctx.eventName = env.GITHUB_EVENT_NAME ?? '';
   ctx.runUrl = env.GITHUB_RUN_ID ? `${env.GITHUB_SERVER_URL || 'https://github.com'}/${ctx.repo}/actions/runs/${env.GITHUB_RUN_ID}` : '';
@@ -41,19 +45,6 @@ function prNumber(ctx) {
   const value = ctx['pr-number'].replace(/^#/, '');
   if (!/^[1-9][0-9]*$/.test(value)) throw new Error(`Invalid pull request number: ${ctx['pr-number']}`);
   return Number(value);
-}
-
-// Paginates list endpoints that wrap their items in an object, such as check runs and workflow runs.
-async function paginateKey(api, path, key) {
-  let url = `${path}${path.includes('?') ? '&' : '?'}per_page=100`;
-  const items = [];
-  while (url) {
-    const { data, headers } = await api.request('GET', url);
-    items.push(...(data?.[key] ?? []));
-    const next = /<([^>]+)>;\s*rel="next"/.exec(headers?.get?.('link') ?? '');
-    url = next ? next[1] : '';
-  }
-  return items;
 }
 
 const skip = (reason) => ({ outputs: { action: 'skip' }, summary: [`skipped: ${reason}`], notice: reason });
@@ -109,26 +100,55 @@ async function readMergeable(api, repo, number, sleep, attempts = 5) {
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Whether every check of the head is complete and green (the review and QA check runs included, the fix pass itself
-// aside) and no review thread is open: nothing left for a fix pass, so the merge decision should decide instead.
-async function headIsClean(ctx, api, pr) {
+const GREEN = new Set(['success', 'neutral', 'skipped']);
+const reviewCheckName = (ctx) => ctx['review-check-name'] || 'Code Review';
+const qaCheckName = (ctx) => (ctx['qa-check-name'] === 'auto' ? 'AI QA' : ctx['qa-check-name']);
+
+// The checks of the head as facts: QA apart, by its name; the rest pending or failed. Runs of the feedback dispatcher do
+// not count, nor does the fix pass itself with `own`. Of several QA checks the worst counts; an expected one that is
+// missing is a fact too, so no gate reads it as a repository without QA.
+async function headChecks(ctx, api, head, { own = '' } = {}) {
   const { repo } = ctx;
-  const sha = pr.head.sha;
-  const fixName = ctx['check-name'] || 'PR Fix';
-  let runs;
-  try {
-    runs = await paginateKey(api, `/repos/${repo}/actions/runs?head_sha=${sha}`, 'workflow_runs');
-  } catch (error) {
-    // The gate job's token has no `actions: read` (callers do not grant it), so the head cannot be shown clean: the
-    // round limit then decides (an extra round or an escalation) instead of the job failing with no handoff.
-    if (error.status === 403) return false;
-    throw error;
-  }
+  const runs = await paginateKey(api, `/repos/${repo}/actions/runs?head_sha=${head}`, 'workflow_runs');
   const ignoredSuites = new Set(runs.filter((run) => DISPATCHER_EVENTS.has(run.event)).map((run) => run.check_suite_id));
-  const checks = newestPerWorkflow((await paginateKey(api, `/repos/${repo}/commits/${sha}/check-runs?filter=latest`, 'check_runs'))
-    .filter((check) => !ignoredSuites.has(check.check_suite?.id) && check.name !== fixName), runs);
-  if (checks.length === 0 || checks.some((check) => check.status !== 'completed' || !['success', 'neutral', 'skipped'].includes(check.conclusion))) return false;
-  return (await unresolvedThreads(api, repo, pr.number)) === 0;
+  const all = newestPerWorkflow((await paginateKey(api, `/repos/${repo}/commits/${head}/check-runs?filter=latest`, 'check_runs'))
+    .filter((check) => !ignoredSuites.has(check.check_suite?.id) && check.name !== own), runs);
+  const pending = all.filter((check) => check.status !== 'completed').map((check) => check.name);
+  const qaName = qaCheckName(ctx);
+  const isQa = (check) => check.name === qaName;
+  // A fix pass can repair CI; a failed AI check (the review or a fix pass itself) needs its own rerun or a person.
+  const aiChecks = new Set(['Code Review', 'PR Fix', reviewCheckName(ctx), ctx['check-name']].filter(Boolean));
+  const failed = all.filter((check) => check.status === 'completed' && !GREEN.has(check.conclusion) && !(isQa(check) && check.conclusion === 'failure'))
+    .map((check) => ({ text: `${check.name} (${check.conclusion})`, fixable: !isQa(check) && !aiChecks.has(check.name) }));
+  const qaChecks = all.filter((check) => isQa(check) && check.status === 'completed').map((check) => (check.conclusion === 'skipped' ? 'success' : check.conclusion));
+  const conclusion = ['failure', 'neutral', 'success'].find((item) => qaChecks.includes(item));
+  const qa = conclusion ? { status: 'completed', conclusion } : qaName ? { status: 'none', name: qaName } : undefined;
+  return { names: new Set(all.map((check) => check.name)), checks: { pending, failed }, qa };
+}
+
+// The facts of `decideReview` every gate reads the same way; each adds what only it reads. An empty `review-check-name`
+// is a repository without an AI code review.
+async function reviewFacts(ctx, api, pr, { comments, trusted, checkNames = new Set() }) {
+  const { repo } = ctx;
+  const ignored = new Set(words(ctx['ignore-authors']).map((login) => login.toLowerCase()));
+  const head = pr.head.sha;
+  let review = { status: 'off' };
+  if (trusted !== undefined) review = await readReview(api, repo, pr, trusted);
+  else if (ctx['review-check-name']) {
+    const name = ctx['review-check-name'];
+    const branch = (await api.request('GET', `/repos/${repo}`)).data.default_branch;
+    review = await readReview(api, repo, pr, await trustedCheckRun(api, repo, head, name, ctx['review-workflow'] || 'code-review.yml', branch));
+    if (review.status === 'none' && checkNames.has(name)) review = { status: 'untrusted' };
+  }
+  const reviews = await readReviews(api, repo, pr, ignored);
+  return {
+    pull: { state: pr.state, draft: pr.draft, author: pr.user?.login },
+    head,
+    review,
+    // An approval does not say which base branch it saw: after a change of it, only one that follows a new review counts.
+    reviews: review.rebased ? reviews.map((item) => ({ ...item, mayWrite: false })) : reviews,
+    fix: readFixPass(comments, head)
+  };
 }
 
 // Past `max-rounds`, an extra round needs a reason: the first one is the diagnostic round (it classifies why the pass
@@ -199,11 +219,19 @@ export async function fixGate(ctx, api, sleep = pause) {
     const hard = Number(ctx['max-rounds-hard'] || 6);
     const repeated = standing.progress.length >= 2 && standing.progress.at(-1).open.some((id) => standing.progress.at(-2).open.some((other) => other.toLowerCase() === id.toLowerCase()));
     if (rounds >= maxRounds || repeated) {
-      if (ctx['merge-workflow'] && await headIsClean(ctx, api, pr)) {
+      let verdict = null;
+      if (ctx['merge-workflow']) {
+        const { names, ...facts } = await headChecks(ctx, api, pr.head.sha, { own: ctx['check-name'] || 'PR Fix' });
+        // A head without any check was not tested at all.
+        if (names.size > 0) verdict = decideReview({ ...facts, ...await reviewFacts(ctx, api, pr, { comments, checkNames: names }), threads: await unresolvedThreads(api, repo, number) });
+      }
+      if (verdict?.decision === 'merge') {
         const reason = `PR #${number} is clean on ${pr.head.sha} (checks, code review, and QA); dispatching the merge decision instead of escalating.`;
         return { outputs: { ...outputs, action: 'merge', head_sha: pr.head.sha }, summary: [reason], notice: reason };
       }
-      const extra = hard > maxRounds || repeated ? extraRound(standing.progress, rounds, maxRounds, hard) : { allowed: false, reason: `${maxRounds} rounds used` };
+      // Another round cannot complete a review: only a person or a new review can.
+      const incomplete = ['review-partial', 'review-missing'].includes(verdict?.code);
+      const extra = incomplete ? { allowed: false, reason: verdict.reason } : hard > maxRounds || repeated ? extraRound(standing.progress, rounds, maxRounds, hard) : { allowed: false, reason: `${maxRounds} rounds used` };
       if (extra.allowed) {
         stop = '';
         mode = extra.mode;
@@ -244,7 +272,9 @@ export async function fixRecord(ctx, api) {
   if (!conflict) {
     // The ledger of the round (what the pass fixed and left open, and the head it ended on), for the progress budget
     // and for the diagnostic round.
-    const report = parseAgentReport(readReport(ctx));
+    const text = readReport(ctx);
+    const report = parseAgentReport(text);
+    const state = ctx.outcome && ctx.outcome !== 'success' ? { state: 'failed', findings: 0, reason: `the fix pass ended ${ctx.outcome}` } : settleReport(text);
     let end = startSha;
     try {
       end = (await api.request('GET', `/repos/${ctx.repo}/pulls/${number}`)).data?.head?.sha ?? startSha;
@@ -253,7 +283,9 @@ export async function fixRecord(ctx, api) {
     }
     const mode = ctx.mode === 'diagnostic' ? 'diagnostic' : 'normal';
     lines.push(`<!-- pr-fix progress round=${round} start=${startSha} end=${SHA.test(end) ? end : startSha} mode=${mode} open=${report.unfixed.map((item) => item.id).join(',')} -->`);
+    lines.push(fixStateLine(state));
     for (const item of report.fixed.slice(0, 30)) lines.push(`- fixed ${item.id}: ${item.text}`);
+    for (const item of report.refused.slice(0, 30)) lines.push(`- refused ${item.id}: ${item.text || 'no reason'}`);
     for (const item of report.unfixed.slice(0, 30)) lines.push(`- open (${item.kind}) ${item.id}: ${item.text}`);
     if (report.diagnosis) lines.push(`pr-fix-diagnosis: ${report.diagnosis}`);
     if (report.question) lines.push(`pr-fix-question: ${report.question}`);
@@ -271,20 +303,22 @@ function readReport(ctx) {
 }
 
 // What the agent reports at the end of a pass, one line each: `pr-fix-unfixed: environment|defect: <id>: <reason>`,
-// `pr-fix-fixed: <id>: <what>`, and in the diagnostic round `pr-fix-diagnosis: <class>` and `pr-fix-question: <closed
+// `pr-fix-fixed: <id>: <what>`, `pr-fix-refused: <id>: <reason>`, and in the diagnostic round `pr-fix-diagnosis: <class>` and `pr-fix-question: <closed
 // question with options A and B and a recommendation>`.
 export function parseAgentReport(text = '') {
   const clean = (value, length = 200) => plain(value, length);
   const idOf = (value) => (/^([A-Za-z0-9][\w.#-]{0,39})\s*:/.exec(value.trim())?.[1] ?? clean(value, 30).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')) || 'finding';
   const split = (value) => { const id = idOf(value); return { id, text: clean(value.replace(/^[^:]{1,40}:\s*/, (head) => (head.trim().replace(/:$/, '') === id ? '' : head))) }; };
   const unfixed = [...text.matchAll(UNFIXED_LINE)].map((match) => ({ kind: match[1].toLowerCase(), ...split(match[2]) }));
-  const fixed = [...text.matchAll(/^[\s>*`_-]*pr-fix-fixed:[\s*`_]*(.+)$/gim)].map((match) => split(match[1]));
-  const last = (name) => [...text.matchAll(new RegExp(`^[\\s>*\`_-]*${name}:[\\s*\`_]*(.+)$`, 'gim'))].at(-1)?.[1]?.trim() ?? '';
-  return { unfixed, fixed, diagnosis: clean(last('pr-fix-diagnosis'), 60), question: clean(last('pr-fix-question'), 800) };
+  const all = (name) => [...text.matchAll(new RegExp(`^[ \\t>*\`_-]*${name}:[ \\t*\`_]*(.+)$`, 'gim'))].map((match) => match[1]);
+  const fixed = all('pr-fix-fixed').map(split);
+  const refused = all('pr-fix-refused').map(split);
+  const last = (name) => all(name).at(-1)?.trim() ?? '';
+  return { unfixed, fixed, refused, diagnosis: clean(last('pr-fix-diagnosis'), 60), question: clean(last('pr-fix-question'), 800) };
 }
 
 // The agent reports what it did not fix, one line each: `pr-fix-unfixed: environment|defect: <id>: <reason>`.
-const UNFIXED_LINE = /^[\s>*`_-]*pr-fix-unfixed:[\s*`_]*(environment|defect)\b[\s*`_:]*(.*)$/gim;
+const UNFIXED_LINE = /^[ \t>*`_-]*pr-fix-unfixed:[ \t*`_]*(environment|defect)\b[ \t*`_:]*(.*)$/gim;
 
 // A pass that ended `success` without a push leaves the pull request exactly as it was: when a required check is still
 // red, nothing else would say why. This posts the `<!-- pr-fix no-change -->` marker with the failing checks and the
@@ -428,7 +462,7 @@ async function fixQueued(ctx, api, pr, reviews, comments) {
   const ignored = new Set(words(ctx['ignore-authors']).map((login) => login.toLowerCase()));
   const reviewComments = await api.paginate(`/repos/${repo}/pulls/${pr.number}/comments`);
   const unanswered = [
-    ...reviews.map((item) => ({ login: item.user?.login, at: item.submitted_at })),
+    ...reviews.map((item) => ({ login: item.login, at: item.at })),
     ...reviewComments.map((item) => ({ login: item.user?.login, at: item.created_at }))
   ].some((item) => item.login && item.login !== fixer && !ignored.has(item.login.toLowerCase())
     && item.at && (!since || new Date(item.at) > since));
@@ -515,50 +549,37 @@ export async function mergeGate(ctx, api, sleep = (ms) => new Promise((resolve) 
     return repair(`PR #${number} has merge conflicts`, true, 'conflict');
   }
 
-  const runs = await paginateKey(api, `/repos/${repo}/actions/runs?head_sha=${headSha}`, 'workflow_runs');
-  const ignoredSuites = new Set(runs.filter((run) => DISPATCHER_EVENTS.has(run.event)).map((run) => run.check_suite_id));
-  const checkRuns = newestPerWorkflow((await paginateKey(api, `/repos/${repo}/commits/${headSha}/check-runs?filter=latest`, 'check_runs'))
-    .filter((check) => !ignoredSuites.has(check.check_suite?.id)), runs);
-  const pending = checkRuns.filter((check) => check.status !== 'completed').map((check) => check.name);
-  if (pending.length > 0) return skip(`checks still running on ${headSha}: ${pending.join(', ')}.`);
-  const failed = checkRuns
-    .filter((check) => !['success', 'neutral', 'skipped'].includes(check.conclusion))
-    .map((check) => `${check.name} (${check.conclusion})`);
-  if (failed.length > 0) {
-    // A fix pass can repair CI; a failed AI check (the review, QA, or a fix pass itself) needs its own rerun or a person.
-    const aiChecks = new Set(['Code Review', 'AI QA', 'PR Fix', ctx['review-check-name'], ctx['qa-check-name'], ctx['check-name']].filter(Boolean));
-    const fixable = checkRuns.some((check) => !['success', 'neutral', 'skipped'].includes(check.conclusion) && !aiChecks.has(check.name));
-    return repair(`checks not successful on ${headSha}: ${failed.join(', ')}`, fixable);
+  const { names, checks, qa } = await headChecks(ctx, api, headSha);
+  if (checks.pending.length === 0 && checks.failed.length === 0) {
+    const { data: status } = await api.request('GET', `/repos/${repo}/commits/${headSha}/status`);
+    if (status.total_count > 0 && status.state === 'pending') checks.pending.push('commit statuses');
+    else if (status.total_count > 0 && status.state !== 'success') checks.failed.push({ text: `commit statuses (${status.state})`, fixable: true });
   }
-  const { data: status } = await api.request('GET', `/repos/${repo}/commits/${headSha}/status`);
-  if (status.total_count > 0 && status.state === 'pending') return skip(`commit statuses are pending on ${headSha}.`);
-  if (status.total_count > 0 && status.state !== 'success') return repair(`commit statuses are ${status.state} on ${headSha}`, true);
+  issueComments = await api.paginate(`/repos/${repo}/issues/${number}/comments`);
+  const facts = await reviewFacts(ctx, api, pr, { comments: issueComments, checkNames: names });
+  const verdict = decideReview({ ...facts, checks, qa, threads: await unresolvedThreads(api, repo, number) });
+  if (verdict.decision === 'wait') return skip(`${verdict.reason}.`);
+  if (verdict.decision === 'fix') {
+    // The join of this head, or the review itself (`feedback-dispatch`), already dispatched the pass that answers this;
+    // a verdict that came with neither has no other pass coming, so the gate dispatches it.
+    const joined = issueComments.some((comment) => comment.user?.type === 'Bot' && JOIN_MARKER.exec(comment.body ?? '')?.[1].startsWith(`head=${headSha} `));
+    const posted = facts.reviews.some((item) => item.commit === headSha && !item.ignored
+      && (item.state === 'CHANGES_REQUESTED' || item.state === 'COMMENTED' && (item.findings > 0 || item.person && item.body)));
+    if (verdict.code !== 'checks-failed' && (joined || posted) && (await repairRoute(ctx, pr, issueComments)) !== 'handoff') {
+      return skip(`${verdict.reason}; a fix pass on ${headSha} answers it.`);
+    }
+    return repair(verdict.reason, true);
+  }
+  if (verdict.decision === 'person' && verdict.code !== 'open-threads') return repair(verdict.reason, false);
 
-  const reviews = await api.paginate(`/repos/${repo}/pulls/${number}/reviews`);
+  const { reviews } = facts;
   const latest = new Map();
   for (const review of reviews) {
-    if (!review.user || !['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) continue;
-    latest.set(review.user.login, review);
-  }
-  // An AI reviewer publishes nothing on a head with nothing new, so its request for changes counts only on the head it
-  // reviewed; the join already weighed that review. A person's request stands until that person reviews again.
-  const requests = [...latest.values()]
-    .filter((review) => review.state === 'CHANGES_REQUESTED' && (review.user.type !== 'Bot' || review.commit_id === headSha));
-  const changesRequested = requests.map((review) => review.user.login);
-  if (changesRequested.length > 0) {
-    const reason = `changes requested by ${changesRequested.join(', ')}`;
-    // An AI reviewer's request on this head is what the join sends to a fix pass; while such a pass can still run on the
-    // head, it answers the request, so only a pass that cannot run (or already ran here) needs a person.
-    if (requests.every((review) => review.user.type === 'Bot')) {
-      issueComments ??= await api.paginate(`/repos/${repo}/issues/${number}/comments`);
-      if ((await repairRoute(ctx, pr, issueComments)) !== 'handoff') return skip(`${reason}; a fix pass on ${headSha} answers it.`);
-    }
-    return repair(reason, false);
+    if (['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) latest.set(review.login, review);
   }
   const approvals = [...latest.values()].filter((review) => review.state === 'APPROVED'
-    && review.commit_id === headSha
-    && review.user.type === 'User'
-    && !review.user.login.endsWith('[bot]')).length;
+    && review.commit === headSha
+    && review.person).length;
   // The exemption needs both: a matching base and an exempt author (by default any GitHub App bot, never a person).
   const exemptPrefixes = words(ctx['human-approval-exempt-base-prefixes']);
   const exemptAuthors = words(ctx['human-approval-exempt-authors']).map((login) => login.toLowerCase());
@@ -589,14 +610,13 @@ export async function mergeGate(ctx, api, sleep = (ms) => new Promise((resolve) 
     return { outputs: { ...outputs, request_review: 'true' }, summary: [`skipped: ${reason}`], notice: reason };
   }
 
-  const unresolved = await unresolvedThreads(api, repo, number);
-  const comments = await api.paginate(`/repos/${repo}/issues/${number}/comments`);
-  if (unresolved > 0) {
+  const comments = issueComments;
+  if (verdict.code === 'open-threads') {
     if (await fixQueued(ctx, api, pr, reviews, comments)) {
-      return { ...skip(`${unresolved} unresolved review thread(s); a ${ctx['fix-workflow']} run is queued.`), outputs };
+      return { ...skip(`${verdict.reason}; a ${ctx['fix-workflow']} run is queued.`), outputs };
     }
     // Nothing else will resolve them, so a person is told instead of the pull request waiting silently.
-    const reason = `${unresolved} unresolved review thread(s).`;
+    const reason = `${verdict.reason}.`;
     return { outputs: { ...outputs, handoff: 'true' }, summary: [`skipped: ${reason}`], notice: reason };
   }
 
@@ -666,16 +686,9 @@ export async function mergeRecord(ctx, api) {
   return { outputs: {}, summary: [`Recorded the merge decision on PR #${number}.`] };
 }
 
-// A reviewer that cannot approve (for example on its own pull request) leaves a clean grade as a comment: the top grade
-// alone, plus `Ticket:` lines.
-export function isCleanGrade(body = '') {
-  const lines = (body ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  return lines[0] === '★★★★★' && lines.slice(1).every((line) => /^Ticket:/i.test(line));
-}
-
-// What a review asks for: `merge` (an approval or a clean grade), `fix` (changes requested or actionable comments), or
-// nothing, with the reason.
-export function reviewOutcome(review = {}, comments = [], { ignored = new Set(), replyIgnored = new Set(), allReplies = false } = {}) {
+// Where a review event goes on its own: `merge` (an approval), `fix` (changes requested or a comment), or nothing, with the
+// reason. Grades in the text are for people: the gate it starts reads the verdict.
+export function reviewOutcome(review = {}, comments = [], { ignored = new Set(), replyIgnored = new Set() } = {}) {
   const author = (review.user?.login ?? '').toLowerCase();
   const state = String(review.state).toLowerCase();
   if (state === 'approved') return { outcome: 'merge', reason: 'the review approves' };
@@ -683,61 +696,29 @@ export function reviewOutcome(review = {}, comments = [], { ignored = new Set(),
   const hasBody = Boolean(review.body?.trim());
   const actionable = state === 'changes_requested' || hasBody || comments.length > 0;
   const replyOnly = state === 'commented' && !hasBody && comments.length > 0 && comments.every((comment) => comment.in_reply_to_id);
-  // A clean grade asks for no change, so it never dispatches a fix, even with threads still open: the merge gate
-  // hands those to a person. Two clean reviews of one head then never start two fix passes.
-  if (state === 'commented' && comments.length === 0 && isCleanGrade(review.body)) return { outcome: 'merge', reason: 'the review is a clean grade' };
   if (ignored.has(author)) return { outcome: null, reason: `reviews by ${review.user?.login} are ignored.` };
-  if (replyOnly && (allReplies || replyIgnored.has(author))) return { outcome: null, reason: `the review by ${review.user?.login} only replies to existing threads.` };
+  if (replyOnly && replyIgnored.has(author)) return { outcome: null, reason: `the review by ${review.user?.login} only replies to existing threads.` };
   if (!actionable) return { outcome: null, reason: 'the review has no body and no inline comments.' };
+  // The text of a bot does not say whether it asks for changes; the merge gate reads the verdict and dispatches the fix.
+  if (state === 'commented' && review.user?.type === 'Bot' && !comments.some((comment) => !comment.in_reply_to_id)) {
+    return { outcome: 'merge', reason: 'the review of a bot has no new inline comment' };
+  }
   return { outcome: 'fix', reason: 'the review asks for changes' };
 }
 
 const JOIN_MARKER = /<!-- quality-join (head=[0-9a-f]{40} review-check=\d+ qa-check=\d+ reviews=\d+) -->/;
-const RUN_ID = /\/actions\/runs\/(\d+)/;
-
-// The newest completed check run of that name on the head whose run is the given workflow, dispatched on the default
-// branch of this repository. Any App with `checks: write`, or a workflow added on a pull request branch, can create a
-// check run with the same name; only the run that created it tells the real one apart. GitHub replaces the
-// `details_url` of a check run created with the Actions token by the check's own page, so the creating run records its
-// id in `external_id`; a `details_url` that points at a run is the fallback.
-async function trustedCheck(api, repo, head, name, workflow, defaultBranch) {
-  return (await trustedCheckRun(api, repo, head, name, workflow, defaultBranch))?.check ?? null;
-}
-
-// The newest check run of `name` on the head that a `workflow` run dispatched on the default branch reported, with that
-// run.
-async function trustedCheckRun(api, repo, head, name, workflow, defaultBranch) {
-  const checks = (await paginateKey(api, `/repos/${repo}/commits/${head}/check-runs?check_name=${encodeURIComponent(name)}`, 'check_runs'))
-    .filter((check) => check.name === name)
-    .sort((a, b) => (Date.parse(b.started_at ?? '') || 0) - (Date.parse(a.started_at ?? '') || 0) || b.id - a.id);
-  for (const check of checks) {
-    const id = /^\d+$/.test(check.external_id ?? '') ? check.external_id : RUN_ID.exec(check.details_url ?? '')?.[1];
-    if (!id) continue;
-    let run;
-    try {
-      ({ data: run } = await api.request('GET', `/repos/${repo}/actions/runs/${id}`));
-    } catch (error) {
-      if (error.status === 404) continue;
-      throw error;
-    }
-    if (String(run.path ?? '').split('@')[0] === `.github/workflows/${workflow}` && run.head_branch === defaultBranch
-      && run.event === 'workflow_dispatch' && run.repository?.full_name === repo) return { check, run };
-  }
-  return null;
-}
 
 // Joins the code review and the QA check of one head commit, which run as separate workflows. It runs when either
 // check completes and on every review, and decides only once both checks of the head have completed: the review side
-// asks for a fix when the newest substantive review of the head by any reviewer (not a reply to existing threads,
-// not by `ignore-authors`) does, and otherwise approves, even with no review at all (a reviewer with nothing new publishes none; the merge gate
-// still hands open threads to a person). Both approving dispatches the merge workflow; otherwise the fix workflow, which
-// handles the review threads and the QA report together. Each decision is recorded with a bot marker of the head, both
+// is the recorded verdict of the code review and what people and bots posted on the head (`decideReview`). A merge
+// decision dispatches the merge workflow, and a fix the fix workflow, which handles the review threads and the QA report
+// together. What only a person can settle also goes to the merge workflow, whose gate hands it off. Each decision is recorded with a bot marker of the head, both
 // check runs, and the newest substantive review, so it is dispatched once, and a QA rerun or a new review decides again.
 // Callers serialize joins per pull request with a concurrency group; every join reads the whole state, so a join the
 // group drops is made up by the next one.
 export async function qualityJoin(ctx, api, number) {
   const { repo } = ctx;
-  const qaName = ctx['qa-check-name'];
+  const qaName = qaCheckName(ctx);
   const reviewName = ctx['review-check-name'] || 'Code Review';
   const qaWorkflow = ctx['qa-workflow'] || 'qa.yml';
   const reviewWorkflow = ctx['review-workflow'] || 'code-review.yml';
@@ -748,7 +729,6 @@ export async function qualityJoin(ctx, api, number) {
   for (const [name, value] of [['qa-workflow', qaWorkflow], ['review-workflow', reviewWorkflow]]) {
     if (!WORKFLOW_FILE.test(value)) throw new Error(`'${name}' must be a workflow file name, got '${value}'.`);
   }
-  const lower = (value) => words(value).map((login) => login.toLowerCase());
   const { data: pr } = await api.request('GET', `/repos/${repo}/pulls/${number}`);
   if (pr.state !== 'open') return { summary: [`Skipped: PR #${number} is not open.`] };
   if (pr.head.repo?.full_name !== repo) return { summary: [`Skipped: PR #${number} comes from a fork.`] };
@@ -757,47 +737,34 @@ export async function qualityJoin(ctx, api, number) {
   const { data: repository } = await api.request('GET', `/repos/${repo}`);
   const defaultBranch = repository.default_branch;
 
-  const review = await trustedCheck(api, repo, head, reviewName, reviewWorkflow, defaultBranch);
+  const reviewRun = await trustedCheckRun(api, repo, head, reviewName, reviewWorkflow, defaultBranch);
+  const review = reviewRun?.check;
   if (!review || review.status !== 'completed') return { summary: [`Waiting for ${reviewName} on ${short}; its end joins ${qaName}.`] };
   if (review.conclusion !== 'success') {
     const reason = `${reviewName} on ${short} ended ${review.conclusion}; rerun it to continue.`;
     return { summary: [reason], notice: reason };
   }
-  const qa = await trustedCheck(api, repo, head, qaName, qaWorkflow, defaultBranch);
+  const qa = (await trustedCheckRun(api, repo, head, qaName, qaWorkflow, defaultBranch))?.check;
   if (!qa || qa.status !== 'completed') return { summary: [`Waiting for ${qaName} on ${short}; its end joins ${reviewName}.`] };
   if (!['success', 'failure'].includes(qa.conclusion)) {
     const reason = `${qaName} on ${short} ended ${qa.conclusion} without a verdict; rerun it to continue.`;
     return { summary: [reason], notice: reason };
   }
 
-  const options = { ignored: new Set(lower(ctx['ignore-authors'])), allReplies: true };
-  const reviews = (await api.paginate(`/repos/${repo}/pulls/${number}/reviews`))
-    .filter((item) => item.commit_id === head && item.submitted_at);
-  // Each reviewer's newest substantive review of the head is what that reviewer asks for now: a person who requested
-  // changes and then approved the same head after discussion no longer asks for a fix.
-  let newest = 0;
-  const latest = new Map();
-  for (const item of [...reviews].sort((x, y) => Date.parse(x.submitted_at) - Date.parse(y.submitted_at) || x.id - y.id)) {
-    const state = String(item.state).toLowerCase();
-    const comments = ['changes_requested', 'commented'].includes(state)
-      ? await api.paginate(`/repos/${repo}/pulls/${number}/reviews/${item.id}/comments`)
-      : [];
-    const { outcome } = reviewOutcome(item, comments, options);
-    if (!outcome) continue;
-    newest = Math.max(newest, Number(item.id));
-    latest.set((item.user?.login ?? '').toLowerCase(), { login: item.user?.login ?? 'someone', outcome });
-  }
-  const askers = [...latest.values()].filter((item) => item.outcome === 'fix').map((item) => item.login);
+  const comments = await api.paginate(`/repos/${repo}/issues/${number}/comments`);
+  const facts = await reviewFacts(ctx, api, pr, { comments, trusted: reviewRun });
+  const verdict = decideReview({ ...facts, qa });
+  if (verdict.decision === 'wait') return { summary: [`Skipped: ${verdict.reason}.`] };
+  const newest = Math.max(0, ...facts.reviews.filter((item) => item.commit === head && !(item.ignored && item.state !== 'APPROVED')
+    && (['APPROVED', 'CHANGES_REQUESTED'].includes(item.state) || item.state === 'COMMENTED' && (item.body || item.findings > 0))).map((item) => item.id));
 
   const key = `head=${head} review-check=${review.id} qa-check=${qa.id} reviews=${newest}`;
-  const comments = await api.paginate(`/repos/${repo}/issues/${number}/comments`);
   if (comments.some((comment) => comment.user?.type === 'Bot' && JOIN_MARKER.exec(comment.body ?? '')?.[1] === key)) {
     return { summary: [`Already joined ${reviewName} and ${qaName} of ${short} with these reviews.`] };
   }
 
   const qaPassed = qa.conclusion === 'success';
-  const merge = askers.length === 0 && qaPassed;
-  const workflow = merge ? ctx['merge-workflow'] : ctx['fix-workflow'];
+  const workflow = verdict.decision === 'fix' ? ctx['fix-workflow'] : ctx['merge-workflow'];
   // Dispatch before recording, so a failed dispatch is retried by the next join instead of being marked done.
   try {
     await api.request('POST', `/repos/${repo}/actions/workflows/${workflow}/dispatches`, { ref: defaultBranch, inputs: { pr_number: String(number) } });
@@ -806,11 +773,15 @@ export async function qualityJoin(ctx, api, number) {
     const reason = `${workflow} is not on ${defaultBranch}; PR #${number} was not dispatched.`;
     return { summary: [reason], notice: reason };
   }
-  const reviewText = askers.length > 0 ? `changes requested by ${askers.join(', ')}` : 'approved';
+  const next = {
+    merge: `Both approved: dispatched ${workflow}.`,
+    fix: `Dispatched ${workflow} to fix the findings of ${verdict.sources.map((source) => (source === 'qa' ? qaName : 'the review')).join(' and ')}.`,
+    person: `Dispatched ${workflow}, whose gate hands the pull request to a person.`
+  }[verdict.decision];
   const body = [
     `<!-- quality-join ${key} -->`,
-    `Quality join for ${short}: code review ${reviewText}, [${qaName}](${qa.html_url ?? qa.details_url ?? ''}) ${qaPassed ? 'approved' : 'changes required'}.`,
-    merge ? `Both approved: dispatched ${workflow}.` : `Dispatched ${workflow} to fix the findings of ${[askers.length > 0 && 'the review', !qaPassed && qaName].filter(Boolean).join(' and ')}.`
+    `Quality join for ${short}: ${verdict.reason}; [${qaName}](${qa.html_url ?? qa.details_url ?? ''}) ${qaPassed ? 'approved' : 'changes required'}.`,
+    next
   ].join('\n');
   await api.request('POST', `/repos/${repo}/issues/${number}/comments`, { body });
   return { summary: [`Joined ${reviewName} and ${qaName} of ${short}: dispatched ${workflow} for PR #${number}.`] };
@@ -854,7 +825,7 @@ export async function feedbackDispatch(ctx, api) {
     const { review = {}, pull_request: pullRequest = {} } = event;
     if (pullRequest.head?.repo?.full_name !== repo) {
       summary.push(`Skipped: PR #${pullRequest.number} comes from a fork.`);
-    } else if (ctx['qa-check-name']) {
+    } else if (ctx['qa-check-name'] && ctx['qa-check-name'] !== 'auto') {
       // Every review event joins from the pull request's state, so a join that the concurrency group dropped (it keeps
       // one pending run) is made up by the next one, whatever review triggered it.
       const joined = await qualityJoin(ctx, api, pullRequest.number);
@@ -912,8 +883,8 @@ export async function siblingConflicts(ctx, api, sleep = pause) {
     if (pr.mergeable === false) conflicting.push(pr.number);
     else if (pr.mergeable === null) unknown.push(pr.number);
   }
-  // A conflicting head gets no checks, so nothing else would decide these again: the merge decision reads them again
-  // and skips unless they conflict.
+  // A conflicting head gets no checks, so nothing else would decide these again: the merge decision reads them again.
+  // One that does not conflict gets a normal decision, with every gate.
   if (unknown.length > 0) summary.push(`GitHub has not computed whether ${unknown.map((n) => `#${n}`).join(', ')} merge; dispatching the decision for them too.`);
   conflicting.push(...unknown);
   if (conflicting.length === 0) {
@@ -1345,8 +1316,9 @@ async function recheckPull(ctx, api, pr, options) {
   // Each dispatch is recorded on the pull request, so a caller that never reaches a verdict is dispatched at most
   // `max-attempts` times per head.
   let comments;
+  const readComments = async () => (comments ??= await api.paginate(`/repos/${repo}/issues/${number}/comments`));
   const earlier = async (workflow) => {
-    comments ??= await api.paginate(`/repos/${repo}/issues/${number}/comments`);
+    await readComments();
     const marker = dispatchMarker(head, workflow);
     return comments.filter((comment) => comment.user?.type === 'Bot' && String(comment.body ?? '').includes(marker)).length;
   };
@@ -1380,6 +1352,15 @@ async function recheckPull(ctx, api, pr, options) {
       why = `${check} stayed ${found.check.status} after its run ended ${found.run.conclusion}`;
     } else if (NO_VERDICT.has(found.check.conclusion) || (retryFailed && found.check.conclusion === 'failure')) {
       why = `${check} ended ${found.check.conclusion}`;
+    } else if (check === reviewCheckName(ctx)) {
+      // A review without a usable verdict is run again only when a person asks: a sweep would repeat the same review.
+      const verdict = decideReview(await reviewFacts(ctx, api, pr, { comments: await readComments(), trusted: found }));
+      if (!['review-partial', 'review-missing'].includes(verdict.code)) continue;
+      if (!retryFailed) {
+        notes.push(`${verdict.reason}.`);
+        continue;
+      }
+      why = verdict.reason;
     } else {
       continue;
     }

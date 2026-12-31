@@ -25,8 +25,9 @@ Task PRs (`feature/*` into `release/*`), release PRs (`release/*` into `main`), 
 # .github/workflows/pr-fix.yml
 jobs:
   pr-fix:
-    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v4
     permissions:
+      actions: read
       checks: write
       id-token: write
       issues: read
@@ -42,7 +43,7 @@ jobs:
 # .github/workflows/merge-decision.yml
 jobs:
   merge-decision:
-    uses: fbrissi/github-actions/.github/workflows/merge-decision.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/merge-decision.yml@v4
     permissions:
       actions: read
       checks: read
@@ -62,6 +63,8 @@ jobs:
       instructions: ${{ inputs.instructions }}
     secrets: inherit
 ```
+
+Without a [QA workflow](../workflows/review-and-qa.md), add `qa-check-name: ""` to both callers.
 
 Keep the [PR Feedback Dispatch](../workflows/pr-feedback-dispatch.md) caller and the Code Review caller as they are. When a
 release or hotfix PR waits for its approval, Merge Decision requests a review from the requester and mentions them once;

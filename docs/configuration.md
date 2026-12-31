@@ -6,13 +6,14 @@ Versioning, the variables every workflow reads from the calling repository, the 
 
 Releases follow [Semantic Versioning](https://semver.org/) and are cut from [CHANGELOG.md](../CHANGELOG.md): every
 pull request adds a `## vX.Y.Z` heading, and merging it creates the `vX.Y.Z` tag and GitHub release and moves the
-major tag (`v3` for 3.x) to it.
+major tag (`v4` for 4.x) to it.
 
-- `@v3` follows every compatible release. This is what the examples use; `@v2` and `@v1` stay on their last releases.
-- `@v3.0.0` or a full commit SHA freezes the version; Dependabot (`github-actions` ecosystem) can bump it.
+- `@v4` follows every compatible release. This is what the examples use. `@v3` is frozen and gets security fixes only;
+  `@v2` and `@v1` stay on their last releases.
+- `@v4.0.0` or a full commit SHA freezes the version; Dependabot (`github-actions` ecosystem) can bump it.
 
 Breaking input, secret, or behavior changes only ship in a new major version. The reusable workflows (which also
-run `ai-delivery`), and the `ai-task` action (which runs `ai-harness`), call this repository's own actions at the same major tag (`@v3`): a
+run `ai-delivery`), and the `ai-task` action (which runs `ai-harness`), call this repository's own actions at the same major tag (`@v4`): a
 composite action cannot reference a sibling action by a relative path once it is called from a remote ref.
 
 
@@ -42,7 +43,6 @@ The AI workflows (`code-review.yml`, `qa.yml`, `pr-fix.yml`, `merge-decision.yml
 | `AGENT_APP_CLIENT_ID` | AI workflows, `ai-resume.yml`, `ai-complement.yml`, social content workflows (optional) | Client ID of the GitHub App the workflow acts as (set it per `environment` to use one App per role). |
 | `JIRA_BASE_URL` | `ai-task.yml` | Jira base URL. |
 | `SENTRY_ORG`, `SENTRY_BASE_URL` | `ai-task.yml` | Sentry organization and base URL for the issue tasks. |
-| `AGENT_APP_ID` | `code-review.yml` | Deprecated fallback for `AGENT_APP_CLIENT_ID`. |
 | `GOOGLE_DRIVE_CLIENT_ID` | social content workflows | Google OAuth client ID of the Drive app. |
 | `FACEBOOK_PAGE_ID`, `FACEBOOK_GRAPH_VERSION`, `INSTAGRAM_USER_ID` | `social-content-publish.yml` | Facebook Page, Graph API version, Instagram account. |
 | `YOUTUBE_CLIENT_ID`, `YOUTUBE_DAILY_UPLOAD_LIMIT` | `social-content-publish.yml` | YouTube OAuth client ID and upload limit. |
@@ -100,15 +100,17 @@ and its follow-up job and the pause check keeps `CI_RUNNER`. Workflows that are 
 Reusable workflows can only use the permissions the calling job grants. Set `permissions: {}` at the top of callers
 and grant per job. Since v3, every workflow that takes secrets has jobs that request `id-token: write` (for
 [Secrets from AWS Secrets Manager](#secrets-from-aws-secrets-manager)), so the caller job must grant it even when it
-keeps passing GitHub secrets; GitHub refuses to start the run otherwise:
+keeps passing GitHub secrets; GitHub refuses to start the run otherwise. The
+[`workflow-permissions`](../actions/workflow-permissions/README.md) action checks your callers for this in CI:
 
 | Workflow | Caller job permissions |
 |---|---|
 | `code-review.yml` | `checks: write`, `contents: read`, `id-token: write`, `pull-requests: read` |
-| `pr-feedback-dispatch.yml` | `actions: write`, `pull-requests: read` |
+| `pr-feedback-dispatch.yml` | `actions: write`, `pull-requests: write` |
 | `qa.yml` | `actions: write`, `checks: write`, `contents: read`, `id-token: write`, `pull-requests: write` |
-| `pr-fix.yml` | `checks: write`, `id-token: write`, `issues: read`, `pull-requests: read` |
+| `pr-fix.yml` | `actions: read`, `checks: write`, `id-token: write`, `issues: read`, `pull-requests: read` |
 | `merge-decision.yml` | `actions: read`, `checks: read`, `contents: read`, `id-token: write`, `issues: read`, `pull-requests: read`, `statuses: read` |
+| `quality-join.yml` | `actions: write`, `checks: read`, `pull-requests: write` |
 | `quality-failure.yml` | `actions: write`, `checks: read`, `id-token: write`, `pull-requests: write` |
 | `ai-task.yml` | `contents: read`, `id-token: write` |
 | `ai-resume.yml` | `id-token: write` only; it acts through the App token |
@@ -119,7 +121,7 @@ keeps passing GitHub secrets; GitHub refuses to start the run otherwise:
 | `branch-update-command.yml` | `contents: write`, `id-token: write`, `pull-requests: write` |
 | `release-note.yml` | `contents: read` |
 | `release.yml` | `actions: write`, `contents: write` |
-| `terraform.yml` | `contents: read`, `id-token: write`, `pull-requests: write`, `statuses: write` |
+| `terraform.yml` | `actions: read`, `checks: read`, `contents: read`, `id-token: write`, `pull-requests: write`, `statuses: write` |
 | `terraform-permissions.yml` | `contents: read`, `id-token: write` |
 | `social-content-generate.yml`, `social-content-adjust.yml`, `social-content-publish.yml` | `contents: read`, `id-token: write`, `issues: write` |
 
@@ -143,36 +145,41 @@ harness keys reach only the agent step, the App private key only the settings ch
 in the environment of a checkout, install, setup, or other step that does not use it. Each credential is then
 `secrets.<NAME>` when the caller passes that GitHub secret, otherwise the key of the same name from the JSON secret,
 so a caller can move one secret at a time. A job can therefore assume the role more than once.
-With either input empty, nothing changes: no AWS call is made and only GitHub secrets are used.
+With both inputs empty, no AWS call is made and only GitHub secrets are used. The workflows that run an agent also need
+the App keys in a secret and role of their own, or they refuse to run
+([Keep the App keys away from the agent](#keep-the-app-keys-away-from-the-agent-app-role-to-assume)).
 
 ```yaml
 jobs:
   fix:
-    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v4
     permissions:
+      actions: read
       checks: write
       id-token: write
       issues: read
       pull-requests: read
     with:
       pr-number: ${{ inputs.pr_number }}
-      aws-role-to-assume: ${{ vars.AI_SECRETS_ROLE_ARN }}
-      secrets-id: ${{ vars.AI_SECRETS_ID }}
+      aws-role-to-assume: ${{ vars.AI_MODELS_ROLE_ARN }}
+      secrets-id: ${{ vars.AI_MODELS_SECRET_ID }}
+      app-role-to-assume: ${{ vars.AI_APPS_ROLE_ARN }}
+      app-secrets-id: ${{ vars.AI_APPS_SECRET_ID }}
     # No secrets: block; any GitHub secret still passed here wins over the AWS key of the same name.
 ```
 
 ### One secret per organization and `secrets-map`
 
-Keep one JSON secret per organization (or per repository), with keys named exactly like that organization's GitHub
-secrets, for example:
+Keep one pair of JSON secrets per organization (or per repository), with keys named exactly like that organization's
+GitHub secrets, for example:
 
-- `ci/<organization-a>`: `AGENT_APP_PRIVATE_KEY`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPEN_AI_TOKEN`.
-- `ci/<organization-b>`: `AGENT_APP_PRIVATE_KEY`, `AUTO_MERGE_APP_PRIVATE_KEY`, `BRANCH_UPDATE_APP_PRIVATE_KEY`,
-  `SECRETS_APP_PRIVATE_KEY`, and the model tokens.
+- `ci/<organization>/models`: `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPEN_AI_TOKEN`.
+- `ci/<organization>/apps`: `AGENT_APP_PRIVATE_KEY`, `AUTO_MERGE_APP_PRIVATE_KEY`, `BRANCH_UPDATE_APP_PRIVATE_KEY`,
+  `SECRETS_APP_PRIVATE_KEY`.
 
 A caller that feeds a different organization secret into a workflow secret today, such as
-`AGENT_APP_PRIVATE_KEY: ${{ secrets.AUTO_MERGE_APP_PRIVATE_KEY }}`, says the same in AWS mode with `secrets-map`:
-newline-separated `TARGET=SOURCE` lines, where TARGET is the workflow secret (the name the workflow reads) and SOURCE
+`AGENT_APP_PRIVATE_KEY: ${{ secrets.AUTO_MERGE_APP_PRIVATE_KEY }}`, says the same in AWS mode with `secrets-map`
+(`app-secrets-map` for the keys of `app-secrets-id`): newline-separated `TARGET=SOURCE` lines, where TARGET is the workflow secret (the name the workflow reads) and SOURCE
 the JSON key that feeds it. Secrets without a line read the key of their own name. Each load step uses only the lines
 of the keys it exports, so one map serves the whole workflow; every line is still validated (both names
 `^[A-Z][A-Z0-9_]*$`, one line per TARGET), and a missing SOURCE is skipped like a missing key.
@@ -180,34 +187,39 @@ of the keys it exports, so one map serves the whole workflow; every line is stil
 ```yaml
 jobs:
   fix:
-    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/pr-fix.yml@v4
     permissions:
+      actions: read
       checks: write
       id-token: write
       issues: read
       pull-requests: read
     with:
       pr-number: ${{ inputs.pr_number }}
-      aws-role-to-assume: ${{ vars.AI_SECRETS_ROLE_ARN }}
-      secrets-id: ci/<organization-b>
-      secrets-map: |
+      aws-role-to-assume: ${{ vars.AI_MODELS_ROLE_ARN }}
+      secrets-id: ci/<organization>/models
+      app-role-to-assume: ${{ vars.AI_APPS_ROLE_ARN }}
+      app-secrets-id: ci/<organization>/apps
+      app-secrets-map: |
         AGENT_APP_PRIVATE_KEY=AUTO_MERGE_APP_PRIVATE_KEY
 
   update:
-    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v4
     permissions:
       contents: write
       id-token: write
       pull-requests: write
     with:
       target: release/1.2
-      aws-role-to-assume: ${{ vars.AI_SECRETS_ROLE_ARN }}
-      secrets-id: ci/<organization-b>
-      secrets-map: |
+      aws-role-to-assume: ${{ vars.AI_MODELS_ROLE_ARN }}
+      secrets-id: ci/<organization>/models
+      app-role-to-assume: ${{ vars.AI_APPS_ROLE_ARN }}
+      app-secrets-id: ci/<organization>/apps
+      app-secrets-map: |
         APPLY_APP_PRIVATE_KEY=BRANCH_UPDATE_APP_PRIVATE_KEY
 ```
 
-`branch-update-command.yml` passes `secrets-map` on to `branch-update.yml`.
+`branch-update-command.yml` passes `secrets-map` and `app-secrets-map` on to `branch-update.yml`.
 
 ### Keys
 
@@ -270,7 +282,7 @@ read all of it through the role.
 ```yaml
 jobs:
   qa:
-    uses: fbrissi/github-actions/.github/workflows/qa.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/qa.yml@v4
     needs: runtime-env
     permissions:
       actions: write
@@ -283,6 +295,8 @@ jobs:
       aws-role-to-assume: ${{ vars.AI_MODELS_ROLE_ARN }}
       secrets-id: ci/<organization>/models
       repo-secrets-id: ci/<organization>/<repository>
+      app-role-to-assume: ${{ vars.AI_APPS_ROLE_ARN }}
+      app-secrets-id: ci/<organization>/apps
       runtime-env-keys: ${{ needs.runtime-env.outputs.allowed == 'true' && 'DIGITALSIGN_CREDENTIALS DIGITALSIGN_SCHEDULING_CREDENTIALS' || '' }}
 ```
 
@@ -333,14 +347,21 @@ every step the OIDC token request variables, so code in that job can assume the 
 App private keys included. The jobs that run the agent also run untrusted code (the pull request's dependencies through
 `install-command`, its `setup-command`, the code under test, and an agent that reads pull request and issue text). An App
 private key is long-lived and valid on every repository the App is installed on, so it must never be in reach there.
-Without `app-role-to-assume`, these workflows still work as in v3.1.0 but print a deprecation warning.
+
+These workflows support two modes, and refuse anything between them in their first job, before any key, checkout, or
+agent:
+
+- **GitHub secrets only:** no `aws-role-to-assume` and no `app-role-to-assume`. Every key is a GitHub secret.
+- **AWS with split roles:** `aws-role-to-assume` with `app-role-to-assume`, and, in `ai-task.yml`, `ai-complement.yml`,
+  and `nfse-watch.yml`, with [`task-role-to-assume`](#task-app-for-the-agents-that-write-task-role-to-assume)
+  (`nfse-watch.yml` has no `app-role-to-assume`). A GitHub secret still wins over an AWS key of the same name.
 
 Split the keys in two secrets, read by two roles:
 
 | Input | Default | Description |
 |---|---|---|
 | `aws-role-to-assume`, `secrets-id`, `secrets-map` | `""` | The **models** role and secret: model and API tokens (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPEN_AI_TOKEN`, `RUNTIME_ENV`, `JIRA_*`, `SENTRY_AUTH_TOKEN`, the social-content media and Drive keys). Read by the jobs that run the agent; their keys are an accepted risk. |
-| `app-role-to-assume` | `""` | The **apps** role. Set it to split: only jobs in `publish-environment` assume it, and no job that runs the agent or pull request code loads an App key from AWS. |
+| `app-role-to-assume` | `""` | The **apps** role. Required with `aws-role-to-assume`: only jobs in `publish-environment` assume it, and no job that runs the agent or pull request code loads an App key from AWS. |
 | `app-secrets-id` | `""` | The **apps** secret: `AGENT_APP_PRIVATE_KEY`, `APPLY_APP_PRIVATE_KEY`, and any other key a publish job uses. |
 | `app-secrets-map` | `""` | `TARGET=SOURCE` lines for `app-secrets-id`, like `secrets-map`. |
 | `publish-environment` | `ai-publish` | GitHub environment of the jobs that read the apps secret. |
@@ -370,13 +391,13 @@ as an artifact.
 
 | Workflow | With `app-role-to-assume` |
 |---|---|
-| `code-review.yml` | The agent queues the review; `publish-review` publishes it on the reviewed head and checks it is there. |
+| `code-review.yml` | The agent queues the review; `publish-review` publishes it on the reviewed head and checks it is there. With `review-in-parts`, `previous-review` also reads the App key, to verify the last review's record. |
 | `merge-decision.yml` | The agent queues the assessment comment and the merge; `publish-decision` sends them and records or hands off the decision. |
 | `pr-fix.yml` | `prepare` bundles the head and base branches, the failed check logs, and the closing issues, and handles an escalation; the agent commits locally and queues its replies; `fix-publish` pushes and replies, then records the round. |
 | `qa.yml` | `prepare-qa` exports the closing issues; the agent reads with `GITHUB_TOKEN`; the existing `qa-evidence` and `finish-qa` publish. |
 | `branch-update.yml`, `branch-update-command.yml` | The resolving agent's merge commit goes to `resolve-publish`, which runs `resolve-push` on it in a bare repository. |
-| `ai-task.yml`, `ai-complement.yml` | Their agents write to GitHub as they work (issues, milestones, branches, pull requests), which a later job cannot replay. Their agent jobs never read the apps secret: set `task-role-to-assume` so the agent's job mints its token from a task App key of its own ([below](#task-app-for-the-agents-that-write-task-role-to-assume)); without it, they take `AGENT_APP_PRIVATE_KEY` from a GitHub secret (deprecated). Their other jobs use the apps role. |
-| `social-content-generate.yml`, `social-content-adjust.yml` | `app-role-to-assume` only switches the agent's job to the models secret: the review issue is opened with `GITHUB_TOKEN` (or a GitHub secret `AGENT_APP_PRIVATE_KEY`). |
+| `ai-task.yml`, `ai-complement.yml` | Their agents write to GitHub as they work (issues, milestones, branches, pull requests), which a later job cannot replay. Their agent jobs never read the apps secret: with AWS secrets, `task-role-to-assume` is required, and the agent's job mints its token from a task App key of its own ([below](#task-app-for-the-agents-that-write-task-role-to-assume)). Their other jobs use the apps role. |
+| `social-content-generate.yml`, `social-content-adjust.yml` | The agent's job reads only the models secret and never an App key from AWS: the review issue is opened with `GITHUB_TOKEN` (or a GitHub secret `AGENT_APP_PRIVATE_KEY`). |
 | `ai-resume.yml`, `branch-sync.yml`, `branch-update-suggest.yml`, `quality-failure.yml`, `social-content-publish.yml` | Unchanged: they never run the agent or pull request code, and they take an `environment` input. To use the apps role and secret as their `aws-role-to-assume` and `secrets-id`, call them with `environment: <publish-environment>`, the only `sub` the apps role trusts. |
 | `terraform-permissions.yml` | Unchanged, and it has no `environment` input, so its `sub` is `ref:` or `pull_request`, which the apps role must never trust. Do not give it the apps role: it reads only `CLOUDFLARE_API_TOKEN` and checks out pull request code, so give it a role and secret of its own. |
 
@@ -391,7 +412,7 @@ variables):
 ```yaml
 jobs:
   review:
-    uses: fbrissi/github-actions/.github/workflows/code-review.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/code-review.yml@v4
     permissions:
       checks: write
       contents: read
@@ -424,7 +445,7 @@ of a third secret:
 
 | Input | Default | Description |
 |---|---|---|
-| `task-role-to-assume` | `""` | The **task** role. Set it to mint the agent's token from `task-secrets-id`. |
+| `task-role-to-assume` | `""` | The **task** role. Mints the agent's token from `task-secrets-id`. Required with AWS secrets. |
 | `task-secrets-id` | `""` | The **task** secret: `TASK_APP_PRIVATE_KEY` only. |
 | `task-secrets-map` | `""` | `TARGET=SOURCE` lines for `task-secrets-id`, like `secrets-map`. |
 | `task-environment` | `ai-task` | GitHub environment of the agent's job when `task-role-to-assume` is set. |
@@ -434,9 +455,9 @@ With it, the agent's job runs in `task-environment`, loads `TASK_APP_PRIVATE_KEY
 the token step and clears it right after, loads the model tokens from `secrets-id` as before, and never reads
 `app-secrets-id` (nor an App key from `secrets-id`). The job fails before any key or agent when `task-environment` is
 empty or equals `publish-environment` (case-insensitive). The other jobs of these workflows keep using the apps role in
-`publish-environment`. Without `task-role-to-assume`, the agent's token comes from the `AGENT_APP_PRIVATE_KEY` GitHub
-secret, as in v3.3.0, with a deprecation warning. Code in the agent's job can read the task key while the job runs, so
-give the task App only what [the task App](delivery/github-app.md#one-app-per-role) lists: no `workflows`, no
+`publish-environment`. With GitHub secrets only, the agent's token comes from the `AGENT_APP_PRIVATE_KEY` GitHub
+secret, which is less isolated: that key can do everything its App can. Code in the agent's job can read the task key
+while the job runs, so give the task App only what [the task App](delivery/github-app.md#one-app-per-role) lists: no `workflows`, no
 `actions` write, no merge. In this mode `orchestrate` writes the implement runs it wants to a request file, and the
 follow-up job in `publish-environment` checks and dispatches them
 ([dispatch requests](delivery/github-app.md#task-mode-dispatch-requests)).

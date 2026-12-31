@@ -16,6 +16,7 @@ with `pr-number`.
 | A run is cancelled (by hand, or by a concurrency group with no newer run of the head). | The run's checks `cancelled`; a check run created by the review or QA workflow stays `in_progress`, since their finish job does not run on a cancel. | Reruns the newest cancelled `pull_request` run of each workflow on the head, and dispatches the review or QA caller whose check is stuck behind a finished run (it reuses the stuck check run and completes it). |
 | The quality checks passed but the dispatch did not happen or the dispatched run failed before reporting its check. | `Code Review` or `AI QA` never reported. | Dispatches the caller of each missing required check, unless a run of it started after the quality job is still queued or running. |
 | A required check ended without a verdict (`cancelled`, `timed_out`, `stale`, `action_required`). | A check that blocks the merge. | Dispatches its caller again. With `/recheck`, a `failure` too. |
+| The `Code Review` check succeeded, but its [verdict](review-verdict.md) is partial or missing. | The pull request waits for a person. | Names it. With `/recheck`, dispatches the review again. |
 | A required check was added, or its workflow reached the base, after the last push of the head. | The check is never reported (no run to retry). | Names it: update the branch or push a commit. |
 | The head was pushed with the job's `GITHUB_TOKEN` (for example a branch update with no App configured). | No `pull_request` run at all. | Names it: push a commit, or convert the pull request to draft and mark it ready again. |
 
@@ -52,7 +53,7 @@ permissions: {}
 jobs:
   recheck:
     name: PR Recheck
-    uses: fbrissi/github-actions/.github/workflows/pr-recheck.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/pr-recheck.yml@v4
     permissions:
       actions: write
       checks: read
@@ -92,7 +93,7 @@ jobs:
       ready: ${{ steps.state.outputs.ready }}
     steps:
       - id: state
-        uses: fbrissi/github-actions/actions/pr-gate@v3
+        uses: fbrissi/github-actions/actions/pr-gate@v4
         with:
           command: pr-ready
 

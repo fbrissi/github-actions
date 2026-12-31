@@ -36,7 +36,7 @@ on:
         description: Tag or commit SHA of fbrissi/ai-skills.
         required: false
         type: string
-        default: v1
+        default: v2
       opencode-plugins:
         description: Whitespace-separated OpenCode plugins to install.
         required: false
@@ -203,14 +203,15 @@ on:
       secrets-id:
         description: >-
           AWS Secrets Manager secret ID or ARN holding a JSON object whose keys are named like this workflow's secrets
-          (for example `AGENT_APP_PRIVATE_KEY`). Each job exports only the keys it uses. Empty uses only GitHub secrets.
+          (for example `ANTHROPIC_API_KEY`), never the GitHub App private keys: this workflow does not read them from here.
+          Each job exports only the keys it uses. Empty uses only GitHub secrets.
         required: false
         type: string
         default: ""
       secrets-map:
         description: >-
           `TARGET=SOURCE` lines: which key of the JSON secret feeds each workflow secret, for example
-          `AGENT_APP_PRIVATE_KEY=AUTO_MERGE_APP_PRIVATE_KEY`; unmapped secrets use their own name.
+          `ANTHROPIC_API_KEY=CI_ANTHROPIC_API_KEY`; unmapped secrets use their own name.
         required: false
         type: string
         default: ""
@@ -234,8 +235,8 @@ on:
         description: >-
           AWS IAM role ARN that reads `app-secrets-id`, the secret with the GitHub App private keys. With it, only the
           jobs that never run the agent or pull request code assume it, in `publish-environment`; the agent's job reads
-          only `secrets-id` with `aws-role-to-assume` and publishes through them. Empty keeps one role for every job
-          (deprecated: the agent's job can then read every key of `secrets-id`, App keys included).
+          only `secrets-id` with `aws-role-to-assume` and publishes through them. Required with
+          `aws-role-to-assume`: the run is refused without it. Empty, with no AWS role at all, uses only GitHub secrets.
         required: false
         type: string
         default: ""
@@ -341,13 +342,33 @@ jobs:
             core.setOutput('head_repository', pullRequest.head.repo.full_name);
             core.setOutput('base_ref', pullRequest.base.ref);
 
+      # The check of the pull request says why nothing ran: no later job runs to finish it.
+      - name: Refuse a single AWS role
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.app-role-to-assume == '' }}
+        uses: actions/github-script@v9
+        env:
+          CHECK_RUN_ID: ${{ steps.start.outputs.check_run_id }}
+          CHECK_NAME: ${{ inputs.check-name }}
+        with:
+          script: |
+            const reason = 'aws-role-to-assume needs app-role-to-assume: with a single role, the job that runs the agent could read the GitHub App private keys. Move those keys to app-secrets-id and set app-role-to-assume, or keep every key in GitHub secrets without aws-role-to-assume. See Migrating from v3 in the v4.0.0 CHANGELOG.';
+            core.setFailed(reason);
+            await github.rest.checks.update({
+              ...context.repo,
+              check_run_id: Number(process.env.CHECK_RUN_ID),
+              status: 'completed',
+              conclusion: 'failure',
+              completed_at: new Date().toISOString(),
+              output: { title: `${process.env.CHECK_NAME} refused its settings`, summary: reason },
+            });
+
       # Decided before the test environment or the agent starts. Any error runs QA: a pull request is never skipped
       # because its files or commits could not be read.
       - name: Check the QA scope
         id: scope
         if: ${{ steps.start.outputs.skip != 'true' && (inputs.run-paths != '' || inputs.skip-synced-from-default) }}
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/pr-gate@v3
+        uses: fbrissi/github-actions/actions/pr-gate@v4
         with:
           command: qa-scope
           pr-number: ${{ inputs.pr-number }}
@@ -384,13 +405,13 @@ jobs:
           fi
 
       - name: Load secrets from AWS
-        if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
-          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
+          role-to-assume: ${{ inputs.app-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
-          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
+          secret-id: ${{ inputs.app-secrets-id }}
+          map: ${{ inputs.app-secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       - name: Generate GitHub App token
@@ -403,11 +424,11 @@ jobs:
           permission-pull-requests: read
 
       - name: Clear secrets from AWS
-        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
+        if: ${{ always() && inputs.app-role-to-assume != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - name: Export the closing issues
-        uses: fbrissi/github-actions/actions/ai-publish@v3
+        uses: fbrissi/github-actions/actions/ai-publish@v4
         with:
           command: prepare
           artifact: qa-context-${{ github.run_id }}-${{ github.run_attempt }}
@@ -446,20 +467,6 @@ jobs:
             exit 1
           fi
 
-      - name: Warn about the single AWS role
-        if: ${{ inputs.aws-role-to-assume != '' && inputs.app-role-to-assume == '' }}
-        run: echo "::warning::aws-role-to-assume without app-role-to-assume is deprecated and insecure. This job runs the agent and pull request code with an OIDC token that can read every key of secrets-id, GitHub App private keys included. Move the App keys to app-secrets-id (read with app-role-to-assume in publish-environment); see the v3.3.0 migration in the CHANGELOG."
-
-      - name: Load secrets from AWS
-        if: ${{ inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
-        with:
-          role-to-assume: ${{ inputs.aws-role-to-assume }}
-          aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.secrets-id }}
-          map: ${{ inputs.secrets-map }}
-          keys: AGENT_APP_PRIVATE_KEY
-
       - name: Resolve QA settings
         id: settings
         env:
@@ -467,7 +474,7 @@ jobs:
           PROMPT: ${{ inputs.prompt }}
           OPENCODE_MODEL: ${{ inputs.opencode-model || vars.OPENCODE_MODEL_QA || vars.OPENCODE_MODEL }}
           APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
-          HAS_APP_KEY: ${{ inputs.app-role-to-assume != '' || (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) != '' }}
+          HAS_APP_KEY: ${{ inputs.app-role-to-assume != '' || secrets.AGENT_APP_PRIVATE_KEY != '' }}
           PR_NUMBER: ${{ inputs.pr-number }}
           CHECK_NAME: ${{ inputs.check-name }}
           HEAD_SHA: ${{ needs.start-qa.outputs.head_sha }}
@@ -536,20 +543,16 @@ jobs:
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
-          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
           permission-contents: read
           permission-issues: read
           permission-pull-requests: read
           permission-checks: read
 
-      - name: Clear secrets from AWS
-        if: ${{ always() && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
-
       - name: Download the agent context
         id: context
         if: ${{ inputs.app-role-to-assume != '' }}
-        uses: fbrissi/github-actions/actions/ai-publish@v3
+        uses: fbrissi/github-actions/actions/ai-publish@v4
         with:
           command: checkout
           artifact: qa-context-${{ github.run_id }}-${{ github.run_attempt }}
@@ -602,11 +605,11 @@ jobs:
           key: ${{ steps.dependency-cache.outputs.cache-primary-key }}
 
       - name: Setup GitHub CLI
-        uses: fbrissi/github-actions/actions/setup-gh@v3
+        uses: fbrissi/github-actions/actions/setup-gh@v4
 
       - name: Load secrets from AWS
         if: ${{ inputs.repo-secrets-id == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -616,7 +619,7 @@ jobs:
 
       - name: Load repository secrets from AWS
         if: ${{ inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != '' && inputs.runtime-env-keys != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -625,7 +628,7 @@ jobs:
           dotenv: RUNTIME_ENV
 
       - name: Load runtime environment
-        uses: fbrissi/github-actions/actions/runtime-env@v3
+        uses: fbrissi/github-actions/actions/runtime-env@v4
         with:
           env: ${{ secrets.RUNTIME_ENV || env.RUNTIME_ENV }}
 
@@ -641,7 +644,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -651,7 +654,7 @@ jobs:
 
       - name: Run AI QA
         id: run
-        uses: fbrissi/github-actions/actions/ai-harness@v3
+        uses: fbrissi/github-actions/actions/ai-harness@v4
         env:
           AI_CONTEXT_DIR: ${{ steps.context.outputs.dir }}
         with:
@@ -771,13 +774,13 @@ jobs:
           path: ${{ runner.temp }}/qa-evidence
 
       - name: Load secrets from AWS
-        if: ${{ (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
-          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
+          role-to-assume: ${{ inputs.app-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
-          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
+          secret-id: ${{ inputs.app-secrets-id }}
+          map: ${{ inputs.app-secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       - name: Generate GitHub App token
@@ -791,11 +794,11 @@ jobs:
           permission-pull-requests: write
 
       - name: Clear secrets from AWS
-        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
+        if: ${{ always() && inputs.app-role-to-assume != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - name: Attach the QA evidence
-        uses: fbrissi/github-actions/actions/qa-evidence@v3
+        uses: fbrissi/github-actions/actions/qa-evidence@v4
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           dir: ${{ runner.temp }}/qa-evidence
@@ -902,13 +905,13 @@ jobs:
             core.setOutput('conclusion', conclusion);
 
       - name: Load secrets from AWS
-        if: ${{ success() && (steps.finish.outputs.conclusion == 'neutral') && (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        if: ${{ success() && (steps.finish.outputs.conclusion == 'neutral') && inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
-          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
+          role-to-assume: ${{ inputs.app-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
-          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
+          secret-id: ${{ inputs.app-secrets-id }}
+          map: ${{ inputs.app-secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       # Nothing reruns QA on its own, and the join waits for a verdict, so the requester is told how to resume it.
@@ -924,14 +927,14 @@ jobs:
           permission-pull-requests: write
 
       - name: Clear secrets from AWS
-        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
+        if: ${{ always() && inputs.app-role-to-assume != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - name: Hand off QA without a verdict
         id: handoff
         if: ${{ steps.finish.outputs.conclusion == 'neutral' && steps.app-token.outcome == 'success' }}
         continue-on-error: true
-        uses: fbrissi/github-actions/actions/ai-delivery@v3
+        uses: fbrissi/github-actions/actions/ai-delivery@v4
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token }}
@@ -975,7 +978,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Join with the code review
-        uses: fbrissi/github-actions/actions/pr-gate@v3
+        uses: fbrissi/github-actions/actions/pr-gate@v4
         with:
           command: quality-join
           pr-number: ${{ inputs.pr-number }}
@@ -986,3 +989,34 @@ jobs:
           fix-workflow: ${{ inputs.fix-workflow }}
           merge-workflow: ${{ inputs.merge-workflow }}
           ignore-authors: ${{ inputs.ignore-authors }}
+
+  # A join that failed dispatched nothing, so without this the pull request would wait in silence. A cancelled run or a join
+  # its group dropped posts nothing. It uses the permission the join already has, and its own group: a handoff pending
+  # in the join's group would drop a join.
+  join-failed:
+    name: Hand Off Failed Join
+    needs: join-qa
+    if: ${{ always() && !cancelled() && needs.join-qa.result == 'failure' }}
+    runs-on: ${{ startsWith(inputs.runs-on, '{') && fromJson(inputs.runs-on) || inputs.runs-on || startsWith(vars.CI_RUNNER_QA, '{') && fromJson(vars.CI_RUNNER_QA) || vars.CI_RUNNER_QA || startsWith(vars.CI_RUNNER, '{') && fromJson(vars.CI_RUNNER) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    permissions:
+      pull-requests: write
+    timeout-minutes: 5
+    concurrency:
+      group: quality-join-handoff-${{ github.repository }}-${{ inputs.pr-number }}
+      cancel-in-progress: false
+    steps:
+      # GITHUB_TOKEN posts it, a bot `/ai-resume` does not trust by default, so the handoff names the stage to resume.
+      - name: Hand off the failed join
+        uses: fbrissi/github-actions/actions/ai-delivery@v4
+        with:
+          command: handoff
+          github-token: ${{ github.token }}
+          task: qa
+          stage-workflows: qa=${{ inputs.qa-workflow }}
+          pr: ${{ inputs.pr-number }}
+          head-marker: quality-join failed
+          blocker: >-
+            The join of the code review and QA failed, so neither a fix pass nor the merge decision may have followed. Read
+            the failed job of the run linked below and fix its cause if it is not transient (an API error, or a permission
+            the caller does not grant), then re-run that job (it joins again), or resume to run QA again, which joins when
+            it ends.

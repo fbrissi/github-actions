@@ -112,7 +112,7 @@ on:
         description: Tag or commit SHA of fbrissi/ai-skills with the nfse-compliance agent.
         required: false
         type: string
-        default: v1
+        default: v2
       harness:
         description: AI harness, `opencode` or `claude`. Empty uses the `AI_HARNESS` variable, then `claude`.
         required: false
@@ -189,7 +189,7 @@ on:
         type: string
         default: us-east-1
       secrets-id:
-        description: AWS Secrets Manager secret ID or ARN with the model tokens (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPEN_AI_TOKEN`), and `AGENT_APP_PRIVATE_KEY` when `task-role-to-assume` is empty (deprecated), read with `aws-role-to-assume`.
+        description: AWS Secrets Manager secret ID or ARN with the model tokens (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPEN_AI_TOKEN`), read with `aws-role-to-assume`.
         required: false
         type: string
         default: ""
@@ -199,7 +199,10 @@ on:
         type: string
         default: ""
       task-role-to-assume:
-        description: AWS IAM role ARN that reads `task-secrets-id`, the secret with only the private key of the task GitHub App the agent writes as. With it, the agent job runs in `task-environment` and loads that key only for the step that mints its token. Empty uses the `AGENT_APP_PRIVATE_KEY` secret.
+        description: >-
+          AWS IAM role ARN that reads `task-secrets-id`, the secret with only the private key of the task GitHub App the agent writes as.
+          With it, the agent job runs in `task-environment` and loads that key only for the step that mints its token.
+          Required with `aws-role-to-assume`: the run is refused without it. Empty, with no AWS role, uses the `AGENT_APP_PRIVATE_KEY` GitHub secret, which is less isolated.
         required: false
         type: string
         default: ""
@@ -269,9 +272,15 @@ jobs:
       bootstrap: ${{ steps.detect.outputs.bootstrap }}
       failed: ${{ steps.detect.outputs.failed }}
     steps:
+      - name: Refuse AWS secrets without a task role
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.task-role-to-assume == '' }}
+        run: |
+          echo '::error::With AWS secrets, task-role-to-assume is required: the agent of this workflow writes to GitHub, and its key must come from a secret with only that key. Move the key of a task App to task-secrets-id and set task-role-to-assume, or keep every key in GitHub secrets without AWS roles. See Migrating from v3 in the v4.0.0 CHANGELOG.'
+          exit 1
+
       - name: Detect official changes
         id: detect
-        uses: fbrissi/github-actions/actions/nfse-watch@v3
+        uses: fbrissi/github-actions/actions/nfse-watch@v4
         with:
           command: detect
           github-token: ${{ github.token }}
@@ -313,24 +322,10 @@ jobs:
             exit 1
           fi
 
-      - name: Warn about the App key from a GitHub secret
-        if: ${{ inputs.task-role-to-assume == '' }}
-        run: echo "::warning::The agent of this job mints its GitHub App token from AGENT_APP_PRIVATE_KEY (a GitHub secret or secrets-id). Move the key of a task App to task-secrets-id and set task-role-to-assume (in task-environment)."
-
-      - name: Load secrets from AWS
-        if: ${{ inputs.task-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
-        with:
-          role-to-assume: ${{ inputs.aws-role-to-assume }}
-          aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.secrets-id }}
-          map: ${{ inputs.secrets-map }}
-          keys: AGENT_APP_PRIVATE_KEY
-
       # Only the task App key, from a secret that holds nothing else, for the token step right below.
       - name: Load the task App key
         if: ${{ inputs.task-role-to-assume != '' && inputs.task-secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.task-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -344,7 +339,7 @@ jobs:
           TASK_CLIENT_ID: ${{ inputs.task-client-id || vars.TASK_APP_CLIENT_ID }}
           HAS_TASK_KEY: ${{ env.TASK_APP_PRIVATE_KEY != '' }}
           APP_CLIENT_ID: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
-          HAS_APP_KEY: ${{ (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) != '' }}
+          HAS_APP_KEY: ${{ secrets.AGENT_APP_PRIVATE_KEY != '' }}
         run: |
           set -euo pipefail
           if [ "$TASK" = 'true' ]; then
@@ -353,7 +348,7 @@ jobs:
               exit 1
             fi
           elif [ -z "$APP_CLIENT_ID" ] || [ "$HAS_APP_KEY" != 'true' ]; then
-            echo '::error::Set task-role-to-assume and task-secrets-id, or the agent-client-id input (or the AGENT_APP_CLIENT_ID variable) and AGENT_APP_PRIVATE_KEY (a GitHub secret or a secrets-id key).'
+            echo '::error::Set task-role-to-assume and task-secrets-id, or the agent-client-id input (or the AGENT_APP_CLIENT_ID variable) and the AGENT_APP_PRIVATE_KEY GitHub secret.'
             exit 1
           fi
 
@@ -362,7 +357,7 @@ jobs:
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ inputs.task-role-to-assume != '' && (inputs.task-client-id || vars.TASK_APP_CLIENT_ID) || (inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID) }}
-          private-key: ${{ inputs.task-role-to-assume != '' && env.TASK_APP_PRIVATE_KEY || (secrets.AGENT_APP_PRIVATE_KEY || env.AGENT_APP_PRIVATE_KEY) }}
+          private-key: ${{ inputs.task-role-to-assume != '' && env.TASK_APP_PRIVATE_KEY || secrets.AGENT_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-issues: write
           permission-pull-requests: write
@@ -371,12 +366,8 @@ jobs:
           permission-statuses: read
 
       - name: Clear the App keys
-        if: ${{ always() && (inputs.task-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
-        run: |
-          {
-            echo 'AGENT_APP_PRIVATE_KEY='
-            echo 'TASK_APP_PRIVATE_KEY='
-          } >> "$GITHUB_ENV"
+        if: ${{ always() && inputs.task-role-to-assume != '' }}
+        run: echo 'TASK_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v7
         with:
@@ -384,7 +375,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup GitHub CLI
-        uses: fbrissi/github-actions/actions/setup-gh@v3
+        uses: fbrissi/github-actions/actions/setup-gh@v4
 
       - name: Configure git identity
         env:
@@ -423,7 +414,7 @@ jobs:
 
       - name: Build agent prompt
         id: prompt
-        uses: fbrissi/github-actions/actions/nfse-watch@v3
+        uses: fbrissi/github-actions/actions/nfse-watch@v4
         with:
           command: prompt
           issue: ${{ matrix.issue }}
@@ -439,7 +430,7 @@ jobs:
 
       - name: Load model tokens
         if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -448,7 +439,7 @@ jobs:
           keys: ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,OPEN_AI_TOKEN
 
       - name: Run nfse-compliance agent
-        uses: fbrissi/github-actions/actions/ai-harness@v3
+        uses: fbrissi/github-actions/actions/ai-harness@v4
         with:
           harness: ${{ inputs.harness || vars.AI_HARNESS || 'claude' }}
           agent: nfse-compliance

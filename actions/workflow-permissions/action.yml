@@ -1,0 +1,36 @@
+name: Workflow Permissions
+description: >-
+  Checks that every job that calls a reusable workflow grants the permissions its jobs request, through nested
+  workflows. GitHub refuses such a run before any job starts, so nothing else reports it on the pull request.
+author: Filipe Bojikian Rissi
+
+inputs:
+  token:
+    description: >-
+      Token that reads the called workflows of other repositories (`contents: read`). The job's token reads its own
+      repository and public ones; pass another one, for example a GitHub App token, for other private repositories.
+    required: false
+    default: ${{ github.token }}
+  own-references:
+    description: >-
+      How to read `owner/repo/.github/workflows/file.yml@ref` references to this same repository: `remote` at their
+      ref, or `checkout` from the checked-out files, for a repository whose workflows call each other by a release tag.
+    required: false
+    default: remote
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 24
+    - name: Check workflow permissions
+      shell: bash
+      env:
+        WORKFLOW_PERMISSIONS_TOKEN: ${{ inputs.token }}
+        WORKFLOW_PERMISSIONS_OWN_REFERENCES: ${{ inputs.own-references }}
+      run: node "$GITHUB_ACTION_PATH/main.mjs"
+
+branding:
+  icon: shield
+  color: green

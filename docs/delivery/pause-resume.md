@@ -112,7 +112,7 @@ permissions: {}
 jobs:
   resume:
     if: ${{ startsWith(github.event.comment.body, '/ai-resume') }}
-    uses: fbrissi/github-actions/.github/workflows/ai-resume.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/ai-resume.yml@v4
     permissions:
       id-token: write # Secrets Manager through OIDC, when aws-role-to-assume is set
     with:

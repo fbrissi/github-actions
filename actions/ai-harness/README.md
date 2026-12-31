@@ -16,7 +16,7 @@ narrowest tokens that work.
 ## Usage
 
 ```yaml
-- uses: fbrissi/github-actions/actions/ai-harness@v3
+- uses: fbrissi/github-actions/actions/ai-harness@v4
   id: harness
   with:
     harness: ${{ vars.AI_HARNESS }}
@@ -25,7 +25,7 @@ narrowest tokens that work.
     claude-model: ${{ vars.CLAUDE_MODEL }}
     claude-effort: ${{ vars.CLAUDE_EFFORT }}
     skills: nfse-technical-note-analysis
-    skills-ref: v1
+    skills-ref: v2
     openai-api-key: ${{ secrets.OPEN_AI_TOKEN }}
     anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
     claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -49,7 +49,7 @@ narrowest tokens that work.
 | `claude-effort` | `""` | Claude Code effort level. |
 | `skills` | `""` | Whitespace-separated skill names to install. Empty installs none. |
 | `skills-repository` | `fbrissi/ai-skills` | Repository the skills are downloaded from. |
-| `skills-ref` | `v1` | Tag or commit SHA of `skills-repository`. Use a release tag, such as the moving major tag `v1`, or a commit SHA; never a branch. |
+| `skills-ref` | `v2` | Tag or commit SHA of `skills-repository`. Use a release tag, such as the moving major tag `v2`, or a commit SHA; never a branch. |
 | `skills-path` | `.rulesync/skills` | Directory in `skills-repository` with one folder per skill. |
 | `skills-local-dir` | `""` | Local directory with one folder per skill; replaces the download when set. |
 | `agents` | `""` | Whitespace-separated agent names to install at `skills-ref`: from `agents-path` for Claude Code, from `opencode-agents-path` for OpenCode. |
@@ -67,6 +67,8 @@ narrowest tokens that work.
 | `credential-fallback` | `true` | With both credentials, rerun with `anthropic-api-key` when the plan run hits the plan usage limit. `false` never falls back; set it for a stage that is not safe to repeat. |
 | `github-token` | `""` | Exposed as `GITHUB_TOKEN`/`GH_TOKEN` (with `GH_REPO` set to the current repository); with it, [`setup-gh`](../setup-gh/README.md) installs `gh` first when the runner lacks it. Omit it when the task must not reach GitHub. |
 | `github-outbox` | `""` | Directory for the GitHub changes the agent queues instead of making them. When set, the agent gets the [`ai-outbox`](#github-outbox) command and the prompt says GitHub is read-only in this run; [`ai-publish`](../ai-publish/README.md) sends the queued requests from a later job. |
+| `opened-files` | `false` | `true` lists the repository files the agent opened with the harness's read tool in `opened-files-file` (see [Opened files](#opened-files)). `false` changes nothing in how the harness runs. |
+| `project-settings` | `true` | `false` keeps the harness from loading the configuration in the checkout (see [Project settings](#project-settings)). |
 | `export-session` | `false` | `true` prints the OpenCode session to the job log after the run. Off by default: the transcript holds what the agent read, and the log of a public repository is public. |
 
 ## OIDC and the GitHub outbox
@@ -95,14 +97,14 @@ works when the orchestrator is the main agent. Install the orchestrator, its wor
 name the orchestrator in `agent`:
 
 ```yaml
-- uses: fbrissi/github-actions/actions/ai-harness@v3
+- uses: fbrissi/github-actions/actions/ai-harness@v4
   with:
     harness: ${{ vars.AI_HARNESS }}
     opencode-model: ${{ vars.OPENCODE_MODEL }}
     agent: nfse-compliance
     agents: nfse-compliance developer code-reviewer qa-tester ci-investigator pr-shepherd
     skills: nfse-technical-note-analysis merge-risk quality-cycle review-changes dev pr-create pr-fix pr-checks ticket-create
-    skills-ref: v1
+    skills-ref: v2
     prompt: scan
     openai-api-key: ${{ secrets.OPEN_AI_TOKEN }}
     anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -134,10 +136,59 @@ ends its turn would then lose the work while the step passed. The `claude` harne
 
 - it sets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, so subagents and shell commands run in the foreground and the agent
   waits for them, and removes the `Monitor` tool (`--disallowedTools Monitor`), which that variable does not cover;
-- it runs with `--output-format json` and writes the result text to `output-file`, so readers of the file see the same
+- it runs with `--output-format json` (`stream-json` with [`opened-files`](#opened-files)) and writes the result text to `output-file`, so readers of the file see the same
   text as before;
 - the step fails when Claude Code exits non-zero, prints no JSON result, ends with a result other than `success` or
   with `is_error`, or reports that it stopped background tasks still running.
+
+## Project settings
+
+A harness loads configuration from the directory it runs in, and some of it runs commands (hooks, plugins). Set
+`project-settings: "false"` for an agent that judges a change it must not take instructions from, such as a reviewer:
+
+- Claude Code runs with `--setting-sources user`: no `.claude/` of the checkout (settings, hooks, skills, agents,
+  commands) and no `CLAUDE.md`.
+- OpenCode runs with `OPENCODE_DISABLE_PROJECT_CONFIG` and `OPENCODE_DISABLE_EXTERNAL_SKILLS`: no `opencode.json`, no
+  `.opencode/`, no `AGENTS.md` or `CLAUDE.md`, and no `.claude/` or `.agents/` skills. `opencode-plugins` are installed in
+  the user configuration instead of the checkout.
+
+Skills, agents, plugins, and rtk that this action installs still work. The agent can still read every file, so name the
+guides in the prompt when it needs them. Other values than `true` and `false` fail the step.
+
+## Opened files
+
+With `opened-files: true`, the action writes the files the agent opened, so a caller can compare them with what the
+agent declares:
+
+```json
+{ "schema": 1, "harness": "claude", "available": true, "files": ["src/app.js", "src/lib/util.js"] }
+```
+
+| Harness | Source | Change in the run |
+|---|---|---|
+| `claude` | The `Read` calls in the [event stream](https://code.claude.com/docs/en/headless.md), subagents included. | `--output-format stream-json --verbose` replaces `--output-format json`; the last `result` event is judged like the JSON result. |
+| `opencode` | The `read` calls in `opencode export` of the run's session and, through its `task` calls, its subagents' sessions. | `--title` gives the session a unique title to find it by; the export adds up to 2 minutes after the run. |
+
+**A listed file was opened.** The read tool returned without an error for that path. It may have returned only part of
+the file (both tools cut long files and take a line range), and it says nothing about how well the agent reviewed it.
+
+**A file that is not listed may still have been read.** The list leaves out:
+
+- content the agent got through shell commands (`cat`, `git show`, `git diff`), searches (`grep`), MCP or plugin tools,
+  an edit, or files the harness loads by itself, such as `CLAUDE.md` or `AGENTS.md`;
+- reads in a subagent whose session could not be exported (OpenCode; the step warns);
+- reads that did not finish before the run was stopped;
+- after an [API key fallback](#plan-first-api-key-fallback), what only the first attempt read;
+- files outside the checkout, in another worktree, or under `.git`.
+
+So use the list to confirm what an agent declares, never as proof that it skipped a file. With `"available": false`,
+or no file at `opened-files-file`, nothing is known and the coverage is only what the agent declares. The list is
+evidence from a cooperating agent, not a security control: the agent runs as the same user as the action.
+
+Paths are relative to the root of the git repository the harness runs in (or to the working directory outside one),
+with symbolic links resolved. The file holds nothing else: no contents, commands, prompts, or outside paths. The
+transcript it comes from stays in temporary files under `RUNNER_TEMP` that are removed after the run, and never goes to
+the log or `output-file`. A list that cannot be made only warns; it never changes the result of the step.
 
 ## Plan first, API key fallback
 
@@ -189,4 +240,5 @@ The agent can run `rtk bypass <command>` to get the raw output. When rtk cannot 
 |---|---|
 | `harness` | The resolved harness. |
 | `output-file` | File that holds the harness output, for verification steps. |
+| `opened-files-file` | JSON file with the repository-relative paths the agent opened, `<output-file>.opened-files.json`. Empty unless `opened-files` is `true`. |
 | `rtk-gain-file` | File with `rtk gain --all --format json` for the run (aggregate token counts only). Empty when rtk did not run. |

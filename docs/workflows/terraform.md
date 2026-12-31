@@ -30,8 +30,10 @@ permissions: {}
 
 jobs:
   terraform:
-    uses: fbrissi/github-actions/.github/workflows/terraform.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/terraform.yml@v4
     permissions:
+      actions: read
+      checks: read
       contents: read
       id-token: write
       pull-requests: write
@@ -65,7 +67,7 @@ gets a reply with the reason.
 | Command | What it does |
 |---|---|
 | `/plan [root...]` | Plans the named roots, or the roots the pull request changes, on the current head. |
-| `/apply [root...]` | Applies the saved plans of the current head: the named roots (each needs a successful `terraform/plan/<root>` status on the head), or every root whose plan has changes and that was not applied on the head since its last plan (a successful apply deletes the saved plan). Needs the [approver gate](#approver-gate) when it is on, `required-approvals` approvals of the head commit by people with write access, a head that is not behind the base branch (otherwise the plan could revert what another pull request applied), and, with `require-green-checks` (default), the other checks of the head green (see [Checks gate](#checks-gate)). Runs in the environment `<environment-prefix><root>`; the job checks again that the head did not move while it waited. |
+| `/apply [root...] [--force <reason>]` | Applies the saved plans of the current head: the named roots (each needs a successful `terraform/plan/<root>` status on the head), or every root whose plan has changes and that was not applied on the head since its last plan (a successful apply deletes the saved plan). Needs the [approver gate](#approver-gate) when it is on, `required-approvals` approvals of the head commit by people with write access, a head that is not behind the base branch (otherwise the plan could revert what another pull request applied), and, with `require-green-checks` (default), the other checks of the head green (see [Checks gate](#checks-gate)). Runs in the environment `<environment-prefix><root>`; the job checks again that the head did not move while it waited. |
 | `/unlock <root> <lock-id>` | `terraform force-unlock` with the lock ID from the error, in the same environment as `/apply`. It follows the [approver gate](#approver-gate) like `/apply`, and skips the other approval and head gates, so it runs the root of the default branch (never the pull request's code) without the apply secret; a root that exists only in the pull request is unlocked after the merge, or locally. |
 
 `/apply` of several roots waits for the check of every root: if one check fails, no root is applied and the others
@@ -120,7 +122,7 @@ statuses stay as before.
 
 ## Checks gate
 
-With `require-green-checks: "true"` (off by default in v3), `/apply` is refused while another check of the head is not green, and
+With `require-green-checks` (`true` by default), `/apply` is refused while another check of the head is not green, and
 the reply lists up to ten of them:
 
 - a check run that is not completed (queued or in progress), or that concluded `failure`, `timed_out`, `cancelled`,
@@ -132,12 +134,30 @@ This workflow's own checks never count: the statuses `terraform`, `terraform/pla
 `Terraform / check <root>`, `Terraform / apply <root>`, `Terraform / unlock <root>`, `Terraform / gate plan`,
 `Terraform / gate apply`, whatever the caller's job prefix). Add other checks to ignore to `ignored-checks`
 (regular expressions matched against check run names and status contexts, one per line or comma separated), or leave
-the gate off (`require-green-checks: "false"`, the v3 default). `/plan` and `/unlock` are not gated.
+the gate off (`require-green-checks: "false"`). `/plan` and `/unlock` are not gated.
 
-The context job does not ask for `checks: read`: a reusable workflow cannot get a permission its caller does not
-grant, and asking for one the caller does not grant fails the whole run, so asking for it would break existing
-callers. Check runs of public repositories are readable without it. When the token cannot read check runs (a private
-repository), the gate checks commit statuses only and says so in the `/apply` reply and the job log.
+A check that itself waits for the apply (for example one that polls the `terraform` status) would block `/apply` for
+good: name it in `ignored-checks`.
+
+Only the newest run of each job of a workflow counts, so a cancelled run that a newer one replaced does not block. The
+context job reads the check runs with `checks: read` and their workflow with `actions: read`; the caller job must grant
+both. An action caller whose token cannot read them is refused, since the gate cannot tell that the checks are green.
+
+### Forced apply
+
+For an emergency, `/apply [root...] --force <reason>` skips the checks gate, for example when there is no time to wait or
+a dependency audit is red for an unrelated reason:
+
+- only repository admins listed in the `TF_APPLY_FORCE_USERS` variable, or in the `apply-force-users` input, which wins,
+  can use it. Both empty, the default, turn it off, and an admin who is not listed cannot use it. The admin rule is there
+  because anyone with write access can edit a repository variable. List the people in the bypass list of the ruleset that protects the merge: GitHub shows that list only to
+  administrators, so the workflow cannot read it, and both must be changed together;
+- the reason is required, and everything after `--force` is the reason, so roots go before it;
+- it skips nothing else: write access, the approver gate, `required-approvals`, a successful plan of the head, and a
+  branch up to date with its base still apply;
+- the reply records who forced it, the reason, and the checks that were failed or running.
+
+The commands run the workflow of the default branch, so a pull request cannot change these rules.
 
 ## Inputs
 
@@ -154,10 +174,11 @@ repository), the gate checks commit statuses only and says so in the `/apply` re
 | `apply-env-secret-id` | `TF_APPLY_ENV_SECRET_ID` | Same, for applies and unlocks. |
 | `always-plan-pattern` | `^(\.github/workflows/\|\.terraform-version$)` | A changed file that matches plans every root. |
 | `required-approvals` | `0` | Approvals `/apply` needs: latest review per person, of the head commit, by people with write access (bots excluded). |
-| `require-green-checks` | `false` | `true` makes `/apply` wait for the other checks of the head to be green ([Checks gate](#checks-gate)). |
+| `require-green-checks` | `true` | `/apply` waits for the other checks of the head to be green; `false` turns it off ([Checks gate](#checks-gate)). |
 | `ignored-checks` | empty | Regular expressions, one per line or comma separated, of check run names and status contexts the checks gate ignores. |
 | `apply-approvers` | empty | Logins whose approval of the head lets someone not in `apply-without-approval` run `/apply` or `/unlock` ([Approver gate](#approver-gate)). |
 | `apply-without-approval` | empty | Logins that run `/apply` and `/unlock` without an `apply-approvers` approval ([Approver gate](#approver-gate)). |
+| `apply-force-users` | `TF_APPLY_FORCE_USERS`, then empty (off) | Logins of repository admins that may run `/apply --force <reason>`, which skips only the checks gate ([Forced apply](#forced-apply)). |
 | `environment-prefix` | `terraform-` | Applies and unlocks run in `<prefix><root>`. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label, or a JSON `runs-on` value (`{"group":"..."}`). |
 | `apply-fallback-runs-on` | empty (off) | Runner of the apply of a root whose saved plan changes a resource matching `apply-fallback-pattern`, for example `ubuntu-latest` when `runs-on` is a self-hosted runner inside the infrastructure the apply changes (its nodes, cluster or runner controller). |
@@ -201,4 +222,4 @@ Variables hold only non-sensitive values (bucket, region, role ARNs, secret IDs)
 
 ## Permissions
 
-`contents: read`, `id-token: write`, `pull-requests: write`, `statuses: write`.
+`actions: read`, `checks: read`, `contents: read`, `id-token: write`, `pull-requests: write`, `statuses: write`.

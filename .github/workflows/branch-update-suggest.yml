@@ -96,7 +96,7 @@ jobs:
     steps:
       - name: Load secrets from AWS
         if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -123,7 +123,7 @@ jobs:
 
       - name: Load secrets from AWS
         if: ${{ success() && (steps.settings.outputs.app == 'true') && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
           role-to-assume: ${{ inputs.aws-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
@@ -147,7 +147,7 @@ jobs:
 
       - name: Suggest the update
         id: suggest
-        uses: fbrissi/github-actions/actions/branch-update@v3
+        uses: fbrissi/github-actions/actions/branch-update@v4
         with:
           command: suggest
           github-token: ${{ steps.app-token.outputs.token || github.token }}

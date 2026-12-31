@@ -6,6 +6,129 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v4.0.0
+
+**Breaking: PR Fix callers must grant `actions: read`, Terraform callers `actions: read` and `checks: read`, and PR
+Feedback Dispatch callers `pull-requests: write`; the gates decide by the recorded review verdict, reviews run in parts, a single AWS role is refused, the deprecated inputs are gone, and the internal references moved to `@v4` and to
+`fbrissi/ai-skills` `v2`.** Nothing changes for a caller that stays on `@v3`, which is frozen and gets security fixes
+only.
+
+### Breaking
+
+- **`pr-fix.yml` requests `actions: read` in its gate.** A caller job that does not grant it fails to start, with no job
+  and no comment. Before, a missing permission made the gate treat a clean head as not clean.
+- **The review verdict decides, not the stars.** The code review ends with `review-verdict: approve`, `changes`, or
+  `partial`; the workflow records it with the reviewed commit, and the quality join, PR Fix, Merge Decision, and PR
+  Recheck read only that. A partial or missing verdict goes to a person. An approval by a person with write access, on
+  the same commit and after the review, overrides the verdict and bot comments, but never a request for changes, failed
+  QA, a red or pending check, an open thread, or a hold. After a change of the base branch, the verdict no
+  longer counts, nor does an approval in its place, until a new review. See
+  [Review verdict](docs/workflows/review-verdict.md).
+- **The merge decision waits for QA** when no `AI QA` check has reported on the commit; before, a missing check counted as
+  no QA. A repository without a QA workflow sets `qa-check-name: ""`. The input of `pr-fix.yml` now defaults to `AI QA`
+  instead of empty, so its passes also fix failed QA.
+- **A fix pass that pushes nothing** reaches the merge decision only when its report marks every finding as fixed, or
+  refused with a reason. A custom prompt or skill must print the `pr-fix-findings:` lines.
+- **`code-review.yml` reviews in parts by default** (`review-in-parts: true`). A script decides which files must be
+  reviewed; up to 3000 lines and 100 files go to one agent, and above that they are split, with one agent per part. A
+  script checks that every file was covered, one second pass reads what is missing, and one review is published. Files
+  still missing end in a comment, never an approval, and so do files no agent can read in full (binary content, a very
+  long line, more than 1 MiB of changes) until the [scope
+  configuration](actions/review-scope/README.md#files-that-cannot-be-read-in-full) of the base branch excludes them. A
+  dense file counts one line for every 100 bytes, and an approval cannot pass over a confirmed critical or high finding
+  without a reason. The next push leaves out files unchanged since the last complete review, and a release pull request
+  leaves out files already approved in their source pull request. It refuses a custom `prompt` and ignores
+  `opencode-command` and `opencode-plugins`; `review-in-parts: false` keeps the single review. New inputs
+  `max-parallel-parts` and `part-timeout-minutes`. See [Review in parts](docs/workflows/code-review.md#review-in-parts).
+- **The agents of `code-review.yml` load no configuration from the pull request:** settings, hooks, plugins, skills,
+  agents, commands, and guides of the checkout are off, also with `review-in-parts: false`. They read `AGENTS.md` and
+  `CLAUDE.md` as data. A review that used a project skill or command sets `review-skill-source: base` or
+  `opencode-plugins`.
+- **Skills come from `fbrissi/ai-skills` `v2` by default** (`ai-skills-ref`, `skills-ref`), which prints the lines above.
+- **A single AWS role is refused.** `aws-role-to-assume` without `app-role-to-assume` fails the first job of
+  `ai-complement.yml`, `ai-task.yml`, `branch-update.yml`, `branch-update-command.yml`, `code-review.yml`,
+  `merge-decision.yml`, `pr-fix.yml`, `qa.yml`, `social-content-generate.yml`, and `social-content-adjust.yml`, before
+  any key, checkout, or agent. They never read a GitHub App key from `secrets-id`. The two modes left are GitHub secrets
+  only and AWS with split roles. Workflows without an agent, `social-content-publish.yml` included, keep one role.
+- **With AWS secrets, `task-role-to-assume` is required** in `ai-task.yml`, `ai-complement.yml`, and `nfse-watch.yml`.
+  With GitHub secrets only, `AGENT_APP_PRIVATE_KEY` still works, now without a warning.
+- **`terraform.yml` and the `terraform-pr` action refuse `/apply` while another check of the head is not green**
+  (`require-green-checks` is `true` by default). Their own checks never count; `ignored-checks` leaves out others.
+- **`terraform.yml` requests `actions: read` and `checks: read`.** A caller job that does not grant them fails to start. Before, the gate could
+  not see the check runs of a private repository and applied over red ones, with only a note in the reply. A token that
+  cannot read them is now refused. Only the newest run of each job counts, so a cancelled run that a newer one replaced
+  no longer blocks `/apply`.
+- **`pr-feedback-dispatch.yml` requests `pull-requests: write`,** to comment when the dispatch fails. A caller job that
+  grants only `read` fails to start.
+- **Removed inputs and outputs:** `prompt-append` (`pr-fix.yml`, `merge-decision.yml`), `context` (`ai-task.yml` and the
+  `ai-task` action), `agent-app-id` with the `AGENT_APP_ID` variable (`code-review.yml`), and the `attached` output of
+  the `qa-evidence` action. A caller that still passes a removed workflow input fails to start.
+
+### Added
+
+- **`/apply [root...] --force <reason>` in `terraform.yml`:** for emergencies, repository admins listed in the
+  `TF_APPLY_FORCE_USERS` variable (or the `apply-force-users` input) skip the checks gate, and only that gate. The reply
+  records who, why, and which checks. An empty list, the default, turns it off. See [Forced apply](docs/workflows/terraform.md#forced-apply).
+- **Handoff when a gate, join, feedback dispatch, or the dispatch after a fix pass fails:** the pull request gets a comment that says why and how to resume, instead of
+  stopping in silence.
+- `merge-decision.yml` and `pr-fix.yml`: optional `review-check-name` and `review-workflow`, and `qa-check-name` in
+  `merge-decision.yml`, for callers with other names or without an AI review or QA.
+- `pr-fix.yml`: optional `ignore-authors`, with the logins of the PR Feedback Dispatch caller, so its gate reads the same
+  comments as the others.
+- **Dependency sources for the reviewer in `code-review.yml`:** `install-policy: optional` reviews even when
+  `install-command` fails or times out (`install-timeout-minutes`), tells the agent which sources are unavailable, and
+  never installs the dependencies of a pull request from a fork. `dependency-source-paths` names the directories to
+  read, in any language. The default policy, `required`, still fails the review when the install fails.
+- **`review-scope` and `review-parts` actions:** the scripts behind `review-in-parts`. `review-scope` lists the files to
+  review from the local git diff, and excludes lockfiles, binaries, generated files, and already reviewed content with a
+  reason each.
+- **`workflow-permissions` action:** fails in CI when a job grants a reusable workflow less than its jobs request,
+  through nested workflows, before GitHub refuses the run. Quality Checks runs it here.
+- **`ai-harness`:** optional `opened-files` input, which lists the repository files the agent opened with its read tool,
+  and `project-settings: false`, which keeps the harness from loading the configuration in the checkout.
+
+### Changed
+
+- Dependabot no longer proposes a new major of this repository to itself.
+- Contract tests freeze the hidden comment markers that count fix rounds, merge decisions, and quality joins.
+
+### Fixed
+
+- `code-review.yml`: the publish job can resolve the threads of fixed findings. Its token could not, so a review was
+  published and its check still failed with `Resource not accessible by integration`. The token of the agent stays
+  read-only for contents.
+
+### Security
+
+- `code-review.yml` loads the review App key and token after `install-command`, so an install script can no longer read
+  them from the runner's step files. A missing App key is now reported after the install instead of before it. An
+  install of a fork's dependencies with the default policy gets a warning.
+
+### Migrating from v3
+
+1. Add `actions: read` to the `permissions` of the caller job of `pr-fix.yml`, and change `pull-requests` to `write` in
+   the one of `pr-feedback-dispatch.yml`. It can be merged while still on v3.
+2. Change every `fbrissi/github-actions/...@v3` reference to `@v4` (or pin `@v4.0.0`) in one commit, and remove any
+   `ai-skills-ref` or `skills-ref` pinned to `v1`.
+3. Code Review with a custom `prompt` or its own `opencode-command`: set `review-in-parts: false`.
+4. A code review caller not named `code-review.yml` sets `review-workflow`; a repository without an AI review sets
+   `review-check-name: ""`. The code review caller must start with `workflow_dispatch` on the default branch: a review
+   started by another event, such as `pull_request`, always goes to a person. A repository where no workflow reports an
+   `AI QA` check (`qa.yml`) sets `qa-check-name: ""` in the callers of `merge-decision.yml` and `pr-fix.yml`, or no pull
+   request is decided; one whose QA has another `check-name` sets that name there.
+5. With AWS secrets and one role: move the GitHub App keys to their own secret, and set `app-role-to-assume` and
+   `app-secrets-id`; for `ai-task.yml`, `ai-complement.yml`, and `nfse-watch.yml`, also `task-role-to-assume` and
+   `task-secrets-id`. See
+   [Keep the App keys away from the agent](docs/configuration.md#keep-the-app-keys-away-from-the-agent-app-role-to-assume).
+   It can be done while still on v3.
+6. Replace `prompt-append` and `context` with `instructions`, `agent-app-id` and `AGENT_APP_ID` with `agent-client-id` or
+   the `AGENT_APP_CLIENT_ID` variable, and `attached` with `count`.
+7. Terraform: add `actions: read` and `checks: read` to the `permissions` of the caller job (it can be merged while still on v3), and list in the
+   `TF_APPLY_FORCE_USERS` variable the admins who can bypass the merge rules. Add to `ignored-checks` every check that waits for the apply, or set `require-green-checks: "false"`.
+8. Review the open pull requests again: a review made on v3 has no verdict, so a person would have to decide.
+
+To go back, return the references to `@v3`. The extra permission has no effect there.
+
 ## v3.14.0
 
 ### Added

@@ -113,14 +113,15 @@ on:
       secrets-id:
         description: >-
           AWS Secrets Manager secret ID or ARN holding a JSON object whose keys are named like this workflow's secrets
-          (for example `AGENT_APP_PRIVATE_KEY`). Each job exports only the keys it uses. Empty uses only GitHub secrets.
+          (for example `ANTHROPIC_API_KEY`), never the GitHub App private keys: this workflow does not read them from here.
+          Each job exports only the keys it uses. Empty uses only GitHub secrets.
         required: false
         type: string
         default: ""
       secrets-map:
         description: >-
           `TARGET=SOURCE` lines: which key of the JSON secret feeds each workflow secret, for example
-          `AGENT_APP_PRIVATE_KEY=AUTO_MERGE_APP_PRIVATE_KEY`; unmapped secrets use their own name.
+          `ANTHROPIC_API_KEY=CI_ANTHROPIC_API_KEY`; unmapped secrets use their own name.
         required: false
         type: string
         default: ""
@@ -128,8 +129,8 @@ on:
         description: >-
           AWS IAM role ARN that reads `app-secrets-id`, the secret with the GitHub App private keys. With it, only the
           jobs that never run the agent or pull request code assume it, in `publish-environment`; the agent's job reads
-          only `secrets-id` with `aws-role-to-assume` and publishes through them. Empty keeps one role for every job
-          (deprecated: the agent's job can then read every key of `secrets-id`, App keys included).
+          only `secrets-id` with `aws-role-to-assume` and publishes through them. Required with
+          `aws-role-to-assume`: the run is refused without it. Empty, with no AWS role at all, uses only GitHub secrets.
         required: false
         type: string
         default: ""
@@ -224,14 +225,20 @@ jobs:
             exit 1
           fi
 
+      - name: Refuse a single AWS role
+        if: ${{ inputs.aws-role-to-assume != '' && inputs.app-role-to-assume == '' }}
+        run: |
+          echo '::error::aws-role-to-assume needs app-role-to-assume: with a single role, the job that runs the agent could read the GitHub App private keys. Move those keys to app-secrets-id and set app-role-to-assume, or keep every key in GitHub secrets without aws-role-to-assume. See Migrating from v3 in the v4.0.0 CHANGELOG.'
+          exit 1
+
       - name: Load secrets from AWS
-        if: ${{ (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
-          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
+          role-to-assume: ${{ inputs.app-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
-          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
+          secret-id: ${{ inputs.app-secrets-id }}
+          map: ${{ inputs.app-secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       - name: Check settings
@@ -248,17 +255,17 @@ jobs:
           fi
 
       - name: Clear secrets from AWS
-        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
+        if: ${{ always() && inputs.app-role-to-assume != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - name: Load secrets from AWS
-        if: ${{ success() && (steps.settings.outputs.app == 'true') && (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        if: ${{ success() && (steps.settings.outputs.app == 'true') && inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
-          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
+          role-to-assume: ${{ inputs.app-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
-          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
+          secret-id: ${{ inputs.app-secrets-id }}
+          map: ${{ inputs.app-secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       - name: Generate GitHub App token
@@ -272,12 +279,12 @@ jobs:
           permission-pull-requests: write
 
       - name: Clear secrets from AWS
-        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
+        if: ${{ always() && inputs.app-role-to-assume != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - name: Read the command
         id: command
-        uses: fbrissi/github-actions/actions/branch-update@v3
+        uses: fbrissi/github-actions/actions/branch-update@v4
         with:
           command: command
           github-token: ${{ steps.app-token.outputs.token || github.token }}
@@ -291,7 +298,7 @@ jobs:
     name: Update Base
     needs: command
     if: ${{ needs.command.outputs.run == 'true' && needs.command.outputs.base-update == 'true' }}
-    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v4
     permissions:
       contents: write
       id-token: write
@@ -365,13 +372,13 @@ jobs:
           fi
 
       - name: Load secrets from AWS
-        if: ${{ (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        if: ${{ inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
-          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
+          role-to-assume: ${{ inputs.app-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
-          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
+          secret-id: ${{ inputs.app-secrets-id }}
+          map: ${{ inputs.app-secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       - name: Check settings
@@ -388,17 +395,17 @@ jobs:
           fi
 
       - name: Clear secrets from AWS
-        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
+        if: ${{ always() && inputs.app-role-to-assume != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - name: Load secrets from AWS
-        if: ${{ success() && (steps.settings.outputs.app == 'true' && needs.base.outputs.result == 'pull-request') && (inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' || inputs.app-role-to-assume == '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '') }}
-        uses: fbrissi/github-actions/actions/aws-secrets@v3
+        if: ${{ success() && (steps.settings.outputs.app == 'true' && needs.base.outputs.result == 'pull-request') && inputs.app-role-to-assume != '' && inputs.app-secrets-id != '' }}
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
         with:
-          role-to-assume: ${{ inputs.app-role-to-assume || inputs.aws-role-to-assume }}
+          role-to-assume: ${{ inputs.app-role-to-assume }}
           aws-region: ${{ inputs.aws-region }}
-          secret-id: ${{ inputs.app-role-to-assume == '' && inputs.secrets-id || inputs.app-secrets-id }}
-          map: ${{ inputs.app-role-to-assume == '' && inputs.secrets-map || inputs.app-secrets-map }}
+          secret-id: ${{ inputs.app-secrets-id }}
+          map: ${{ inputs.app-secrets-map }}
           keys: AGENT_APP_PRIVATE_KEY
 
       - name: Generate GitHub App token
@@ -412,12 +419,12 @@ jobs:
           permission-pull-requests: write
 
       - name: Clear secrets from AWS
-        if: ${{ always() && (inputs.app-role-to-assume != '' || inputs.aws-role-to-assume != '') }}
+        if: ${{ always() && inputs.app-role-to-assume != '' }}
         run: echo 'AGENT_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
 
       - name: Decide step 2
         id: handoff
-        uses: fbrissi/github-actions/actions/branch-update@v3
+        uses: fbrissi/github-actions/actions/branch-update@v4
         with:
           command: handoff
           github-token: ${{ steps.app-token.outputs.token || github.token }}
@@ -434,7 +441,7 @@ jobs:
     name: Update Head
     needs: [command, handoff]
     if: ${{ !cancelled() && needs.handoff.result == 'success' && needs.handoff.outputs.run-head == 'true' }}
-    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v3
+    uses: fbrissi/github-actions/.github/workflows/branch-update.yml@v4
     permissions:
       contents: write
       id-token: write
