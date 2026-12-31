@@ -375,7 +375,8 @@ The roles are told apart by the environment in the OIDC `sub`: the agent's jobs 
 `code-review`, `pr-fix`, `merge-decision`, `qa`), and the jobs that read App keys run in `publish-environment`. Code in
 the agent's job cannot change its job's environment, so it can never get a token the apps role trusts. **That trust is
 the boundary**, so the apps role must trust only `repo:<owner>/<repo>:environment:<publish-environment>` (or its
-immutable-ID form, when the repository's OIDC subject template uses `repository_owner_id` and `repository_id`): never
+[immutable-ID form](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims), `repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:<publish-environment>`, the default
+of repositories created, renamed, or transferred after July 15, 2026): never
 `ref:refs/heads/<branch>`, `pull_request`, or an agent environment. With `app-role-to-assume`, every job of these
 workflows that runs the agent or reads App keys first fails the run when `publish-environment` is empty or equals
 `environment` (case-insensitive), and a publish job never falls back to `environment`. The install and setup commands
@@ -468,8 +469,8 @@ while the job runs, so give the task App only what [the task App](delivery/githu
 follow-up job in `publish-environment` checks and dispatches them
 ([dispatch requests](delivery/github-app.md#task-mode-dispatch-requests)).
 
-Trust, per role (the `sub` claim, or its immutable-ID form when the repository's OIDC subject template uses
-`repository_owner_id` and `repository_id`):
+Trust, per role (the `sub` claim, or its immutable-ID form, the default of repositories created,
+renamed, or transferred after July 15, 2026):
 
 - Task role: only `repo:<owner>/<repo>:environment:<task-environment>`, reading only the task secret. Never
   `publish-environment`, another agent environment, `pull_request`, or `ref:refs/heads/<branch>`; run no other job in

@@ -229,7 +229,14 @@ jobs:
             echo '::error::memory-role-to-assume must differ from aws-role-to-assume: the role of the agent job must not read the Drive and Slack credentials.'
             exit 1
           fi
-          if [ -n "$MEMORY_SECRETS_ID" ] && [ "$MEMORY_SECRETS_ID" = "$AGENT_SECRETS_ID" ]; then
+          # An id can be a name or an ARN, which ends in a dash and six random characters.
+          secret_name() {
+            case "$1" in
+              *:secret:*) id="${1##*:secret:}"; printf '%s' "${id%-??????}" ;;
+              *) printf '%s' "$1" ;;
+            esac
+          }
+          if [ -n "$MEMORY_SECRETS_ID" ] && [ "$(secret_name "$MEMORY_SECRETS_ID")" = "$(secret_name "$AGENT_SECRETS_ID")" ]; then
             echo '::error::memory-secrets-id must differ from secrets-id: the agent job can read everything in secrets-id.'
             exit 1
           fi

@@ -619,6 +619,10 @@ describe('environment guards', { skip: !modernBash && 'needs bash 4 or newer' },
     refuse({ AGENT_ENVIRONMENT: '' }, /environment must be set/);
     refuse({ MEMORY_ROLE: 'watch' }, /memory-role-to-assume must differ/);
     refuse({ MEMORY_SECRETS_ID: 'watch' }, /memory-secrets-id must differ/);
+    const arn = (name) => `arn:aws:secretsmanager:us-east-1:123456789012:secret:${name}-AbCdEf`;
+    refuse({ MEMORY_SECRETS_ID: arn('watch') }, /memory-secrets-id must differ/);
+    refuse({ AGENT_SECRETS_ID: arn('social/x'), MEMORY_SECRETS_ID: 'social/x' }, /memory-secrets-id must differ/);
+    assert.equal(guard(WATCH, script, { ...env, AGENT_SECRETS_ID: arn('watch'), MEMORY_SECRETS_ID: arn('memory') }).status, 0);
   });
   it('code-review refuses an empty publish-environment or the agent environment', () => {
     const script = stepScript(readFileSync(join(dir, 'code-review.yml'), 'utf8'), 'Check the publish environment');

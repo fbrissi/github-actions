@@ -363,6 +363,9 @@ The trust policy of the `social-results` role; the other two differ only in the 
 }
 ```
 
+A repository created, renamed, or transferred after July 15, 2026, or one that opted in, has the [immutable-ID form](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims) of the subject:
+`repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:social-results`. With the wrong form AWS refuses the role.
+
 Use `StringEquals`, never `StringLike` with a `*`, and limit the deployment branches of each environment to the default
 branch. To let the results use the role of the publishing workflow instead, pass the environment that role trusts as
 `environment`. Then pass the names to the callers:
