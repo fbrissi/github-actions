@@ -83,7 +83,8 @@ function evaluate(expression, context) {
     startsWith: (text, prefix) => String(text).toLowerCase().startsWith(String(prefix).toLowerCase()),
     contains: (text, item) => (Array.isArray(text) ? text.includes(item) : String(text).toLowerCase().includes(String(item).toLowerCase())),
     fromJson: JSON.parse,
-    fromJSON: JSON.parse
+    fromJSON: JSON.parse,
+    toJSON: (value) => JSON.stringify(value, null, 2)
   };
   return new Function(...Object.keys(functions), `return (${source});`)(...Object.values(functions));
 }

@@ -593,7 +593,8 @@ jobs:
           map: ${{ inputs.memory-secrets-map }}
           keys: SLACK_BOT_TOKEN
 
-      # Only results, codes, limits, and the sanitized summary are passed on, never a log or an error message.
+      # Only results, codes, limits, and the sanitized summary are passed on, never a log or an error message. toJSON keeps
+      # an output of the agent's job on its own line.
       - name: Notify Slack
         continue-on-error: true
         uses: fbrissi/github-actions/actions/social-content@v4
@@ -615,7 +616,7 @@ jobs:
             setup=${{ needs.watch.outputs.setup }}
             agent=${{ needs.watch.outputs.agent }}
             agent-failure=${{ needs.watch.outputs.agent-failure }}
-            watch-failures=${{ needs.watch.outputs.failures }}
+            watch-failures=${{ toJSON(needs.watch.outputs.failures) }}
             save=${{ needs.save.result }}
             restore-failures=${{ needs.save.outputs.restore-failures }}
             record-failures=${{ needs.save.outputs.record-failures }}

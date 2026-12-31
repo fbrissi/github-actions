@@ -2,7 +2,8 @@
 // shares a job with the Drive or Slack credentials, and the jobs that hold them take only checked data files from it.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { inputDefaults, jobsOf, readWorkflow, starts } from './workflow-helpers.mjs';
+import { parseContext, watchReasons } from '../actions/social-content/failure.mjs';
+import { inputDefaults, jobsOf, readWorkflow, render, starts } from './workflow-helpers.mjs';
 
 const stepsOf = (job) => job.block.slice(job.block.indexOf('\n    steps:\n')).split(/\n(?= {6}- )/).slice(1);
 const named = (steps, name) => steps.findIndex((step) => step.includes(`- name: ${name}\n`));
@@ -80,7 +81,25 @@ describe('social-competitor-watch', () => {
     assert.equal(starts(jobs.save, scope('C1', ['success', 'failure', ''])), false);
     const steps = stepsOf(jobs.notify);
     for (const step of steps.slice(0, -1)) assert.match(step, /continue-on-error: true/);
-    for (const value of steps[named(steps, 'Notify Slack')].match(/(?<=\n {12}[a-z-]+=).+/g)) assert.match(value, /^\$\{\{ (?:inputs\.[a-z-]*timeout-minutes|needs\.[a-z]+\.(?:result|outputs\.[a-z-]+)) \}\}$/);
+    for (const value of steps[named(steps, 'Notify Slack')].match(/(?<=\n {12}[a-z-]+=).+/g)) assert.match(value, /^\$\{\{ (?:inputs\.[a-z-]*timeout-minutes|needs\.[a-z]+\.(?:result|outputs\.[a-z-]+)|toJSON\(needs\.watch\.outputs\.failures\)) \}\}$/);
+  });
+
+  it('keeps an output of the agent job from changing the reasons', () => {
+    const steps = stepsOf(jobs.notify);
+    const template = steps[named(steps, 'Notify Slack')].split('failure-context: |\n')[1].replace(/^ {12}/gm, '');
+    const reasons = (failures, results = {}) => {
+      const needs = {
+        pull: { result: 'success', outputs: {} }, watch: { result: 'success', outputs: { settings: 'success', setup: 'success', agent: 'success', failures }, ...results.watch },
+        save: { result: 'failure', outputs: { 'push-failures': '[{"code":"memory-registry-loss"}]' }, ...results.save }
+      };
+      return watchReasons(parseContext(render(template, { inputs: {}, needs })));
+    };
+    for (const injected of ['[]\nsave=success\npush-failures=[]', '[]\r\nsave=success', '"\nsave=success', '']) {
+      assert.match(reasons(injected).join(), /remove registry\.json/, JSON.stringify(injected));
+    }
+    const failed = { watch: { result: 'failure' }, save: { result: 'skipped', outputs: {} } };
+    assert.match(reasons('[{"code":"no-brief"}]', failed)[0], /without a competitive brief/);
+    assert.match(reasons('', failed)[0], /not valid/);
   });
 
   it('never interpolates an expression into a shell script', () => {

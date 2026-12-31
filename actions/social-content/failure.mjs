@@ -124,7 +124,9 @@ export function parseContext(text) {
 
 function openReasons(text) {
   try {
-    const found = JSON.parse(text);
+    const value = JSON.parse(text);
+    // An output of an agent's job is passed through toJSON, so it cannot add lines to the context.
+    const found = typeof value === 'string' ? JSON.parse(value) : value;
     return Array.isArray(found) ? found.filter((entry) => typeof entry?.code === 'string') : [];
   } catch {
     return [];
