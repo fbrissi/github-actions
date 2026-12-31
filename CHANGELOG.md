@@ -6,6 +6,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v4.1.0
+
+Weekly social learning: two new reusable workflows read the results of our own posts and watch the competition, and the
+generation plans with what they learned. Existing callers need no change.
+
+### Added
+
+- **`social-results.yml`**: collects the metrics of the published posts 7 and 28 days after publication into the social
+  memory (Google Drive). It runs no agent, only reads the platforms, and never refreshes or stores a platform token. A
+  platform without a credential or scope is skipped and named in the optional Slack summary.
+- **`social-competitor-watch.yml`**: runs the competitor watch agent every week and saves the brief, the ranking, and the
+  competitor registry in the social memory, with no commit. The agent reads public pages, so its job holds no Drive,
+  Slack, or publishing credential: a separate job with a fresh checkout checks three data files and saves them. With AWS,
+  the agent needs an environment, role, and secret of its own; see "Trust policies" in
+  `docs/workflows/social-content.md` before enabling it.
+- Both need `fbrissi/ai-skills` v2.1.0 or newer and `social_memory` in the social profile, and take
+  `slack-insights-channel` (or the variable `SLACK_INSIGHTS_CHANNEL`). Run results, then the watch, then the generation.
+- **`social-content-generate.yml`**: with `social_memory` in the profile, reads the brief and the learnings before the
+  agent and records the new ideas of each batch after it. Neither can fail the generation.
+- **`social-content-generate.yml`**: with an approval channel and `SLACK_BOT_TOKEN`, a platform job that fails, reaches its
+  time limit, or opens no review issue posts one Slack message with the platform, the week, a short classified reason, and
+  the run link. A notice that cannot be sent never changes the result of the job.
+- `social-content` action: commands `notify-failure`, `memory-pull`, `memory-experiments`, `watch-pull`, `watch-collect`,
+  `watch-restore`, `memory-write`, `results-collect`, and `notify-weekly`; `ai-harness`: output `failure` (`timeout`,
+  `plan-limit`, or `error`) of a failed run.
+
+### Changed
+
+- **`social-content-generate.yml`** reads the optional `copy-guard.json` of a batch: `failed`, `correcting`, or a guard that
+  could not run fails the job and opens no review issue. The Slack review message says how many items the copy guard left
+  out. A batch already in review is never failed by a later report.
+
+### Fixed
+
+- **`social-content-generate.yml`** and **`social-content-adjust.yml`**: with a GitHub App, the steps after the agent use an
+  App token created after it. The first one expires after one hour, so a longer run could end in a 401 with no review
+  issue. Runs without an App keep using `GITHUB_TOKEN`.
+
 ## v4.0.0
 
 **Breaking: PR Fix callers must grant `actions: read`, Terraform callers `actions: read` and `checks: read`, and PR
