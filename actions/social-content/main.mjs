@@ -32,9 +32,9 @@ import {
   runRepeats,
   summarize
 } from './social-content.mjs';
-import { GUARD_REPORT, failureReasons, gateReason, guardCode, guardRules, parseContext, safeWeek, uploadCode, watchReasons } from './failure.mjs';
-import { batchWeek, eventMessage, findReviewMarker, generateFailureMessage, manualMessage, reauthorizeMessage, reviewMarker, reviewMessage, runFailureMessage, slackFor, tokenExpiryMessage, tokenNotSavedMessage, transitions, watchMessage, weeklyFailureMessage } from './slack.mjs';
-import { hasMemory, memoryExperiments, memoryPull, memoryWrite, watchCollect, watchPull, watchRestore } from './weekly.mjs';
+import { GUARD_REPORT, failureReasons, gateReason, guardCode, guardRules, parseContext, safeWeek, resultsReasons, uploadCode, watchReasons } from './failure.mjs';
+import { batchWeek, eventMessage, findReviewMarker, generateFailureMessage, manualMessage, reauthorizeMessage, resultsMessage, reviewMarker, reviewMessage, runFailureMessage, slackFor, tokenExpiryMessage, tokenNotSavedMessage, transitions, watchMessage, weeklyFailureMessage } from './slack.mjs';
+import { hasMemory, memoryExperiments, memoryPull, memoryWrite, resultsCollect, watchCollect, watchPull, watchRestore } from './weekly.mjs';
 
 const NAMES = ['command', 'platforms', 'platform', 'mode', 'start', 'profile', 'issue', 'comment-id', 'slash-command', 'label',
   'drive-root', 'instructions', 'manifest', 'before', 'log', 'outcome', 'save-outcome', 'save-reason', 'always-comment', 'before-revision', 'skills-dir', 'since',
@@ -927,7 +927,8 @@ export async function notifyFailure(ctx, log, { fetch = globalThis.fetch, now = 
 }
 
 const WEEKLY = {
-  'competitor-watch': { name: 'Competitor watch', reasons: watchReasons, message: watchMessage }
+  'competitor-watch': { name: 'Competitor watch', reasons: watchReasons, message: watchMessage },
+  results: { name: 'Results of our posts', reasons: resultsReasons, message: resultsMessage }
 };
 
 /** Sends why a weekly workflow (`mode`) failed, if it did, and its summary. Never fails, so the run keeps its result. */
@@ -983,6 +984,7 @@ export async function main(env = process.env, api = null, options = {}) {
     'watch-collect': () => watchCollect(ctx, log),
     'watch-restore': () => watchRestore(ctx, log),
     'memory-write': () => memoryWrite(ctx, log, { run: runNode, ...options }),
+    'results-collect': () => resultsCollect(ctx, log, { run: runNode, ...options }),
     'notify-weekly': () => notifyWeekly(ctx, log, options),
     'deliver-manual': () => deliverManual(ctx, log, options),
     confirm: () => confirm(ctx, log, options)

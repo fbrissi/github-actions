@@ -114,3 +114,30 @@ describe('social-content-generate with a social memory', () => {
     assert.ok(named(steps, 'Open missing review issue') < steps.indexOf(upload));
   });
 });
+
+describe('social-results', () => {
+  const text = readWorkflow('social-results.yml');
+  const jobs = jobsOf(text);
+
+  it('runs no agent and asks only for read access', () => {
+    assert.deepEqual(Object.keys(jobs), ['collect', 'notify']);
+    assert.doesNotMatch(text, /ai-harness@/);
+    assert.deepEqual(jobs.collect.permissions, { contents: 'read', 'id-token': 'write', issues: 'read' });
+    assert.deepEqual(jobs.notify.permissions, { 'id-token': 'write' });
+    assert.ok(jobs.collect.block.includes(MEMORY_GROUP));
+  });
+
+  it('takes no refresh token, client secret, or App key of a platform, and never writes a secret', () => {
+    assert.deepEqual(secretsOf(text), [
+      'FACEBOOK_PAGE_ACCESS_TOKEN', ...DRIVE, 'LINKEDIN_ACCESS_TOKEN', 'LINKEDIN_ORGANIZATION_ID', 'SLACK_BOT_TOKEN', 'THREADS_ACCESS_TOKEN', 'X_BEARER_TOKEN', 'YOUTUBE_API_KEY'
+    ]);
+    assert.doesNotMatch(text, /rotate-secret|secrets-writer|create-github-app-token|(?:LINKEDIN|X|YOUTUBE)_(?:REFRESH_TOKEN|CLIENT_SECRET)/);
+  });
+
+  it('notifies after a failure, never without a channel', () => {
+    const scope = (channel, result) => ({ inputs: { 'slack-insights-channel': channel }, vars: {}, needs: { collect: { result, outputs: {} } } });
+    assert.equal(starts(jobs.notify, scope('C1', 'failure')), true);
+    assert.equal(starts(jobs.notify, scope('C1', 'success')), true);
+    assert.equal(starts(jobs.notify, scope('', 'failure')), false);
+  });
+});

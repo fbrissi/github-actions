@@ -247,11 +247,89 @@ Competitor watch failed
 Workflow run
 ```
 
+## Results
+
+`social-results.yml` reads the results of our own published posts, 7 and 28 days after publication, and saves them to
+the social memory, so the next plan learns from them. It runs no agent, only reads from the platforms, and commits,
+comments, and publishes nothing. The posts come from the review issues, so it reads issues with `GITHUB_TOKEN`; the
+write access of the people who opened them is checked with the collaborator permission endpoint, which every token can
+read.
+
+It never refreshes or stores a platform token: the publishing jobs own the refresh tokens of LinkedIn, X, and YouTube, and
+this workflow does not take them. A platform without a usable access token is skipped and listed with what it needs.
+Such a partial run stays green. The run fails when the profile, the conversions file, or a manifest is invalid, when the
+issues or the memory could not be read or written, or when the learnings could not be rebuilt.
+
+```yaml
+# .github/workflows/social-results.yml
+name: Social Results
+
+on:
+  schedule:
+    - cron: "0 7 * * 5" # Friday, before the competitor watch and the generation
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  results:
+    uses: fbrissi/github-actions/.github/workflows/social-results.yml@v4
+    permissions:
+      contents: read
+      id-token: write
+      issues: read
+    with:
+      slack-insights-channel: C0123456789
+    secrets:
+      GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
+      GOOGLE_DRIVE_REFRESH_TOKEN: ${{ secrets.GOOGLE_DRIVE_REFRESH_TOKEN }}
+      FACEBOOK_PAGE_ACCESS_TOKEN: ${{ secrets.FACEBOOK_PAGE_ACCESS_TOKEN }}
+      YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+      THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+      SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+```
+
+| Input | Default | Description |
+|---|---|---|
+| `profile` | `docs/ai/social-content.md` | Profile; without `social_memory` the run reads nothing and ends green. |
+| `skills-ref` | `v2` | fbrissi/ai-skills tag or SHA with the `social-results` skill. |
+| `google-drive-client-id` | `GOOGLE_DRIVE_CLIENT_ID` variable, then secret | Google OAuth client ID of the Drive app. |
+| `facebook-page-id` | `FACEBOOK_PAGE_ID` variable | Facebook Page. |
+| `linkedin-organization-id` | `LINKEDIN_ORGANIZATION_ID` variable, then secret | LinkedIn Page. |
+| `slack-insights-channel` | `SLACK_INSIGHTS_CHANNEL` variable | Slack channel ID of the summary and the failure notice; empty turns both off. |
+| `environment` | `""` | Environment of the jobs. |
+| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label. |
+| `aws-role-to-assume`, `aws-region`, `secrets-id`, `secrets-map` | `""` (`us-east-1`) | Role and secret with the keys below. No agent runs here, so the role of `social-content-publish.yml` fits. |
+| `repo-secrets-id` | `""` | Secret with only this repository's keys: Drive and Slack. |
+| `threads-token-secret-id` | `""` | The secret where the publishing workflow keeps the renewed Threads token ([Tokens in AWS](#tokens-in-aws)); only read here. |
+
+| Platform | Secret | Needs |
+|---|---|---|
+| Facebook, Instagram | `FACEBOOK_PAGE_ACCESS_TOKEN` | `read_insights`, `pages_read_engagement`, `instagram_basic`, `instagram_manage_insights` |
+| YouTube | `YOUTUBE_API_KEY` | an API key with the YouTube Data API v3 |
+| LinkedIn | `LINKEDIN_ACCESS_TOKEN` | `rw_organization_admin`; a token lasts 60 days and is not renewed here |
+| X | `X_BEARER_TOKEN` | app-only bearer token. X charges for each post read, so it is off until the profile sets `social_results.paid_reads` to `["x"]` |
+| Threads | `THREADS_ACCESS_TOKEN` | `threads_basic`, `threads_manage_insights` |
+
+`GOOGLE_DRIVE_CLIENT_SECRET` and `GOOGLE_DRIVE_REFRESH_TOKEN` are required, as GitHub secrets or AWS keys;
+`GOOGLE_DRIVE_CLIENT_ID`, `LINKEDIN_ORGANIZATION_ID`, and `SLACK_BOT_TOKEN` are optional. The summary has only counts, item
+ids, and the names of what is missing:
+
+```text
+Results of our posts 2027-W01: 6 of 9 due readings stored.
+Skipped LinkedIn (2 posts): needs LINKEDIN_ACCESS_TOKEN, rw_organization_admin
+Failed, read again next week when still in time: 1 (facebook:month-end-reel)
+facebook:month-end-reel needs read_insights, pages_read_engagement
+Missed in the last 14 days, no longer readable: 1
+Learnings: 2 confirmed, 5 candidates, 1 expired
+Workflow run
+```
+
 ## Weekly order
 
-Run the competitor watch before the generation, with enough time between them for the first to finish (up to about two hours with
-the default limits). The generation reads what is saved at that moment: a watch that is late or failed does not stop it, it plans
-with the last saved brief and learnings.
+Run the results first, then the competitor watch, then the generation, each with enough time for the one before to finish (the results
+take minutes, the watch up to about two hours with the default limits). The generation reads what is saved at that
+moment: a run that is late or failed does not stop it, it plans with the last saved brief and learnings.
 
 Every job that writes the memory is in the concurrency group `fbrissi-social-memory-<owner>/<repo>`, so two of them never
 write at the same time. GitHub keeps one waiting job per group and a newer one cancels it, so do not start these workflows
@@ -655,7 +733,7 @@ and pass the channel **IDs** (`C0123456789`, not names; file uploads need the ID
 |---|---|---|---|
 | Approval | `slack-approval-channel` / `SLACK_APPROVAL_CHANNEL` | generate, adjust, publish | One message per review issue when a batch or a new `/adjust` revision is ready: platform, batch week, revision, item ids with captions, how many items failed the copy guard and were left out, the review issue and Drive folder links, the commands, and the items' images and videos in the message itself ([media](#media-in-messages)). Approval stays on the issue; when `/aprove` succeeds, the message of that revision is edited to say who approved it. A hidden comment on the issue records the message. Also one message when a generate job fails or opens no review issue ([Failure notice](#failure-notice)). |
 | Published | `slack-published-channel` / `SLACK_PUBLISHED_CHANNEL` | publish | One message per item when it goes live (platform, time, title or first line, post link, and its images and videos in the message), marked as an extra publication when `/publicar` published it outside its date; one when `/republicar` published it again (the new post and the original link); confirmed for natively scheduled items by the live check; one per item that fails, may be live (`unknown`), or did not go live an hour after its time; one for a run that failed without any item recording the error; one when X needs a new authorization; and the Threads token notices (refreshed but not saved, expiring within 7 days). |
-| Insights | `slack-insights-channel` / `SLACK_INSIGHTS_CHANNEL` | competitor watch | The summary of the week, and why a run failed ([Competitor watch](#competitor-watch)). |
+| Insights | `slack-insights-channel` / `SLACK_INSIGHTS_CHANNEL` | competitor watch, results | The summary of the week, and why a run failed ([Competitor watch](#competitor-watch), [Results](#results)). |
 | Manual | `slack-manual-channel` / `SLACK_MANUAL_CHANNEL` | publish | The ready-to-paste package of each due item of a platform in manual mode. |
 
 Slack errors on the approval, published, and insights channels only add a warning to the run; a failed manual hand-over fails

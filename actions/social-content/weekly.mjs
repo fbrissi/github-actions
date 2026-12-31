@@ -1,12 +1,12 @@
-// Steps of the competitor watch workflow and of the generation that uses what
+// Steps of the weekly learning workflows (competitor watch and our own results) and of the generation that uses what
 // they learned: they run the scripts of ai-skills that read and write the social memory (a Drive folder), take over the
-// files the competitor watch agent left, and build the summary for Slack. That agent reads public content anyone can
+// files the competitor watch agent left, and build the summaries for Slack. That agent reads public content anyone can
 // write, so its files are data here: only known names are taken, their size and shape are checked, and only bounded
 // plain text of them reaches a message.
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { uploadCode } from './failure.mjs';
-import { isRepoPath, profileConfig } from './social-content.mjs';
+import { PLATFORM_NAMES, isRepoPath, profileConfig } from './social-content.mjs';
 
 export class WeeklyError extends Error {
   constructor(message, ...codes) {
@@ -208,6 +208,35 @@ export function memoryWrite(ctx, log, { run }) {
   return {};
 }
 
+// ---------- our own results ----------
+
+/** Collects the results of our own posts, which the script records in the memory itself. */
+export function resultsCollect(ctx, log, { run }) {
+  if (!isRepoPath(ctx.profile)) throw new WeeklyError(`profile must be a relative path inside the repository, got '${ctx.profile}'.`, 'results-input');
+  const script = resolve(required(ctx, 'skills-dir'), 'social-results', 'scripts', 'collect-results.mjs');
+  const result = run([script, '--profile', ctx.profile], { cwd: ctx.cwd });
+  let report = {};
+  try {
+    report = JSON.parse(result.stdout);
+  } catch {
+    // A usage or input error prints no JSON.
+  }
+  if (result.code !== 0) {
+    const code = { 1: 'results-input', 2: 'results-unsupported' }[result.code] ?? (report.status === 'incomplete' ? 'memory-incomplete' : 'results-unavailable');
+    const auth = code === 'results-unavailable' && uploadCode(result, '') === 'drive-auth' ? ['drive-auth'] : [];
+    const error = new WeeklyError(`The results were not fully recorded: ${tail(result.stderr)}`, ...auth, code);
+    if (code === 'memory-incomplete') error.outputs.summary = JSON.stringify(resultsSummary(report));
+    throw error;
+  }
+  if (report.status === 'disabled') {
+    log.notice('The profile keeps no social memory; no results were read.');
+    return { summary: '' };
+  }
+  if (report.status === 'partial') log.warning(`Partial results: ${tail(result.stderr)}`);
+  log.info(`Results: ${report.status}.`);
+  return { summary: JSON.stringify(resultsSummary(report)) };
+}
+
 // ---------- summary ----------
 
 const MAX_NAMES = 10;
@@ -247,5 +276,31 @@ export function watchSummary(brief, week) {
       .slice(0, MAX_PATTERNS),
     skipped: sources.filter((name) => brief.sources[name].status === 'skipped' && String(brief.sources[name].reason).includes(SOURCES[name])),
     failed: sources.filter((name) => ['error', 'partial'].includes(brief.sources[name].status))
+  };
+}
+
+const POST_ID = /^[a-z]{1,20}:[a-z0-9][a-z0-9-]{0,80}$/;
+const NEED = /^[A-Za-z][\w.,:"[\] -]{0,79}$/;
+const MAX_IDS = 5;
+const number = (value) => (Number.isInteger(value) && value >= 0 ? value : 0);
+const weekName = (value) => (/^\d{4}-W\d{2}$/.test(String(value ?? '')) ? value : '');
+const posts = (entries) => ({ count: list(entries).length, ids: [...new Set(list(entries).map((entry) => entry?.id).filter((id) => POST_ID.test(id)))].slice(0, MAX_IDS) });
+
+const needsOf = (entry) => list(entry?.needs).filter((need) => typeof need === 'string' && NEED.test(need)).slice(0, MAX_IDS);
+
+/** What the Slack summary says of a results report: counts, ids, and the names of the missing credentials and scopes. */
+export function resultsSummary(report) {
+  const learnings = isObject(report.learnings) ? report.learnings : {};
+  return {
+    week: weekName(report.week),
+    due: list(report.due).length,
+    read: list(report.results).length,
+    failed: posts(report.failed),
+    refused: list(report.failed).filter((entry) => POST_ID.test(entry?.id) && needsOf(entry).length).slice(0, MAX_IDS).map((entry) => ({ id: entry.id, needs: needsOf(entry) })),
+    missed: list(report.missed).length,
+    unreadable: posts(report.skipped_posts),
+    skipped: list(report.skipped_platforms).filter((entry) => typeof entry?.platform === 'string' && Object.hasOwn(PLATFORM_NAMES, entry.platform)).map((entry) => ({ platform: entry.platform, posts: number(entry.posts), needs: needsOf(entry) })),
+    learnings: { confirmed: number(learnings.confirmed), candidate: number(learnings.candidate), expired: number(learnings.expired) },
+    warnings: list(report.warnings).length
   };
 }

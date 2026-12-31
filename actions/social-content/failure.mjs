@@ -42,6 +42,9 @@ const REASONS = {
   'memory-incomplete': () => 'The learnings were not rebuilt: a weekly file in the Drive memory is damaged.',
   'memory-push': () => 'The brief and the competitor list were not saved to the Drive memory.',
   'memory-conflict': () => 'The Drive memory has a newer brief or a competitor list this run did not start from; it was kept, and the one of this run was not saved.',
+  'results-input': () => 'The social profile, the conversions file, or a batch manifest is not valid.',
+  'results-unsupported': () => 'This version of the skills cannot collect the results.',
+  'results-unavailable': () => 'The results were not recorded: the review issues or the Drive memory could not be read or written.',
   'memory-stopped': () => 'The job that reads or saves the Drive memory was cancelled or reached its time limit.'
 };
 
@@ -176,6 +179,9 @@ export function failureReasons(values, { now = Date.now() } = {}) {
 
 /** The reasons a competitor watch run failed as fixed sentences, or none when every job succeeded. */
 export const watchReasons = (values) => sentencesOf(watchCodes(values), values, { fallback: REASONS['memory-setup'], max: MAX_WEEKLY_REASONS });
+
+/** The reasons the results of our posts were not recorded as fixed sentences, or none. */
+export const resultsReasons = (values) => sentencesOf(values.collect === 'success' ? [] : memoryJob(values, 'collect'), values, { fallback: REASONS['memory-setup'], max: MAX_WEEKLY_REASONS });
 
 function sentencesOf(codes, values, { fallback = REASONS.open, max = MAX_REASONS } = {}) {
   const minutes = (value) => (/^[1-9][0-9]{0,4}$/.test(String(value ?? '')) ? String(value) : '');

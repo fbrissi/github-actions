@@ -314,6 +314,22 @@ export function watchMessage(summary, { runUrl = '', registryRead = true } = {})
   return lines.join('\n');
 }
 
+/** Insights-channel summary of the results of our posts, from `resultsSummary` of weekly.mjs. */
+export function resultsMessage(summary, { runUrl = '' } = {}) {
+  const { failed, refused, missed, unreadable, skipped, learnings } = summary;
+  const ids = (entry) => `${entry.count}${entry.ids.length ? ` (${entry.ids.map((id) => `\`${escape(id)}\``).join(', ')}${entry.count > entry.ids.length ? ', ...' : ''})` : ''}`;
+  const lines = [`*Results of our posts ${escape(summary.week)}*: ${summary.read} of ${count(summary.due, 'due reading', 'due readings')} stored.`];
+  for (const { platform, posts, needs } of skipped) lines.push(`Skipped ${escape(nameOf(platform))} (${count(posts, 'post', 'posts')})${needs.length ? `: needs ${needs.map(escape).join(', ')}` : ''}`);
+  if (failed.count) lines.push(`Failed, read again next week when still in time: ${ids(failed)}`);
+  for (const { id, needs } of refused) lines.push(`\`${escape(id)}\` needs ${needs.map(escape).join(', ')}`);
+  if (missed) lines.push(`Missed in the last 14 days, no longer readable: ${missed}`);
+  if (unreadable.count) lines.push(`Cannot be read: ${ids(unreadable)}`);
+  lines.push(`Learnings: ${learnings.confirmed} confirmed, ${count(learnings.candidate, 'candidate', 'candidates')}, ${learnings.expired} expired`);
+  if (summary.warnings) lines.push(`${count(summary.warnings, 'warning', 'warnings')} in the run log`);
+  if (runUrl) lines.push(link(runUrl, 'Workflow run'));
+  return lines.join('\n');
+}
+
 const PLACEMENTS = {
   text: 'already at the end of the text',
   in_text: 'already in the text',

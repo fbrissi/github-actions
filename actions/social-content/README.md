@@ -2,7 +2,7 @@
 
 Deterministic steps of the social content workflows, with no AI involved. The reusable workflows
 [`social-content-generate.yml`](../../docs/workflows/social-content.md), `social-content-adjust.yml`,
-`social-content-publish.yml`, and `social-competitor-watch.yml` run it; call it directly only to build your own variant of them. The batch contract
+`social-content-publish.yml`, `social-competitor-watch.yml`, and `social-results.yml` run it; call it directly only to build your own variant of them. The batch contract
 (manifest, issue markers, state) belongs to the `fbrissi/ai-skills` social skills (`docs/social-content.md` there).
 
 | Command | Used by | What it does |
@@ -29,7 +29,8 @@ Deterministic steps of the social content workflows, with no AI involved. The re
 | `watch-collect` | competitor watch | In the agent's job: copies `latest.json`, `latest-memory.json`, and `competitors.json` of this run (`since`) to `handoff-dir`, after checking type, size (5 MB each), and shape. |
 | `watch-restore` | competitor watch | In a job without the agent: makes the same checks on `handoff-dir`, copies the three files into a fresh checkout, and builds the sanitized `summary`. |
 | `memory-write` | competitor watch | One write, `mode`: `record`, `rebuild`, or `push`. A write that did not happen fails with a classified code in `failures`. |
-| `notify-weekly` | competitor watch | Opt-in (`SLACK_BOT_TOKEN` and `slack-insights-channel`): posts why the run failed, from the results and codes in `failure-context`, and the `summary`. A Slack error is only a warning. |
+| `results-collect` | results | `collect-results.mjs` of the `social-results` skill, which records the memory itself. Exit 1 and 3 fail with a classified code in `failures`; a partial run is a warning. Output `summary`. |
+| `notify-weekly` | competitor watch, results | Opt-in (`SLACK_BOT_TOKEN` and `slack-insights-channel`): posts why the run of `mode` (`competitor-watch` or `results`) failed, from the results and codes in `failure-context`, and the `summary`. A Slack error is only a warning. |
 
 ## Usage
 
@@ -46,7 +47,7 @@ Deterministic steps of the social content workflows, with no AI involved. The re
 ```
 
 `gate`, `publish`, `save-state`, `report`, `adjust-report`, and `open-review` need a token with `issues` write;
-`target` and `pending` need `issues` read. The collaborator permission endpoint needs only `metadata` read, which every
+`target`, `pending`, and `results-collect` need `issues` read. The collaborator permission endpoint needs only `metadata` read, which every
 token has. The `memory-*` commands and `watch-pull` read the three Drive variables. `publish` and `open-review` read the Drive, Facebook, Instagram, R2, YouTube, LinkedIn, X (`X_CLIENT_ID`, `X_CLIENT_SECRET`,
 `X_REFRESH_TOKEN`), Threads (`THREADS_ACCESS_TOKEN`, `THREADS_USER_ID`), and Slack (`SLACK_BOT_TOKEN`) variables listed in the
 [root README](../../docs/workflows/social-content.md) from the step environment; empty optional values are unset so the

@@ -66,7 +66,8 @@ export const isRepoLoad = (step) => step.includes('secret-id: ${{ inputs.repo-se
   && (/\n {10}keys: SENTRY_AUTH_TOKEN(\n|$)/.test(step) && step.includes(`startsWith(inputs.task, 'issue-') && ${REPO_COND} }}`)
     || /\n {10}keys: \$\{\{ inputs\.runtime-env-keys \}\}\n {10}dotenv: RUNTIME_ENV(\n|$)/.test(step)
       && step.includes(`${REPO_COND} && inputs.runtime-env-keys != '' }}`));
-const SOCIAL = ['social-content-adjust.yml', 'social-content-generate.yml', 'social-content-publish.yml'];
+const RESULTS = 'social-results.yml';
+const SOCIAL = ['social-content-adjust.yml', 'social-content-generate.yml', 'social-content-publish.yml', RESULTS];
 const SOCIAL_REPO_KEYS = ['AZURE_SPEECH_KEY', 'GOOGLE_API_KEY', 'GOOGLE_DRIVE_CLIENT_ID', 'GOOGLE_DRIVE_CLIENT_SECRET', 'GOOGLE_DRIVE_REFRESH_TOKEN', 'SLACK_BOT_TOKEN'];
 const WATCH = 'social-competitor-watch.yml';
 const MEMORY_COND = "inputs.memory-role-to-assume != '' && inputs.memory-secrets-id != ''";
@@ -193,7 +194,7 @@ describe('aws-secrets wiring', () => {
     assert.deepEqual(callable.map(({ name }) => name).sort(), [
       'ai-complement.yml', 'ai-resume.yml', 'ai-task.yml', 'branch-sync.yml', 'branch-update-command.yml', 'branch-update-suggest.yml',
       'branch-update.yml', 'code-review.yml', 'merge-decision.yml', 'nfse-watch.yml', 'pr-fix.yml', 'qa.yml', 'quality-failure.yml',
-      'social-competitor-watch.yml', 'social-content-adjust.yml', 'social-content-generate.yml', 'social-content-publish.yml', 'terraform-permissions.yml'
+      'social-competitor-watch.yml', 'social-content-adjust.yml', 'social-content-generate.yml', 'social-content-publish.yml', 'social-results.yml', 'terraform-permissions.yml'
     ]);
   });
 
@@ -272,7 +273,7 @@ describe('aws-secrets wiring', () => {
               assert.ok(isSocialRepoLoad(step), `reads only repository keys with the agent role: ${step.split('\n')[1]}`);
               continue;
             }
-            if (name === 'social-content-publish.yml' && /inputs\.(?:x|threads)-token-secret-id }}/.test(step)) {
+            if (['social-content-publish.yml', RESULTS].includes(name) && /inputs\.(?:x|threads)-token-secret-id }}/.test(step)) {
               assert.ok(isTokenLoad(step), `reads only its token with the agent role: ${step.split('\n')[1]}`);
               continue;
             }
@@ -410,6 +411,7 @@ describe('social content secrets', () => {
         assert.ok(repoLoads >= 2);
       });
 
+      if (name === RESULTS) return;
       if (name !== 'social-content-publish.yml') {
         it('never reads the App keys secret in the agent job', () => assert.doesNotMatch(text, /app-secrets-(?:id|map)|token-secret-id/));
         return;

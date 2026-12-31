@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { main, notifyWeekly, prompt, readContext } from './main.mjs';
 import { fakeSlack } from './test-helpers.mjs';
-import { MAX_FILE_BYTES, hasMemory, memoryExperiments, memoryPull, memoryWrite, plain, watchCollect, watchPull, watchRestore, watchSummary } from './weekly.mjs';
+import { MAX_FILE_BYTES, hasMemory, memoryExperiments, memoryPull, memoryWrite, plain, resultsCollect, resultsSummary, watchCollect, watchPull, watchRestore, watchSummary } from './weekly.mjs';
 
 const SINCE = Date.parse('2027-01-06T10:00:00Z') / 1000;
 const PROFILE = 'docs/social.md';
@@ -292,6 +292,89 @@ describe('the competitor watch in Slack', () => {
   it('bounds and cleans one text', () => {
     assert.equal(plain('a\u0000b\u202e <c>', 10), 'a b c');
     assert.equal(plain(42, 10), '');
+  });
+});
+
+const REPORT = {
+  status: 'partial', week: '2027-W01',
+  due: Array.from({ length: 9 }, (_, index) => ({ id: `x:p${index}`, reading_days: 7 })),
+  results: Array.from({ length: 6 }, () => ({ id: 'x:a' })),
+  skipped_platforms: [
+    { platform: 'linkedin', posts: 2, reason: 'secret detail', needs: ['LINKEDIN_ACCESS_TOKEN', 'rw_organization_admin', '<!channel>', 7] },
+    { platform: '<!here>', posts: 1, needs: [] }, { platform: 'x', posts: '<1>' }, null
+  ],
+  skipped_posts: [{ id: 'instagram:story-1', reason: 'stories' }],
+  missed: [{ id: 'x:old', reading_days: 28 }],
+  failed: [{ id: 'facebook:reel', reason: 'secret detail', needs: ['read_insights'] }, { id: '<https://evil.example|x>', needs: ['read_insights'] }, { id: 'x:b' }],
+  learnings: { status: 'ok', confirmed: 2, candidate: 1, expired: '3' },
+  notes: ['nothing to do'], warnings: ['secret detail']
+};
+
+describe('the results of our posts', () => {
+  const collect = (answer, ctx = {}) => {
+    const log = recorder();
+    const run = (args) => {
+      assert.match(args[0], /social-results\/scripts\/collect-results\.mjs$/);
+      assert.deepEqual(args.slice(1), ['--profile', PROFILE]);
+      return { code: 0, stdout: '', stderr: '', ...answer };
+    };
+    return { log, outputs: resultsCollect({ cwd: '/', profile: PROFILE, 'skills-dir': '/skills', ...ctx }, log, { run }) };
+  };
+
+  it('keeps a partial run green and summarizes counts, safe ids, and what is missing', async () => {
+    const { log, outputs } = collect({ stdout: JSON.stringify(REPORT), stderr: 'warning: partial results' });
+    assert.match(log.lines[0], /^warning: Partial results/);
+    const slack = fakeSlack();
+    const ctx = readContext({ SOCIAL_MODE: 'results', SOCIAL_SLACK_INSIGHTS_CHANNEL: 'C3', SOCIAL_FAILURE_CONTEXT: 'collect=success', SOCIAL_SUMMARY: outputs.summary, SLACK_BOT_TOKEN: 'xoxb-test-token' });
+    assert.deepEqual(await notifyWeekly(ctx, recorder(), { fetch: slack.fetch }), { notified: 'true' });
+    assert.equal(slack.calls.length, 1);
+    assert.deepEqual(slack.calls[0].body.text.split('\n').slice(0, 9), [
+      '*Results of our posts 2027-W01*: 6 of 9 due readings stored.',
+      'Skipped LinkedIn (2 posts): needs LINKEDIN_ACCESS_TOKEN, rw_organization_admin',
+      'Skipped X (0 posts)',
+      'Failed, read again next week when still in time: 3 (`facebook:reel`, `x:b`, ...)',
+      '`facebook:reel` needs read_insights',
+      'Missed in the last 14 days, no longer readable: 1',
+      'Cannot be read: 1 (`instagram:story-1`)',
+      'Learnings: 2 confirmed, 1 candidate, 0 expired',
+      '1 warning in the run log'
+    ]);
+  });
+
+  it('reads a report with missing lists as empty', () => {
+    assert.deepEqual(resultsSummary({}), {
+      week: '', due: 0, read: 0, failed: { count: 0, ids: [] }, refused: [], missed: 0, unreadable: { count: 0, ids: [] }, skipped: [],
+      learnings: { confirmed: 0, candidate: 0, expired: 0 }, warnings: 0
+    });
+  });
+
+  it('sends no summary without a memory', () => {
+    assert.deepEqual(collect({ stdout: '{"status":"disabled"}' }).outputs, { summary: '' });
+    assert.ok(collect({ stdout: '{"status":"ok"}' }).outputs.summary);
+  });
+
+  it('fails with a classified reason, and keeps the summary of readings that were stored', () => {
+    const fails = (answer, expected, ctx) => assert.throws(() => collect(answer, ctx), codes(expected));
+    fails({ code: 1, stderr: 'bad profile' }, ['results-input']);
+    fails({ code: 2 }, ['results-unsupported']);
+    fails({ code: 3, stdout: '{"status":"unavailable"}', stderr: 'GitHub 502' }, ['results-unavailable']);
+    fails({ code: 3, stdout: '{"status":"unavailable"}', stderr: 'Google OAuth 400: invalid_grant' }, ['drive-auth', 'results-unavailable']);
+    fails({}, ['results-input'], { profile: '../outside.md' });
+    assert.throws(() => collect({ code: 3, stdout: JSON.stringify({ ...REPORT, status: 'incomplete' }) }), (error) => {
+      assert.equal(JSON.parse(error.outputs.summary).read, 6);
+      return codes(['memory-incomplete'])(error);
+    });
+  });
+
+  it('reports the failed job', async () => {
+    const slack = fakeSlack();
+    for (const context of ['collect=failure\ncollect-failures=[{"code":"results-unavailable"}]', 'collect=cancelled', 'collect=failure']) {
+      await notifyWeekly(readContext({ SOCIAL_MODE: 'results', SOCIAL_SLACK_INSIGHTS_CHANNEL: 'C3', SOCIAL_FAILURE_CONTEXT: context, SLACK_BOT_TOKEN: 'xoxb-test-token' }), recorder(), { fetch: slack.fetch });
+    }
+    const texts = slack.calls.map((call) => call.body.text);
+    assert.match(texts[0], /^\*Results of our posts failed\*\n• The results were not recorded/);
+    assert.match(texts[1], /cancelled or reached its time limit/);
+    assert.match(texts[2], /failed while preparing/);
   });
 });
 
