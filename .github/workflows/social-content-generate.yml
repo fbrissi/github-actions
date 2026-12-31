@@ -99,7 +99,7 @@ on:
         type: string
         default: ""
       slack-approval-channel:
-        description: Slack channel ID that gets one message per review issue (batch week, captions, the item images and videos in the message, Drive and issue links). Empty uses the `SLACK_APPROVAL_CHANNEL` variable; without it (or the `SLACK_BOT_TOKEN` secret) nothing is sent.
+        description: Slack channel ID that gets one message per review issue (batch week, captions, the item images and videos in the message, Drive and issue links), and one with a short reason when a platform job fails or opens no review issue. Empty uses the `SLACK_APPROVAL_CHANNEL` variable; without it (or the `SLACK_BOT_TOKEN` secret) nothing is sent.
         required: false
         type: string
         default: ""
@@ -242,6 +242,10 @@ jobs:
       group: fbrissi-social-content-generate-${{ github.repository }}-${{ matrix.platform }}
       cancel-in-progress: false
     steps:
+      - name: Record job start
+        id: job-start
+        run: echo "epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+
       - name: Load secrets from AWS
         if: ${{ inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         uses: fbrissi/github-actions/actions/aws-secrets@v4
@@ -507,6 +511,21 @@ jobs:
             echo 'GOOGLE_DRIVE_REFRESH_TOKEN='
           } >> "$GITHUB_ENV"
 
+      # Decided before the review messages: a job that failed, reached its time limit, or left no review issue. The steps
+      # of the notice may fail without changing the result of the job.
+      - name: Check failure notice
+        id: notice
+        if: ${{ always() && (inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL) != '' && (failure() || cancelled() || steps.open.outputs.opened == '[]' && steps.open.outputs.tracked == '[]') }}
+        env:
+          OPENED: ${{ steps.open.outputs.opened }}
+          TRACKED: ${{ steps.open.outputs.tracked }}
+        run: |
+          reviewed=true
+          if [ "${OPENED:-[]}" = '[]' ] && [ "${TRACKED:-[]}" = '[]' ]; then
+            reviewed=false
+          fi
+          echo "reviewed=$reviewed" >> "$GITHUB_OUTPUT"
+
       - name: Load secrets from AWS
         if: ${{ !cancelled() && steps.open.outcome == 'success' && (inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL) != '' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         uses: fbrissi/github-actions/actions/aws-secrets@v4
@@ -539,6 +558,60 @@ jobs:
           profile: ${{ inputs.profile }}
           slack-approval-channel: ${{ inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL }}
           slack-media-max-mb: ${{ inputs.slack-media-max-mb || vars.SLACK_MEDIA_MAX_MB }}
+
+      - name: Load secrets from AWS
+        if: ${{ always() && steps.notice.outcome == 'success' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.secrets-id }}
+          map: ${{ inputs.secrets-map }}
+          keys: SLACK_BOT_TOKEN
+
+      - name: Load repository secrets from AWS
+        if: ${{ always() && steps.notice.outcome == 'success' && inputs.aws-role-to-assume != '' && inputs.repo-secrets-id != '' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: fbrissi/github-actions/actions/aws-secrets@v4
+        with:
+          role-to-assume: ${{ inputs.aws-role-to-assume }}
+          aws-region: ${{ inputs.aws-region }}
+          secret-id: ${{ inputs.repo-secrets-id }}
+          keys: SLACK_BOT_TOKEN
+
+      # GitHub gives the steps of a job that reached its time limit five more minutes. Only outcomes, codes, and dates are
+      # passed on, never a log or an error message.
+      - name: Notify Slack of the failure
+        if: ${{ always() && steps.notice.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: fbrissi/github-actions/actions/social-content@v4
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN || env.SLACK_BOT_TOKEN }}
+        with:
+          command: notify-failure
+          platform: ${{ matrix.platform }}
+          start: ${{ inputs.start }}
+          slack-approval-channel: ${{ inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL }}
+          failure-context: |
+            job-status=${{ job.status }}
+            job-started=${{ steps.job-start.outputs.epoch }}
+            timeout-minutes=${{ inputs.timeout-minutes }}
+            job-timeout-minutes=${{ inputs.job-timeout-minutes }}
+            settings=${{ steps.settings.outcome }}
+            app-token=${{ steps.app-token.outcome }}
+            prompt=${{ steps.prompt.outcome }}
+            setup=${{ steps.start.outcome }}
+            agent=${{ steps.agent.outcome }}
+            agent-failure=${{ steps.agent.outputs.failure }}
+            scripts=${{ steps.skills.outcome }}
+            open=${{ steps.open.outcome }}
+            reviewed=${{ steps.notice.outputs.reviewed }}
+            open-failures=${{ steps.open.outputs.failures }}
+            week=${{ steps.open.outputs.week }}
 
       - name: Clear secrets from AWS
         if: ${{ always() && inputs.aws-role-to-assume != '' && (inputs.secrets-id != '' || inputs.repo-secrets-id != '') }}

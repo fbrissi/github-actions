@@ -57,7 +57,10 @@ image-cards social-review` (plus `video-shorts`, and `extra-skills`). The agent 
 `<drive root>/<Platform>/<YYYY-MM-DD HH-mm>/<date>/` (one folder per run, with a `README.md` schedule) and opens the
 issue. The agent step has `continue-on-error`: a deterministic step
 then opens the issue for each batch the agent wrote in this run that no open issue tracks, only after the copy guard
-and validation pass. The job fails when the agent failed and left no batch, or when a batch cannot be opened.
+and validation pass. The job fails when the agent failed and left no batch, when the batch's `copy-guard.json` (written by
+ai-skills versions that correct copy in the same run) says every item failed or the agent stopped while correcting, or
+when a batch cannot be opened. When only some items failed, the others go to review. With an approval channel, Slack is
+told why a job failed ([Failure notice](#failure-notice)).
 
 ```yaml
 # .github/workflows/social-content.yml
@@ -524,12 +527,38 @@ and pass the channel **IDs** (`C0123456789`, not names; file uploads need the ID
 
 | Channel | Input / variable | Workflows | Messages |
 |---|---|---|---|
-| Approval | `slack-approval-channel` / `SLACK_APPROVAL_CHANNEL` | generate, adjust, publish | One message per review issue when a batch or a new `/adjust` revision is ready: platform, batch week, revision, item ids with captions, the review issue and Drive folder links, the commands, and the items' images and videos in the message itself ([media](#media-in-messages)). Approval stays on the issue; when `/aprove` succeeds, the message of that revision is edited to say who approved it. A hidden comment on the issue records the message. |
+| Approval | `slack-approval-channel` / `SLACK_APPROVAL_CHANNEL` | generate, adjust, publish | One message per review issue when a batch or a new `/adjust` revision is ready: platform, batch week, revision, item ids with captions, how many items failed the copy guard and were left out, the review issue and Drive folder links, the commands, and the items' images and videos in the message itself ([media](#media-in-messages)). Approval stays on the issue; when `/aprove` succeeds, the message of that revision is edited to say who approved it. A hidden comment on the issue records the message. Also one message when a generate job fails or opens no review issue ([Failure notice](#failure-notice)). |
 | Published | `slack-published-channel` / `SLACK_PUBLISHED_CHANNEL` | publish | One message per item when it goes live (platform, time, title or first line, post link, and its images and videos in the message), marked as an extra publication when `/publicar` published it outside its date; one when `/republicar` published it again (the new post and the original link); confirmed for natively scheduled items by the live check; one per item that fails, may be live (`unknown`), or did not go live an hour after its time; one for a run that failed without any item recording the error; one when X needs a new authorization; and the Threads token notices (refreshed but not saved, expiring within 7 days). |
 | Manual | `slack-manual-channel` / `SLACK_MANUAL_CHANNEL` | publish | The ready-to-paste package of each due item of a platform in manual mode. |
 
 Slack errors on the approval and published channels only add a warning to the run; a failed manual hand-over fails
 the run so the item is retried.
+
+### Failure notice
+
+With an approval channel and `SLACK_BOT_TOKEN`, each platform job of `social-content-generate.yml` that fails, or that
+succeeds without a review issue, posts one message:
+
+```text
+*YouTube: content generation failed* for the week of 2027-01-04.
+• The agent stopped at its time limit (90 minutes).
+• No batch was written, so no review issue was opened.
+Workflow run
+```
+
+The week is the dates of the batch that could not be opened, else `start`; without either the message says "the next
+week". The reasons are fixed sentences: AWS Secrets Manager, the settings check, the App token, the prompt inputs, or the
+preparation failed; the agent reached `timeout-minutes` or the Claude plan limit, or ended with an error; no batch was
+written; the copy guard rejected the batch or every item, or the agent stopped while correcting them (with up to five
+rule ids); validation failed; Drive refused its
+credentials or the upload failed; GitHub answered 401 (an expired token) or another error; or the job reached
+`job-timeout-minutes`. No log, error message, or agent text is sent, and a notice that cannot be sent never changes the
+result of the job.
+
+Not reported: a run cancelled before its time limit (by a person, or because the runner shut down), a job that never
+started or whose runner was lost, a failure of the `Plan Social Content` job (nothing ran for any platform), and a run
+whose `SLACK_BOT_TOKEN` cannot be read. After a job reaches its time limit GitHub gives its last steps five minutes, so
+that notice is best effort; keep `timeout-minutes` well under `job-timeout-minutes` so the agent stops first.
 
 ### Media in messages
 
