@@ -200,26 +200,38 @@ export function watchCollect(ctx, log) {
 
 /**
  * In a job without the agent, on a fresh checkout: checks the files in `handoff-dir` again, puts them where the scripts
- * read them, and builds the summary from them.
+ * read them. The scripts check their content before they write it.
  */
 export function watchRestore(ctx, log) {
-  const { files, week, brief } = readWatch(required(ctx, 'handoff-dir'), ctx.since);
+  const { files, week } = readWatch(required(ctx, 'handoff-dir'), ctx.since);
   const target = resolve(ctx.cwd, watchDir(ctx));
   // A copy committed to the repository must not pass for one of this run.
   for (const name of WATCH_FILES) rmSync(join(target, name), { force: true });
   writeFiles(target, files);
   log.info(`Restored ${files.size} files of ${week}.`);
-  return { summary: JSON.stringify(watchSummary(brief, week)) };
+  return {};
 }
 
-/** One write of the memory, `mode`: `record` (the week), `rebuild` (the learnings), or `push` (brief and registry). */
+/** The restored brief, or null; only the state of its sources is read from it. */
+function restoredBrief(ctx) {
+  try {
+    return JSON.parse(readFileSync(resolve(ctx.cwd, watchDir(ctx), 'latest.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One write of the memory, `mode`: `record` (the week), `rebuild` (the learnings), or `push` (brief and registry). A push
+ * also gives the `summary`, from the brief it checked, even when a part was not saved.
+ */
 export function memoryWrite(ctx, log, { run }) {
   if (!['record', 'rebuild', 'push'].includes(ctx.mode)) throw new Error(`'mode' must be record, rebuild, or push, got '${ctx.mode}'.`);
   const done = runMemory(ctx, run, [ctx.mode]);
   const warnings = list(done.parts?.brief?.warnings).filter((line) => typeof line === 'string');
   // Positions of the entries left out of the brief, never their text.
   for (const line of warnings) log.info(`Saved brief: ${line}`);
-  const outputs = ctx.mode === 'push' ? { 'left-out': String(warnings.length) } : {};
+  const outputs = ctx.mode === 'push' ? { 'left-out': String(warnings.length), summary: JSON.stringify(watchSummary(done.parts?.brief?.published, restoredBrief(ctx))) } : {};
   if (!done.ok) {
     const error = new WeeklyError(`The social memory was not updated by ${ctx.mode}: ${done.error}`, ...memoryCodes(done, `memory-${ctx.mode}`));
     Object.assign(error.outputs, outputs);
@@ -272,39 +284,47 @@ export function plain(value, max) {
   return letters.length > max ? `${letters.slice(0, max - 1).join('').trimEnd()}…` : text;
 }
 
+const number = (value) => (Number.isInteger(value) && value >= 0 ? value : 0);
+const weekName = (value) => (/^\d{4}-W\d{2}$/.test(String(value ?? '')) ? value : '');
 const names = (entries, max) => {
-  const found = list(entries).map((entry) => plain(entry?.name, 40)).filter(Boolean);
+  const found = list(entries).map((entry) => plain(entry, 40)).filter(Boolean);
   return { count: found.length, names: found.slice(0, max) };
 };
 
 // Sources of the brief, and the key each one needs. Their reasons and errors are never copied.
 const SOURCES = { meta_ads: 'META_AD_LIBRARY_TOKEN', instagram: 'INSTAGRAM_DISCOVERY_TOKEN', youtube: 'YOUTUBE_API_KEY', x: 'X_BEARER_TOKEN', threads: 'THREADS_ACCESS_TOKEN' };
 
-/** What the Slack summary says of a brief. */
-export function watchSummary(brief, week) {
-  const competitors = list(brief.competitors);
-  const sources = Object.keys(SOURCES).filter((name) => isObject(brief.sources?.[name]));
+/**
+ * What the Slack summary says of a watch. Names, patterns, and numbers come only from `published`, the brief as `push`
+ * checked it; without it `checked` is false and nothing of the brief is shown. Of the agent's own `brief` only the state
+ * of each known source is read, which the message turns into fixed names.
+ */
+export function watchSummary(published, brief) {
+  const sources = Object.keys(SOURCES).filter((name) => isObject(brief?.sources?.[name]));
+  const states = {
+    skipped: sources.filter((name) => brief.sources[name].status === 'skipped' && String(brief.sources[name].reason).includes(SOURCES[name])),
+    failed: sources.filter((name) => ['error', 'partial'].includes(brief.sources[name].status))
+  };
+  if (!isObject(published)) return { checked: false, ...states };
   const best = (pattern) => list(pattern?.evidence).filter((entry) => Number.isFinite(entry?.lift)).sort((a, b) => Boolean(a.small_sample) - Boolean(b.small_sample) || b.lift - a.lift)[0];
   return {
-    week,
-    items: competitors.reduce((sum, entry) => sum + list(entry?.observations).length, 0) + list(brief.unattributed).length,
-    followed: names(competitors, MAX_NAMES),
-    added: names(brief.discovery?.added, MAX_NEW),
-    patterns: list(brief.patterns)
+    checked: true,
+    week: weekName(published.week),
+    items: number(published.items),
+    followed: names(published.competitors, MAX_NAMES),
+    added: names(published.added, MAX_NEW),
+    patterns: list(published.patterns)
       .map((pattern) => ({ text: plain(pattern?.pattern, 160), ...(({ lift = null, small_sample: small } = {}) => ({ lift, small: Boolean(small) }))(best(pattern)) }))
       .filter((pattern) => pattern.text)
       .sort((a, b) => a.small - b.small || (b.lift ?? 0) - (a.lift ?? 0))
       .slice(0, MAX_PATTERNS),
-    skipped: sources.filter((name) => brief.sources[name].status === 'skipped' && String(brief.sources[name].reason).includes(SOURCES[name])),
-    failed: sources.filter((name) => ['error', 'partial'].includes(brief.sources[name].status))
+    ...states
   };
 }
 
 const POST_ID = /^[a-z]{1,20}:[a-z0-9][a-z0-9-]{0,80}$/;
 const NEED = /^[A-Za-z][\w.,:"[\] -]{0,79}$/;
 const MAX_IDS = 5;
-const number = (value) => (Number.isInteger(value) && value >= 0 ? value : 0);
-const weekName = (value) => (/^\d{4}-W\d{2}$/.test(String(value ?? '')) ? value : '');
 const posts = (entries) => ({ count: list(entries).length, ids: [...new Set(list(entries).map((entry) => entry?.id).filter((id) => POST_ID.test(id)))].slice(0, MAX_IDS) });
 
 const needsOf = (entry) => list(entry?.needs).filter((need) => typeof need === 'string' && NEED.test(need)).slice(0, MAX_IDS);

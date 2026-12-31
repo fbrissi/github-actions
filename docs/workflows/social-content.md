@@ -226,7 +226,9 @@ second role or with one environment; the policies themselves are yours to check.
 so nothing the agent left on a machine is there when the next job runs. Artifacts of a public repository can be downloaded by
 anyone signed in to GitHub, including the registry and the brief.
 
-The summary has only names, counts, and short plain text of the brief, without links, mentions, or formatting:
+The summary has only names, counts, and short plain text, without links, mentions, or formatting. They come from the brief
+as `push` checked it, never from what the agent wrote; when `push` did not check it, the message says so and shows only the
+skipped and failed sources:
 
 ```text
 Competitor watch 2027-W01: 42 pieces from 6 competitors.

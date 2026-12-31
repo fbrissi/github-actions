@@ -291,25 +291,31 @@ const SOURCE_NAMES = {
 
 const count = (number, one, many) => `${number} ${number === 1 ? one : many}`;
 
-/** Insights-channel summary of a competitor watch, from `watchSummary` of weekly.mjs. */
+/** Insights-channel summary of a competitor watch, from `watchSummary` of weekly.mjs. A brief nobody checked is not shown. */
 export function watchMessage(summary, { runUrl = '', registryRead = true, leftOut = 0 } = {}) {
-  const { followed, added, patterns } = summary;
+  const { checked, followed, added, patterns } = summary;
   const more = ({ count: total, names }) => `${names.map(escape).join(', ')}${total > names.length ? ` and ${total - names.length} more` : ''}`;
   const known = (sources) => sources.filter((name) => Object.hasOwn(SOURCE_NAMES, name)).map((name) => SOURCE_NAMES[name]);
-  const lines = [`*Competitor watch ${escape(summary.week)}*: ${count(summary.items, 'piece', 'pieces')} from ${count(followed.count, 'competitor', 'competitors')}.`];
-  if (followed.count) lines.push(`Followed: ${more(followed)}`);
-  // Without the saved list every competitor looks new.
-  lines.push(registryRead ? `New: ${added.count ? more(added) : 'none'}` : 'The saved competitor list could not be read: the discoveries of this run are not saved, and the next run recovers.');
-  if (patterns.length) {
+  const lines = [];
+  if (checked) {
+    lines.push(`*Competitor watch ${escape(summary.week)}*: ${count(summary.items, 'piece', 'pieces')} from ${count(followed.count, 'competitor', 'competitors')}.`);
+    if (followed.count) lines.push(`Followed: ${more(followed)}`);
+    // Without the saved list every competitor looks new.
+    if (registryRead) lines.push(`New: ${added.count ? more(added) : 'none'}`);
+  } else {
+    lines.push('*Competitor watch*: the brief of this run was not checked, so nothing of it is shown here.');
+  }
+  if (!registryRead) lines.push('The saved competitor list could not be read: the discoveries of this run are not saved, and the next run recovers.');
+  if (checked && patterns.length) {
     const result = ({ lift, small }) => (lift === null ? '' : ` (${Math.round(lift * 10) / 10}x the usual result${small ? ', small sample' : ''})`);
     lines.push('Best patterns of the week:', ...patterns.map((pattern) => `• ${escape(pattern.text)}${result(pattern)}`));
-  } else {
+  } else if (checked) {
     lines.push('No pattern above the usual results this week.');
   }
   const skipped = known(summary.skipped);
   if (skipped.length) lines.push(`Skipped, no key: ${skipped.map(([name, key]) => `${name} (${key})`).join(', ')}`);
   const failed = known(summary.failed);
-  if (leftOut) lines.push(`Left out of the saved brief by its checks: ${count(leftOut, 'entry', 'entries')}, listed in the run log`);
+  if (checked && leftOut) lines.push(`Left out of the saved brief by its checks: ${count(leftOut, 'entry', 'entries')}, listed in the run log`);
   if (failed.length) lines.push(`With errors: ${failed.map(([name]) => name).join(', ')}`);
   if (runUrl) lines.push(link(runUrl, 'Workflow run'));
   return lines.join('\n');

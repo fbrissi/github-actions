@@ -451,7 +451,7 @@ jobs:
       group: fbrissi-social-memory-${{ github.repository }}
       cancel-in-progress: false
     outputs:
-      summary: ${{ steps.restore.outputs.summary }}
+      summary: ${{ steps.push.outputs.summary }}
       restore-failures: ${{ steps.restore.outputs.failures }}
       record-failures: ${{ steps.record.outputs.failures }}
       rebuild-failures: ${{ steps.rebuild.outputs.failures }}

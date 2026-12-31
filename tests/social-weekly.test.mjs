@@ -41,7 +41,7 @@ describe('social-competitor-watch', () => {
     assert.ok(named(steps, 'Download the brief') < check && check < named(steps, 'Load secrets from AWS'));
     // Outside the checkout: nothing of the artifact is where a script reads it before the check.
     assert.ok(steps[named(steps, 'Download the brief')].includes('path: ${{ runner.temp }}/social-competitor-watch'));
-    assert.match(jobs.save.block, /summary: \$\{\{ steps\.restore\.outputs\.summary \}\}/);
+    assert.match(jobs.save.block, /\n {6}summary: \$\{\{ steps\.push\.outputs\.summary \}\}\n/);
     assert.doesNotMatch(text, /summary: \$\{\{ needs\.watch/);
   });
 

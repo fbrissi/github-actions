@@ -252,7 +252,7 @@ inputs:
     required: false
     default: ""
   summary:
-    description: The `summary` output of `watch-restore` or `results-collect` (`notify-weekly`). Empty sends no summary.
+    description: The `summary` output of `memory-write` or `results-collect` (`notify-weekly`). Empty sends no summary.
     required: false
     default: ""
   slack-insights-channel:
@@ -367,7 +367,7 @@ outputs:
     description: Manifest paths of the batches in review, one per line (`open-review`).
     value: ${{ steps.run.outputs.batches }}
   summary:
-    description: JSON with the sanitized summary of the week (`watch-restore`, `results-collect`), empty when there is none.
+    description: JSON with the sanitized summary of the week (`memory-write` with `mode` `push`, from the brief it checked; `results-collect`), empty when there is none.
     value: ${{ steps.run.outputs.summary }}
   platform:
     description: Platform of the review issue (`gate`, `target`).

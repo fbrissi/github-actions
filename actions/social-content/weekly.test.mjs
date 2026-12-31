@@ -114,12 +114,11 @@ describe('the files of the competitor watch', () => {
     assert.deepEqual(readdirSync(join(target.cwd, 'handoff')).sort(), ['competitors.json', 'latest-memory.json', 'latest.json']);
   });
 
-  it('restores them in a fresh checkout by name only, over committed copies, and builds the summary', () => {
+  it('restores them in a fresh checkout by name only, over committed copies', () => {
     const target = repo();
     leave(target, { 'latest-memory.json': null, 'latest.json': null });
     leave(target, { 'competitors.json': null, 'latest.md': '# Injected', 'social-memory.mjs': 'evil', 'skills/x.mjs': 'evil' }, 'handoff');
-    const { summary } = watchRestore(target.ctx(), recorder());
-    assert.deepEqual(JSON.parse(summary).week, '2027-W01');
+    assert.deepEqual(watchRestore(target.ctx(), recorder()), {});
     assert.deepEqual(readdirSync(join(target.cwd, 'out/watch')).sort(), ['latest-memory.json', 'latest.json']);
   });
 
@@ -159,11 +158,13 @@ describe('the files of the competitor watch', () => {
   });
 });
 
+const UNCHECKED = JSON.stringify({ checked: false, skipped: [], failed: [] });
+
 describe('memoryWrite', () => {
   it('runs one command on the profile', () => {
     for (const mode of ['record', 'rebuild', 'push']) {
       const { calls, run } = fakeRun();
-      assert.deepEqual(memoryWrite(repo().ctx({ mode }), recorder(), { run }), mode === 'push' ? { 'left-out': '0' } : {});
+      assert.deepEqual(memoryWrite(repo().ctx({ mode }), recorder(), { run }), mode === 'push' ? { 'left-out': '0', summary: UNCHECKED } : {});
       assert.deepEqual(calls[0].args, [mode, '--profile', PROFILE]);
     }
     assert.throws(() => memoryWrite(repo().ctx({ mode: 'pull' }), recorder(), { run: fakeRun().run }), /'mode' must be/);
@@ -190,12 +191,51 @@ describe('memoryWrite warnings', () => {
   it('counts what the checks left out of the brief, also when the registry was not saved', () => {
     const parts = { brief: { status: 'ok', warnings: ['pattern 2 left out', 'counter-angle 1 left out', 7] }, registry: { status: 'conflict' } };
     const log = recorder();
-    assert.deepEqual(memoryWrite(repo().ctx({ mode: 'push' }), log, { run: fakeRun({ push: { parts: { brief: parts.brief } } }).run }), { 'left-out': '2' });
+    assert.deepEqual(memoryWrite(repo().ctx({ mode: 'push' }), log, { run: fakeRun({ push: { parts: { brief: parts.brief } } }).run }), { 'left-out': '2', summary: UNCHECKED });
     assert.equal(log.lines[0], 'info: Saved brief: pattern 2 left out');
     assert.throws(() => memoryWrite(repo().ctx({ mode: 'push' }), recorder(), { run: fakeRun({ push: { code: 3, status: 'conflict', parts } }).run }), (error) => {
       assert.equal(error.outputs['left-out'], '2');
       return codes(['memory-registry-conflict'])(error);
     });
+  });
+});
+
+describe('the summary of a push', () => {
+  const push = (answer) => {
+    const target = repo();
+    leave(target, { 'latest.json': RAW });
+    try {
+      return memoryWrite(target.ctx({ mode: 'push' }), recorder(), { run: fakeRun({ push: answer }).run });
+    } catch (error) {
+      return error.outputs;
+    }
+  };
+  const published = { week: '2027-W01', items: 3, competitors: ['Checked name'], added: [], patterns: [] };
+
+  it('comes from the brief the push checked, also when the push fails', () => {
+    for (const [status, code, registry] of [['ok', 0, 'ok'], ['unchanged', 0, 'ok'], ['conflict', 3, 'ok'], ['ok', 3, 'conflict'], ['ok', 3, 'unavailable']]) {
+      const { summary } = push({ code, status: code ? 'conflict' : status, parts: { brief: { status, published }, registry: { status: registry } } });
+      const { checked, week, items, followed, skipped, failed } = JSON.parse(summary);
+      assert.deepEqual([checked, week, items, followed.names, skipped, failed], [true, '2027-W01', 3, ['Checked name'], ['meta_ads'], ['x']]);
+      assert.doesNotMatch(summary, /Unchecked|77|99|secret detail/);
+    }
+  });
+
+  it('shows no name, pattern, or number of a brief that was not checked, only the sources', async () => {
+    for (const answer of [
+      { parts: { brief: { status: 'ok' } } }, { code: 3, status: 'unavailable', parts: { brief: { status: 'unavailable' } } },
+      { code: 3, status: 'unavailable' }, { code: 2, status: '' }, { code: 1, status: '' }, { parts: { brief: { status: 'ok', published: 'Unchecked' } } }
+    ]) {
+      const { summary } = push(answer);
+      assert.deepEqual(JSON.parse(summary), { checked: false, skipped: ['meta_ads'], failed: ['x'] });
+      const slack = fakeSlack();
+      await notifyWeekly(readContext({ SOCIAL_MODE: 'competitor-watch', SOCIAL_SLACK_INSIGHTS_CHANNEL: 'C3', SOCIAL_SUMMARY: summary, SOCIAL_FAILURE_CONTEXT: 'pull=success\nwatch=success\nsave=success\nleft-out=4', SLACK_BOT_TOKEN: 'xoxb-test-token' }), recorder(), { fetch: slack.fetch });
+      assert.deepEqual(slack.calls[0].body.text.split('\n').slice(0, 3), [
+        '*Competitor watch*: the brief of this run was not checked, so nothing of it is shown here.',
+        'Skipped, no key: Meta Ad Library (META_AD_LIBRARY_TOKEN)',
+        'With errors: X'
+      ]);
+    }
   });
 });
 
@@ -230,15 +270,21 @@ describe('the generation prompt', () => {
   });
 });
 
-const RICH = brief({
-  competitors: [{ name: 'Example <!channel> One', observations: [{}, {}] }, { name: '' }, ...Array.from({ length: 11 }, (_, index) => ({ name: `Example ${index}` }))],
-  unattributed: [{}],
-  discovery: { added: [{ name: '<https://evil.example|Click>' }, { name: 'Newcomer' }] },
+// What `push` returns of the brief it checked, and the raw brief of the agent, of which nothing but source states is shown.
+const PUBLISHED = {
+  week: '2027-W01', items: 3,
+  competitors: ['Example <!channel> One', '', ...Array.from({ length: 11 }, (_, index) => `Example ${index}`)],
+  added: ['<https://evil.example|Click>', 'Newcomer'],
   patterns: [
     { pattern: 'Weak', evidence: [{ lift: 9, small_sample: true }] },
     { pattern: 'Question *in* the first line\n@here https://evil.example/x', evidence: [{ lift: 2.44 }, { lift: 1 }] },
     { pattern: '' }, { pattern: 'x'.repeat(400) }, { pattern: 'Dropped by the limit' }
-  ],
+  ]
+};
+const RAW = brief({
+  competitors: [{ name: 'Unchecked name', observations: Array.from({ length: 77 }, () => ({})) }],
+  discovery: { added: [{ name: 'Unchecked newcomer' }] },
+  patterns: [{ pattern: 'Unchecked pattern', evidence: [{ lift: 99 }] }],
   sources: {
     meta_ads: { status: 'skipped', reason: 'META_AD_LIBRARY_TOKEN is not set' }, youtube: { status: 'ok' },
     x: { status: 'error', error: 'secret detail' }, instagram: { status: 'skipped', reason: 'no handles' }, '<!here>': { status: 'skipped' }
@@ -253,7 +299,7 @@ describe('the competitor watch in Slack', () => {
   };
 
   it('sends a bounded summary without links, mentions, or formatting of the brief', async () => {
-    const { result, texts, calls } = await send({}, { SOCIAL_SUMMARY: JSON.stringify(watchSummary(RICH, '2027-W01')) });
+    const { result, texts, calls } = await send({}, { SOCIAL_SUMMARY: JSON.stringify(watchSummary(PUBLISHED, RAW)) });
     assert.deepEqual(result, { notified: 'true' });
     assert.equal(calls[0].body.channel, 'C3');
     assert.equal(calls[0].body.parse, 'none');
@@ -275,7 +321,7 @@ describe('the competitor watch in Slack', () => {
     const { texts } = await send({
       'registry-read': 'false', save: 'failure', 'restore-failures': '', 'record-failures': '[{"code":"memory-record"}]',
       'rebuild-failures': '[{"code":"memory-incomplete"}]', 'push-failures': '[{"code":"memory-registry-loss"}]', 'left-out': '2'
-    }, { SOCIAL_SUMMARY: JSON.stringify(watchSummary(brief(), '2027-W01')) });
+    }, { SOCIAL_SUMMARY: JSON.stringify(watchSummary({ week: '2027-W01' }, brief())) });
     assert.equal(texts.length, 2);
     assert.match(texts[0], /^\*Competitor watch failed\*\n• The week was not recorded .*\n• .*damaged\.\n• .*remove registry\.json .*\n</);
     assert.match(texts[1], /discoveries of this run are not saved, and the next run recovers/);
@@ -405,8 +451,8 @@ describe('the commands', () => {
     assert.deepEqual(await main(env('memory-pull'), null, { run }), { pulled: 'true' });
     assert.equal((await main(env('watch-pull'), null, { run })).registry, 'true');
     assert.deepEqual(await main(env('watch-collect'), null, { run }), { week: '2027-W01' });
-    assert.ok((await main(env('watch-restore'), null, { run })).summary);
-    assert.deepEqual(await main(env('memory-write', { SOCIAL_MODE: 'push' }), null, { run }), { 'left-out': '0' });
+    assert.deepEqual(await main(env('watch-restore'), null, { run }), {});
+    assert.deepEqual(await main(env('memory-write', { SOCIAL_MODE: 'push' }), null, { run }), { 'left-out': '0', summary: UNCHECKED });
     assert.deepEqual(await main(env('memory-experiments'), null, { run }), { recorded: '0' });
     assert.deepEqual(await main(env('notify-weekly', { SOCIAL_MODE: 'competitor-watch' }), null, {}), { notified: 'false' });
   });
