@@ -576,4 +576,6 @@ downloaded from Drive (natively scheduled items confirmed live by the check carr
 
 All three workflows need `contents: read` and `issues: write` on the caller job. With a GitHub App
 (`agent-client-id` and `AGENT_APP_PRIVATE_KEY`, `Contents` read and `Issues` read and write) the comments and issues
-come from the App; without one, `GITHUB_TOKEN` writes them, whose comments trigger no further workflows.
+come from the App; without one, `GITHUB_TOKEN` writes them, whose comments trigger no further workflows. An App
+token lasts one hour, so Generate creates a second one after the agent, to open a review issue the agent could not and
+to send the review message; the agent itself keeps the first.

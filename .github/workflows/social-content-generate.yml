@@ -464,6 +464,18 @@ jobs:
           skills: social-review copy-guard
           skills-ref: ${{ inputs.skills-ref }}
 
+      # App tokens expire after one hour, which the agent can outlast. If this one cannot be created, the first is tried.
+      - name: Renew GitHub App token
+        id: review-token
+        if: ${{ !cancelled() && steps.skills.outcome == 'success' && steps.settings.outputs.app == 'true' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: write
+
       - name: Load secrets from AWS
         if: ${{ !cancelled() && steps.skills.outcome == 'success' && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         uses: fbrissi/github-actions/actions/aws-secrets@v4
@@ -493,7 +505,7 @@ jobs:
           GOOGLE_DRIVE_REFRESH_TOKEN: ${{ secrets.GOOGLE_DRIVE_REFRESH_TOKEN || env.GOOGLE_DRIVE_REFRESH_TOKEN }}
         with:
           command: open-review
-          github-token: ${{ steps.app-token.outputs.token || github.token }}
+          github-token: ${{ steps.review-token.outputs.token || steps.app-token.outputs.token || github.token }}
           platform: ${{ matrix.platform }}
           profile: ${{ inputs.profile }}
           label: ${{ inputs.label }}
@@ -553,7 +565,7 @@ jobs:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN || env.SLACK_BOT_TOKEN }}
         with:
           command: notify-review
-          github-token: ${{ steps.app-token.outputs.token || github.token }}
+          github-token: ${{ steps.review-token.outputs.token || steps.app-token.outputs.token || github.token }}
           issues: ${{ steps.open.outputs.opened }} ${{ steps.open.outputs.tracked }}
           profile: ${{ inputs.profile }}
           slack-approval-channel: ${{ inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL }}

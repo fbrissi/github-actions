@@ -64,3 +64,36 @@ describe('social-content-generate failure notice', () => {
     assert.doesNotMatch(step, /github-token/);
   });
 });
+
+describe('social-content-generate GitHub token', () => {
+  const RENEW = named('Renew GitHub App token');
+  const ifOf = (step) => /^ {8}if: \$\{\{ (.+) \}\}$/m.exec(step)?.[1];
+  const tokenOf = (step) => /^ {10}github-token: (.+)$/m.exec(step)?.[1];
+  const agent = steps.findIndex((step) => step.includes('actions/ai-harness@'));
+
+  it('renews the App token after the agent, only when the review step runs and an App is configured', () => {
+    const open = named('Open missing review issue');
+    assert.ok(agent < RENEW && RENEW < open);
+    assert.equal(ifOf(steps[RENEW]), `${ifOf(steps[open])} && steps.settings.outputs.app == 'true'`);
+    assert.match(steps[RENEW], /\n {8}continue-on-error: true\n/);
+  });
+
+  it('asks for the same permissions as the first token and keeps the App key out of the agent step', () => {
+    const inputs = (step) => step.slice(step.indexOf('        with:\n')).trimEnd();
+    assert.equal(inputs(steps[RENEW]), inputs(steps[named('Generate GitHub App token')]));
+    assert.doesNotMatch(steps[agent], /PRIVATE_KEY|review-token/);
+    assert.equal(steps.filter((step) => step.includes('private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}')).length, 2);
+  });
+
+  it('uses the renewed token in every later step, then the first one, then GITHUB_TOKEN', () => {
+    const later = steps.slice(RENEW).map(tokenOf).filter(Boolean);
+    assert.equal(later.length, 2);
+    const pick = (value, review, app) => render(value, { github: { token: 'job' }, steps: { 'review-token': { outputs: { token: review } }, 'app-token': { outputs: { token: app } } } });
+    for (const value of later) {
+      assert.equal(pick(value, 'fresh', 'first'), 'fresh');
+      assert.equal(pick(value, '', 'first'), 'first');
+      assert.equal(pick(value, '', ''), 'job');
+    }
+    assert.equal(pick(tokenOf(steps[agent]), 'fresh', 'first'), 'first');
+  });
+});

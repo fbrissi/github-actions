@@ -542,6 +542,26 @@ describe('openReview', () => {
     assert.deepEqual(await openReview(baseCtx(root), api, silent, { run: fakeRun().run }), { opened: '[]', tracked: '[31]' });
   });
 
+  it('opens one issue after the agent could not, and none when it runs again or the agent opened one unrecorded', async () => {
+    const { root, write } = workspace();
+    write('youtube', '2026-12-01-youtube', { ...manifest, review: { revision: 1, issue_number: null, drive_run_folder: { id: 'F1' } } });
+    const issues = [];
+    const api = fakeApi([
+      ['GET', /\/issues\?state=open/, () => issues],
+      ['GET', /\/labels\//, {}],
+      ['POST', /\/issues$/, (match, body) => {
+        issues.push({ number: 21 + issues.length, state: 'open', body: body.body, html_url: 'https://github.com/octo/app/issues/21' });
+        return issues.at(-1);
+      }],
+      ['PATCH', /\/issues\/21$/, {}]
+    ]);
+    const { run } = fakeRun({ 'review-batch.mjs issue-body': () => ({ code: 0, stdout: header('youtube', '2026-12-01-youtube'), stderr: '' }) });
+    const ctx = baseCtx(root, { 'agent-outcome': 'failure' });
+    assert.deepEqual(await openReview(ctx, api, silent, { run }), { opened: '[21]', tracked: '[]' });
+    assert.deepEqual(await openReview(ctx, api, silent, { run }), { opened: '[]', tracked: '[21]' });
+    assert.equal(issues.length, 1);
+  });
+
   it('never opens a batch that fails the copy guard', async () => {
     const { root, write } = workspace();
     write('youtube', '2026-12-01-youtube', manifest);
