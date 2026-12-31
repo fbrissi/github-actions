@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -598,7 +598,11 @@ describe('openReview', () => {
     assert.deepEqual((await failureOf({}, { data: null, extra: { 'agent-outcome': 'failure' } })).failures, [{ code: 'no-batch' }]);
     const refused = (status) => [['GET', /\/issues\?state=open/, () => { throw Object.assign(new Error('refused'), { status }); }]];
     assert.deepEqual((await failureOf({}, { routes: refused(401) })).failures, [{ code: 'github-auth' }]);
-    assert.deepEqual((await failureOf({}, { routes: refused(403) })).failures, [{ code: 'github' }]);
+    assert.deepEqual(await failureOf({}, { routes: refused(403), data: dated }), { failures: [{ code: 'github' }], week });
+    assert.deepEqual((await failureOf({ 'review-batch.mjs upload': answer(4, '', 'refused') })).failures, [{ code: 'copy-guard-stale' }]);
+    assert.deepEqual((await failureOf({ 'review-batch.mjs issue-body': answer(4, '', 'refused') })).failures, [{ code: 'copy-guard-stale' }]);
+    assert.deepEqual((await failureOf({ 'review-batch.mjs upload': answer(1, '', 'template error') })).failures, [{ code: 'upload' }]);
+    assert.deepEqual((await failureOf({ 'copy-guard.mjs --manifest': answer(1, '', 'TypeError: x') })).failures, [{ code: 'copy-guard-error', rules: [] }]);
 
     const recorded = [['GET', /\/issues\?state=open/, []], ['GET', /\/labels\//, {}], ['POST', /\/issues$/, { number: 21, html_url: 'https://github.com/octo/app/issues/21' }]];
     assert.deepEqual((await failureOf({ 'review-batch.mjs set-issue': answer(1, '', 'x') }, { routes: recorded })).failures, [{ code: 'issue-body' }]);
@@ -625,6 +629,21 @@ describe('openReview', () => {
       assert.equal(api.calls.length, 0);
     }
     assert.deepEqual((await open('passed')).result, { opened: '[21]', tracked: '[]' });
+  });
+
+  it('reads the report of a guard that could not read the manifest, also when the manifest is missing', async () => {
+    for (const text of ['{', null]) {
+      const { root, write } = workspace();
+      const path = write('youtube', '2026-12-01-youtube', manifest);
+      if (text === null) rmSync(path);
+      else writeFileSync(path, text);
+      writeFileSync(path.replace('manifest.json', 'copy-guard.json'), JSON.stringify({ schema: 'social-copy-guard-report/v1', status: 'correcting', platform: null, batch_id: null, error: 'secret text' }));
+      await assert.rejects(openReview(baseCtx(root), fakeApi([]), silent, { run: fakeRun().run }), (error) => {
+        assert.deepEqual(error.outputs, { failures: '[{"code":"copy-guard-error","rules":[]}]', week: '' });
+        assert.doesNotMatch(error.message, /secret text/);
+        return true;
+      });
+    }
   });
 
   it('writes the classified failure to GITHUB_OUTPUT and still fails', async () => {

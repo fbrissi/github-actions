@@ -32,7 +32,7 @@ import {
   runRepeats,
   summarize
 } from './social-content.mjs';
-import { GUARD_REPORT, driveCode, failureReasons, gateReason, guardRules, parseContext, safeWeek } from './failure.mjs';
+import { GUARD_REPORT, failureReasons, gateReason, guardCode, guardRules, parseContext, safeWeek, uploadCode } from './failure.mjs';
 import { batchWeek, eventMessage, findReviewMarker, generateFailureMessage, manualMessage, reauthorizeMessage, reviewMarker, reviewMessage, runFailureMessage, slackFor, tokenExpiryMessage, tokenNotSavedMessage, transitions } from './slack.mjs';
 
 const NAMES = ['command', 'platforms', 'platform', 'mode', 'start', 'profile', 'issue', 'comment-id', 'slash-command', 'label',
@@ -692,14 +692,17 @@ export function runNode(args, { cwd }) {
   return { code: child.status ?? 1, stdout: child.stdout ?? '', stderr: child.stderr ?? String(child.error ?? '') };
 }
 
-/** Manifests of one platform under the batches directory written at or after `since` (ms since the epoch). */
+/**
+ * Manifests of one platform under the batches directory written, or checked by the copy guard, at or after `since` (ms
+ * since the epoch). A guard that found no manifest leaves only its report.
+ */
 export function newManifests(root, batchesDir, platform, since) {
   const dir = join(root, batchesDir, platform);
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => join(dir, entry.name, 'manifest.json'))
-    .filter((path) => existsSync(path) && statSync(path).mtimeMs >= since)
+    .filter((path) => [path, join(dirname(path), GUARD_REPORT)].some((file) => existsSync(file) && statSync(file).mtimeMs >= since))
     .sort();
 }
 
@@ -733,15 +736,24 @@ async function ensureLabel(api, repo, label) {
  * here, but only after the copy guard and the manifest validation pass, as the agent would have done.
  */
 export async function openReview(ctx, api, log, options = {}) {
-  const found = { reasons: [], week: '' };
+  const found = { reasons: [], week: '', current: '' };
   try {
     return await openBatches(ctx, api, log, found, options);
   } catch (error) {
     // Read by notify-failure through the action outputs, which are also set when the step fails.
-    if (error.status) found.reasons.push({ code: error.status === 401 ? 'github-auth' : 'github' });
+    if (error.status) {
+      found.reasons.push({ code: error.status === 401 ? 'github-auth' : 'github' });
+      found.week ||= found.current;
+    }
     throw Object.assign(error, { outputs: { failures: JSON.stringify(found.reasons), week: found.week } });
   }
 }
+
+const GATE_MESSAGES = {
+  'copy-guard-all': 'every item failed the copy guard',
+  'copy-guard-correcting': 'the agent stopped before the copy guard passed',
+  'copy-guard-error': 'the copy guard could not run'
+};
 
 function manifestWeek(manifest) {
   try {
@@ -789,11 +801,19 @@ async function openBatches(ctx, api, log, found, { run = runNode } = {}) {
     const fail = (reason, message) => {
       failures.push(`${relative}: ${message}`);
       found.reasons.push(reason);
-      found.week ||= manifestWeek(manifest);
+      found.week ||= found.current;
     };
+    found.current = '';
+    // The agent's exit code does not tell a batch its copy guard refused. Older ai-skills versions write no report.
+    const gate = gateReason(readText(join(dirname(path), GUARD_REPORT)));
     try {
       manifest = JSON.parse(readFileSync(path, 'utf8'));
+      found.current = manifestWeek(manifest);
     } catch (error) {
+      if (gate) {
+        fail(gate, GATE_MESSAGES[gate.code]);
+        continue;
+      }
       fail({ code: 'manifest' }, `unreadable manifest (${error.message})`);
       continue;
     }
@@ -801,10 +821,8 @@ async function openBatches(ctx, api, log, found, { run = runNode } = {}) {
       fail({ code: 'manifest' }, `platform is ${manifest.platform}, expected ${platform}`);
       continue;
     }
-    // The agent's exit code does not tell a batch its copy guard refused. Older ai-skills versions write no report.
-    const gate = gateReason(readText(join(dirname(path), GUARD_REPORT)), manifest);
     if (gate) {
-      fail(gate, gate.code === 'copy-guard-all' ? 'every item failed the copy guard' : 'the agent stopped before the copy guard passed');
+      fail(gate, GATE_MESSAGES[gate.code]);
       continue;
     }
     const existing = await trackingIssue(api, ctx.repo, ctx.label, manifest);
@@ -816,7 +834,7 @@ async function openBatches(ctx, api, log, found, { run = runNode } = {}) {
     log.warning(`The ${platform} agent did not open a review issue for ${manifest.batch_id}; opening it deterministically.`);
     const guard = run([script('copy-guard', 'copy-guard.mjs'), '--manifest', relative, '--profile', ctx.profile], options);
     if (guard.code !== 0) {
-      fail({ code: 'copy-guard', rules: guardRules(guard.stdout) }, `the copy guard failed (${tail(guard.stdout || guard.stderr)})`);
+      fail({ code: guardCode(guard.stdout), rules: guardRules(guard.stdout) }, `the copy guard failed (${tail(guard.stdout || guard.stderr)})`);
       continue;
     }
     const valid = run([script('social-review', 'social-manifest.mjs'), 'validate', relative, '--profile', ctx.profile], options);
@@ -828,12 +846,12 @@ async function openBatches(ctx, api, log, found, { run = runNode } = {}) {
     if (ctx['drive-root']) uploadArgs.push('--root', ctx['drive-root']);
     const upload = run(uploadArgs, options);
     if (upload.code !== 0) {
-      fail({ code: driveCode(upload.stderr || upload.stdout) }, `the Drive upload failed (${tail(upload.stderr || upload.stdout)})`);
+      fail({ code: uploadCode(upload) }, `the Drive upload failed (${tail(upload.stderr || upload.stdout)})`);
       continue;
     }
     const body = run([script('social-review', 'review-batch.mjs'), 'issue-body', relative, '--profile', ctx.profile], options);
     if (body.code !== 0) {
-      fail({ code: 'issue-body' }, `the issue body failed (${tail(body.stderr)})`);
+      fail({ code: uploadCode(body, 'issue-body') }, `the issue body failed (${tail(body.stderr)})`);
       continue;
     }
     await ensureLabel(api, ctx.repo, ctx.label);

@@ -618,7 +618,7 @@ jobs:
             prompt=${{ steps.prompt.outcome }}
             setup=${{ steps.start.outcome }}
             agent=${{ steps.agent.outcome }}
-            agent-failure=${{ steps.agent.outputs.failure }}
+            agent-failure=${{ steps.agent.outputs.failure == 'timeout' && 'timeout' || steps.agent.outputs.failure == 'plan-limit' && 'plan-limit' || 'error' }}
             scripts=${{ steps.skills.outcome }}
             open=${{ steps.open.outcome }}
             reviewed=${{ steps.notice.outputs.reviewed }}

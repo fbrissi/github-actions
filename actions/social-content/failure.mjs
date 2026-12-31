@@ -17,9 +17,12 @@ const REASONS = {
   'copy-guard': ({ rules }) => `The copy guard rejected the batch${rules.length ? ` (${rules.join(', ')})` : ''}.`,
   'copy-guard-all': ({ rules }) => `Every item failed the copy guard${rules.length ? ` (${rules.join(', ')})` : ''}, so no review issue was opened.`,
   'copy-guard-correcting': ({ rules }) => `The agent stopped before it corrected every item the copy guard rejected${rules.length ? ` (${rules.join(', ')})` : ''}.`,
+  'copy-guard-stale': () => 'The batch has no valid copy guard check for its current copy.',
+  'copy-guard-error': () => 'The copy guard could not run.',
   validation: () => 'The batch failed validation.',
-  'drive-auth': () => 'Google Drive refused the credentials (expired or revoked).',
+  'drive-auth': () => 'The Google Drive credentials are missing, expired, or revoked.',
   drive: () => 'The upload to Google Drive failed.',
+  upload: () => 'The batch could not be uploaded.',
   'issue-body': () => 'The review issue text could not be built or recorded.',
   'github-auth': () => 'GitHub refused an expired or invalid token (401) when opening the review issue.',
   github: () => 'GitHub refused a request when opening the review issue.',
@@ -48,18 +51,19 @@ export const failedRules = (...groups) => ruleIds(groups.flatMap(list).flatMap((
 export const GUARD_REPORT = 'copy-guard.json';
 
 /**
- * The reason a gate report stops the batch, null when it passed (also with failed items: the others go to review) or
- * when the text is no report of this batch, and then the batch is handled as without a report.
+ * The reason a gate report stops the batch of its directory, null when it passed (also with failed items: the others go
+ * to review) or when the text is no report, and then the batch is handled as without one. A gate that could not run
+ * leaves an `error`, and no batch id when it could not read the manifest; `failed` still means every item failed.
  */
-export function gateReason(text, manifest) {
+export function gateReason(text) {
   let report;
   try {
     report = JSON.parse(text);
   } catch {
     return null;
   }
-  if (report?.schema !== 'social-copy-guard-report/v1' || report.batch_id !== manifest.batch_id) return null;
-  const code = { failed: 'copy-guard-all', correcting: 'copy-guard-correcting' }[report.status];
+  if (report?.schema !== 'social-copy-guard-report/v1') return null;
+  const code = report.status === 'failed' ? 'copy-guard-all' : report.error ? 'copy-guard-error' : report.status === 'correcting' ? 'copy-guard-correcting' : '';
   return code ? { code, rules: failedRules(report.rejected, report.failed_items) } : null;
 }
 
@@ -68,17 +72,30 @@ export function guardRules(output) {
   return ruleIds([...String(output ?? '').matchAll(/^ERROR [^\n"]*?: ([a-z][a-z0-9-]*)(?= ["(])/gm)].map((match) => match[1]));
 }
 
-export const driveCode = (output) => (/invalid_grant|invalid_client|unauthorized_client|\b401\b/.test(String(output ?? '')) ? 'drive-auth' : 'drive');
+/** A copy guard that failed without an `ERROR` line rejected nothing: it could not run. */
+export const guardCode = (output) => (/^ERROR /m.test(String(output ?? '')) ? 'copy-guard' : 'copy-guard-error');
+
+// The gate did not pass, the copy changed since, or its report is unreadable or of another batch.
+const GATE_REFUSED = 4;
+
+/** Why a `review-batch.mjs` command failed: its own copy guard check (exit 4), Google Drive, or `other`. */
+export function uploadCode({ code, stdout, stderr }, other = 'upload') {
+  const text = String(stderr || stdout || '');
+  if (code === GATE_REFUSED || text.includes('copy guard gate')) return 'copy-guard-stale';
+  if (/invalid_grant|invalid_client|unauthorized_client|\b(?:API|OAuth|upload|start) 401\b|missing environment variables:[^\n]*GOOGLE_|set GOOGLE_DRIVE_/.test(text)) return 'drive-auth';
+  return /\bGoogle (?:API|OAuth) \d|\bDrive upload\b/.test(text) ? 'drive' : other;
+}
 
 /** `YYYY-MM-DD`, or `YYYY-MM-DD to YYYY-MM-DD`; anything else is empty. */
 export const safeWeek = (value) => (/^\d{4}-\d{2}-\d{2}(?: to \d{4}-\d{2}-\d{2})?$/.test(String(value ?? '')) ? String(value) : '');
 
-/** The `key=value` lines of the `failure-context` input. */
+/** The `key=value` lines of the `failure-context` input; the first line of a key counts. */
 export function parseContext(text) {
   const values = {};
   for (const line of String(text ?? '').split(/\r?\n/)) {
     const at = line.indexOf('=');
-    if (at > 0) values[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+    const name = line.slice(0, Math.max(at, 0)).trim();
+    if (name && !Object.hasOwn(values, name)) values[name] = line.slice(at + 1).trim();
   }
   return values;
 }

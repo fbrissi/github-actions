@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { driveCode, failedRules, failureReasons, gateReason, guardRules, parseContext, safeWeek } from './failure.mjs';
+import { failedRules, failureReasons, gateReason, guardCode, guardRules, parseContext, safeWeek, uploadCode } from './failure.mjs';
 
 const ok = { 'job-status': 'failure', settings: 'success', 'app-token': 'skipped', prompt: 'success', setup: 'success', agent: 'success', scripts: 'success', open: 'failure' };
 const reasons = (values, options) => failureReasons({ ...ok, ...values }, options);
@@ -67,11 +67,11 @@ describe('failure classification helpers', () => {
     const batch = { batch_id: '2027-01-04-x' };
     const failures = [{ where: 'a.text', rule: 'em-dash', reason: '<!here> token', excerpt: 'secret copy' }, { rule: '<!channel>' }, { rule: 'Rule of three' }, null];
     const report = (values) => JSON.stringify({ schema: 'social-copy-guard-report/v1', batch_id: batch.batch_id, status: 'failed', rejected: [], failed_items: [{ id: 'a', failures }], ...values });
-    assert.deepEqual(gateReason(report({}), batch), { code: 'copy-guard-all', rules: ['em-dash'] });
-    assert.deepEqual(gateReason(report({ status: 'correcting', rejected: [{ id: 'b', failures: [{ rule: 'relative-day' }] }] }), batch), { code: 'copy-guard-correcting', rules: ['relative-day', 'em-dash'] });
-    assert.deepEqual(gateReason(report({ failed_items: 'x', rejected: null }), batch), { code: 'copy-guard-all', rules: [] });
-    for (const text of ['', 'not json', 'null', report({ status: 'passed' }), report({ status: 'later' }), report({ schema: 'other/v1' }), report({ batch_id: 'other' })]) {
-      assert.equal(gateReason(text, batch), null, text);
+    assert.deepEqual(gateReason(report({})), { code: 'copy-guard-all', rules: ['em-dash'] });
+    assert.deepEqual(gateReason(report({ status: 'correcting', rejected: [{ id: 'b', failures: [{ rule: 'relative-day' }] }] })), { code: 'copy-guard-correcting', rules: ['relative-day', 'em-dash'] });
+    assert.deepEqual(gateReason(report({ failed_items: 'x', rejected: null })), { code: 'copy-guard-all', rules: [] });
+    for (const text of ['', 'not json', 'null', report({ status: 'passed' }), report({ status: 'later' }), report({ schema: 'other/v1' })]) {
+      assert.equal(gateReason(text), null, text);
     }
     assert.deepEqual(failedRules(undefined, [null, { failures: 'x' }]), []);
     assert.deepEqual(reasons({ 'open-failures': '[{"code":"copy-guard-all","rules":["em-dash"]}]' }), ['Every item failed the copy guard (em-dash), so no review issue was opened.']);
@@ -79,11 +79,39 @@ describe('failure classification helpers', () => {
     assert.deepEqual(reasons({ 'open-failures': '[{"code":"copy-guard-all"},{"code":"copy-guard-correcting","rules":["em-dash"]}]' }).length, 2);
   });
 
-  it('tells refused Drive credentials from another Drive error', () => {
-    assert.equal(driveCode('Google API 401 GET /files: Invalid Credentials'), 'drive-auth');
-    assert.equal(driveCode('Google OAuth 400: invalid_grant (Token has been expired or revoked.)'), 'drive-auth');
-    assert.equal(driveCode('Drive upload 500'), 'drive');
-    assert.equal(driveCode(undefined), 'drive');
+  it('tells a refusal of the copy guard gate, Drive credentials, a Drive error, and anything else apart', () => {
+    const code = (stderr, exit = 1) => uploadCode({ code: exit, stderr });
+    for (const text of ['the copy guard gate is correcting', 'the copy changed', 'x/copy-guard.json belongs to another batch', 'copy-guard.json is unreadable', '']) assert.equal(code(text, 4), 'copy-guard-stale', text);
+    assert.equal(uploadCode({ code: 4, stderr: 'x' }, 'issue-body'), 'copy-guard-stale');
+    assert.equal(code('nothing to review: the batch has no items'), 'upload');
+    assert.equal(code('the copy changed after the copy guard gate (x/copy-guard.json); run copy-guard.mjs --gate again'), 'copy-guard-stale');
+    for (const text of ['Google API 401 GET /files: Invalid Credentials', 'Drive upload start 401 for a.png', 'Google OAuth 400: invalid_grant (Token has been expired or revoked.)', 'missing environment variables: GOOGLE_DRIVE_CLIENT_SECRET', 'set GOOGLE_DRIVE_CLIENT_ID, GOOGLE_DRIVE_CLIENT_SECRET and GOOGLE_DRIVE_REFRESH_TOKEN']) {
+      assert.equal(code(text), 'drive-auth', text);
+    }
+    assert.equal(code('Drive upload 500 for a.png'), 'drive');
+    assert.equal(code('Google API 403 POST /files: quota'), 'drive');
+    assert.equal(uploadCode({ code: 1, stdout: 'Google API 503: x' }), 'drive');
+    for (const text of ['nothing to review', 'item 401 has no media', undefined]) assert.equal(code(text), 'upload', text);
+    assert.equal(uploadCode({ code: 1, stderr: 'template error' }, 'issue-body'), 'issue-body');
+  });
+
+  it('tells a copy guard that could not run from a rejection, and never forwards its error', () => {
+    assert.equal(guardCode('ERROR a.text: em-dash "x" (y)\n'), 'copy-guard');
+    for (const text of ['', 'TypeError: x is not a function', 'WARN a.text: filler (z)', undefined]) assert.equal(guardCode(text), 'copy-guard-error', text);
+    const batch = { batch_id: '2027-01-04-x' };
+    const report = (values) => JSON.stringify({ schema: 'social-copy-guard-report/v1', status: 'correcting', batch_id: batch.batch_id, error: 'secret <!here>', rejected: [], failed_items: [], ...values });
+    assert.deepEqual(gateReason(report({})), { code: 'copy-guard-error', rules: [] });
+    assert.deepEqual(gateReason(report({ batch_id: null, platform: null })), { code: 'copy-guard-error', rules: [] });
+    assert.deepEqual(gateReason(report({ batch_id: null, platform: null })), { code: 'copy-guard-error', rules: [] });
+    assert.deepEqual(gateReason(report({ status: 'failed', failed_items: [{ failures: [{ rule: 'em-dash' }] }] })), { code: 'copy-guard-all', rules: ['em-dash'] });
+    assert.deepEqual(gateReason(report({ batch_id: null, error: '' })), { code: 'copy-guard-correcting', rules: [] });
+    assert.equal(gateReason(report({ status: 'passed', error: undefined, content_sha256: 'abc' })), null);
+    assert.deepEqual(reasons({ 'open-failures': '[{"code":"copy-guard-error"}]' }), ['The copy guard could not run.']);
+    assert.deepEqual(reasons({ 'open-failures': '[{"code":"copy-guard-stale"}]' }), ['The batch has no valid copy guard check for its current copy.']);
+  });
+
+  it('keeps the first value of a repeated context line', () => {
+    assert.deepEqual(parseContext('agent-failure=timeout\nopen=failure\nopen=success\nagent-failure=x'), { 'agent-failure': 'timeout', open: 'failure' });
   });
 
   it('accepts only dates as a week, and parses context lines', () => {
