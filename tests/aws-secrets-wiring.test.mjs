@@ -22,6 +22,9 @@
 // right after the same keys of secrets-id, so either secret works and the repository one wins. social-content-publish
 // also reads its App keys with app-role-to-assume from app-secrets-id, and the rotating X and Threads tokens from (and
 // saves them to) their own secrets with aws-role-to-assume.
+//
+// social-competitor-watch has no App key: its Drive and Slack keys are what the agent's job must never reach, so its other
+// jobs read them with memory-role-to-assume from memory-secrets-id, in memory-environment.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -63,8 +66,12 @@ export const isRepoLoad = (step) => step.includes('secret-id: ${{ inputs.repo-se
   && (/\n {10}keys: SENTRY_AUTH_TOKEN(\n|$)/.test(step) && step.includes(`startsWith(inputs.task, 'issue-') && ${REPO_COND} }}`)
     || /\n {10}keys: \$\{\{ inputs\.runtime-env-keys \}\}\n {10}dotenv: RUNTIME_ENV(\n|$)/.test(step)
       && step.includes(`${REPO_COND} && inputs.runtime-env-keys != '' }}`));
-const SOCIAL = ['social-content-adjust.yml', 'social-content-generate.yml', 'social-content-publish.yml'];
+const RESULTS = 'social-results.yml';
+const SOCIAL = ['social-content-adjust.yml', 'social-content-generate.yml', 'social-content-publish.yml', RESULTS];
 const SOCIAL_REPO_KEYS = ['AZURE_SPEECH_KEY', 'GOOGLE_API_KEY', 'GOOGLE_DRIVE_CLIENT_ID', 'GOOGLE_DRIVE_CLIENT_SECRET', 'GOOGLE_DRIVE_REFRESH_TOKEN', 'SLACK_BOT_TOKEN'];
+const WATCH = 'social-competitor-watch.yml';
+const MEMORY_COND = "inputs.memory-role-to-assume != '' && inputs.memory-secrets-id != ''";
+const MEMORY_KEYS = ['GOOGLE_DRIVE_CLIENT_ID', 'GOOGLE_DRIVE_CLIENT_SECRET', 'GOOGLE_DRIVE_REFRESH_TOKEN', 'SLACK_BOT_TOKEN'];
 const TOKENS = { X_REFRESH_TOKEN: 'x-token-secret-id', THREADS_ACCESS_TOKEN: 'threads-token-secret-id' };
 const keysOf = (step) => /keys: (?:>-\n\s+)?(.+)/.exec(step)?.[1].match(/[A-Z][A-Z0-9_]+/g) ?? [];
 const conditionOf = (step) => /\n {8}if: \$\{\{ (.*) \}\}/.exec(step)?.[1] ?? '';
@@ -80,6 +87,10 @@ export const isTokenLoad = (step) => {
     && /\n {10}role-to-assume: \$\{\{ inputs\.aws-role-to-assume \}\}\n/.test(step)
     && conditionOf(step).endsWith(`inputs.aws-role-to-assume != '' && inputs.${input} != ''`);
 };
+// The Drive and Slack keys of the competitor watch, with the memory role, secret, and map.
+const isMemoryLoad = (step) => conditionOf(step) === MEMORY_COND && step.includes('\n          role-to-assume: ${{ inputs.memory-role-to-assume }}\n')
+  && step.includes('\n          secret-id: ${{ inputs.memory-secrets-id }}\n') && step.includes('\n          map: ${{ inputs.memory-secrets-map }}\n')
+  && keysOf(step).length > 0 && keysOf(step).every((key) => MEMORY_KEYS.includes(key));
 // The App keys with the App role and secret, or from secrets-id without the App role.
 const isAppForm = (step) => (step.includes(`${ONE_ROLE_COND} }}`) || step.includes(`(${ONE_ROLE_COND}) }}`))
   && /\n {10}role-to-assume: \$\{\{ inputs\.app-role-to-assume \|\| inputs\.aws-role-to-assume \}\}\n/.test(step)
@@ -183,7 +194,7 @@ describe('aws-secrets wiring', () => {
     assert.deepEqual(callable.map(({ name }) => name).sort(), [
       'ai-complement.yml', 'ai-resume.yml', 'ai-task.yml', 'branch-sync.yml', 'branch-update-command.yml', 'branch-update-suggest.yml',
       'branch-update.yml', 'code-review.yml', 'merge-decision.yml', 'nfse-watch.yml', 'pr-fix.yml', 'qa.yml', 'quality-failure.yml',
-      'social-content-adjust.yml', 'social-content-generate.yml', 'social-content-publish.yml', 'terraform-permissions.yml'
+      'social-competitor-watch.yml', 'social-content-adjust.yml', 'social-content-generate.yml', 'social-content-publish.yml', 'social-results.yml', 'terraform-permissions.yml'
     ]);
   });
 
@@ -262,12 +273,16 @@ describe('aws-secrets wiring', () => {
               assert.ok(isSocialRepoLoad(step), `reads only repository keys with the agent role: ${step.split('\n')[1]}`);
               continue;
             }
-            if (name === 'social-content-publish.yml' && /inputs\.(?:x|threads)-token-secret-id }}/.test(step)) {
+            if (['social-content-publish.yml', RESULTS].includes(name) && /inputs\.(?:x|threads)-token-secret-id }}/.test(step)) {
               assert.ok(isTokenLoad(step), `reads only its token with the agent role: ${step.split('\n')[1]}`);
               continue;
             }
             if (name === 'social-content-publish.yml' && keysOf(step).every((key) => key.endsWith('_APP_PRIVATE_KEY'))) {
               assert.ok(isAppForm(step), `reads the App keys with the App role, or from secrets-id without it: ${step.split('\n')[1]}`);
+              continue;
+            }
+            if (name === WATCH && !job.text.includes('ai-harness@')) {
+              assert.ok(isMemoryLoad(step), `reads only the Drive and Slack keys with the memory role: ${step.split('\n')[1]}`);
               continue;
             }
             if (isPublishJob(job.text)) {
@@ -396,6 +411,7 @@ describe('social content secrets', () => {
         assert.ok(repoLoads >= 2);
       });
 
+      if (name === RESULTS) return;
       if (name !== 'social-content-publish.yml') {
         it('never reads the App keys secret in the agent job', () => assert.doesNotMatch(text, /app-secrets-(?:id|map)|token-secret-id/));
         return;
@@ -584,6 +600,30 @@ describe('environment guards', { skip: !modernBash && 'needs bash 4 or newer' },
       assert.match(same.stdout, /::error::With task-role-to-assume, task-environment must be set and differ from publish-environment/);
     });
   }
+  it('the competitor watch refuses an empty memory-environment or the agent environment, in any case', () => {
+    const script = stepScript(readFileSync(join(dir, WATCH), 'utf8'), 'Check the memory environment');
+    assert.equal(guard(WATCH, script, { MEMORY_ENVIRONMENT: 'social-memory', AGENT_ENVIRONMENT: 'social-watch' }).status, 0);
+    assert.equal(guard(WATCH, script, { MEMORY_ENVIRONMENT: '', AGENT_ENVIRONMENT: '' }).status, 1);
+    assert.equal(guard(WATCH, script, { MEMORY_ENVIRONMENT: 'Social-Watch', AGENT_ENVIRONMENT: 'social-watch' }).status, 1);
+  });
+  it('the competitor watch refuses an agent role without its own environment, role, and secret', () => {
+    const script = stepScript(readFileSync(join(dir, WATCH), 'utf8'), 'Check the agent role');
+    const env = { AGENT_ENVIRONMENT: 'social-watch', AGENT_ROLE: 'watch', MEMORY_ROLE: 'memory', AGENT_SECRETS_ID: 'watch', MEMORY_SECRETS_ID: 'memory' };
+    const refuse = (change, message) => {
+      const run = guard(WATCH, script, { ...env, ...change });
+      assert.equal(run.status, 1);
+      assert.match(run.stdout, message);
+    };
+    assert.equal(guard(WATCH, script, env).status, 0);
+    assert.equal(guard(WATCH, script, { ...env, AGENT_SECRETS_ID: '', MEMORY_SECRETS_ID: '' }).status, 0);
+    refuse({ AGENT_ENVIRONMENT: '' }, /environment must be set/);
+    refuse({ MEMORY_ROLE: 'watch' }, /memory-role-to-assume must differ/);
+    refuse({ MEMORY_SECRETS_ID: 'watch' }, /memory-secrets-id must differ/);
+    const arn = (name) => `arn:aws:secretsmanager:us-east-1:123456789012:secret:${name}-AbCdEf`;
+    refuse({ MEMORY_SECRETS_ID: arn('watch') }, /memory-secrets-id must differ/);
+    refuse({ AGENT_SECRETS_ID: arn('social/x'), MEMORY_SECRETS_ID: 'social/x' }, /memory-secrets-id must differ/);
+    assert.equal(guard(WATCH, script, { ...env, AGENT_SECRETS_ID: arn('watch'), MEMORY_SECRETS_ID: arn('memory') }).status, 0);
+  });
   it('code-review refuses an empty publish-environment or the agent environment', () => {
     const script = stepScript(readFileSync(join(dir, 'code-review.yml'), 'utf8'), 'Check the publish environment');
     assert.equal(guard('code-review', script, { PUBLISH_ENVIRONMENT: 'ai-publish', AGENT_ENVIRONMENT: 'code-review' }).status, 0);

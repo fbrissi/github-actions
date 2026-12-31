@@ -236,6 +236,35 @@ describe('run.sh', () => {
     assert.match(readFileSync(output(), 'utf8'), /--command=pr\/review 12\n\nAdditional instructions for this run:\nFocus on security\.$/m);
   });
 
+  it('classifies a failed run in the failure output, and writes none after a success', () => {
+    const failure = (harness, extra) => {
+      const file = join(root, 'github-output');
+      rmSync(file, { force: true });
+      run('run.sh', base(harness, { GITHUB_OUTPUT: file, ...extra }));
+      return existsSync(file) ? readFileSync(file, 'utf8') : '';
+    };
+    const claude = (mode) => failure('claude', { ANTHROPIC_API_KEY: 'test', CLAUDE_STUB: mode });
+    assert.equal(claude('success'), '');
+    assert.equal(claude('timeout'), 'failure=timeout\n');
+    assert.equal(claude('plan-limit'), 'failure=plan-limit\n');
+    assert.equal(claude('error'), 'failure=error\n');
+    assert.equal(claude('stopped'), 'failure=error\n');
+    assert.equal(failure('opencode', {}), '');
+    // The date stub moves the clock by `took` seconds between the start and the end of the run.
+    for (const [status, took, reason] of [[124, 0, 'timeout'], [137, 90, 'timeout'], [137, 59, 'error'], [3, 90, 'error']]) {
+      const clock = join(root, 'clock');
+      rmSync(clock, { force: true });
+      write(join(bin, 'date'), `#!/usr/bin/env bash\nif [ -e "${clock}" ]; then echo ${1000 + took}; else touch "${clock}"; echo 1000; fi\n`, 0o755);
+      write(join(bin, 'opencode'), `#!/usr/bin/env bash\nexit ${status}\n`, 0o755);
+      assert.equal(failure('opencode', { AI_TIMEOUT_MINUTES: '1' }), `failure=${reason}\n`, `${status} after ${took} s`);
+      rmSync(clock);
+      write(join(bin, 'claude'), `#!/usr/bin/env bash\ncat >/dev/null\nexit ${status}\n`, 0o755);
+      assert.equal(failure('claude', { ANTHROPIC_API_KEY: 'test', AI_TIMEOUT_MINUTES: '1' }), `failure=${reason}\n`, `claude ${status} after ${took} s`);
+    }
+    const result = run('run.sh', base('opencode'));
+    assert.equal(result.status, 3, 'keeps the exit status without GITHUB_OUTPUT');
+  });
+
   it('rejects an invalid agent name', () => {
     const result = run('run.sh', base('opencode', { AI_AGENT: '../evil' }));
     assert.equal(result.status, 1);

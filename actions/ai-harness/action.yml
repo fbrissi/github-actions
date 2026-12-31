@@ -160,6 +160,9 @@ outputs:
   output-file:
     description: File that holds the harness output.
     value: ${{ steps.resolve.outputs.output-file }}
+  failure:
+    description: Why a failed run failed, `timeout` (the `timeout-minutes` limit), `plan-limit` (the claude.ai plan usage limit), or `error`. Empty after a success or when the run did not start.
+    value: ${{ steps.run.outputs.failure }}
   opened-files-file:
     description: JSON file with the repository-relative paths the agent opened. Empty unless `opened-files` is `true`.
     value: ${{ steps.resolve.outputs.opened-files-file }}
@@ -337,6 +340,7 @@ runs:
         RTK_DIR="$dir" bash "$GITHUB_ACTION_PATH/install-rtk.sh"
 
     - name: Run harness
+      id: run
       shell: bash
       env:
         AI_HARNESS: ${{ steps.resolve.outputs.harness }}

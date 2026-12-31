@@ -8,6 +8,7 @@ import { inputDefaults, jobsOf, readWorkflow, render, starts } from './workflow-
 
 const SINGLE = 'Refuse a single AWS role';
 const NO_TASK = 'Refuse AWS secrets without a task role';
+const NO_MEMORY = 'Refuse AWS secrets without a memory role';
 const REFUSALS = {
   'ai-complement.yml': [SINGLE, NO_TASK],
   'ai-task.yml': [SINGLE, NO_TASK],
@@ -18,6 +19,7 @@ const REFUSALS = {
   'nfse-watch.yml': [NO_TASK],
   'pr-fix.yml': [SINGLE],
   'qa.yml': [SINGLE],
+  'social-competitor-watch.yml': [NO_MEMORY],
   'social-content-adjust.yml': [SINGLE],
   'social-content-generate.yml': [SINGLE]
 };
@@ -25,6 +27,9 @@ const WITH_CHECK = ['code-review.yml', 'qa.yml'];
 const AWS = { 'aws-role-to-assume': 'models', 'secrets-id': 'models' };
 const APPS = { 'app-role-to-assume': 'apps', 'app-secrets-id': 'apps' };
 const TASK = { 'task-role-to-assume': 'task', 'task-secrets-id': 'task' };
+
+const MEMORY = { 'memory-role-to-assume': 'memory', 'memory-secrets-id': 'memory' };
+const MESSAGES = { [SINGLE]: /aws-role-to-assume needs app-role-to-assume/, [NO_TASK]: /task-role-to-assume is required/, [NO_MEMORY]: /aws-role-to-assume needs memory-role-to-assume/ };
 
 const stepsOf = (block) => block.slice(block.indexOf('\n    steps:\n')).split(/\n(?= {6}- )/).slice(1);
 const runsUntrusted = (text) => /ai-harness@|actions\/ai-task@|INSTALL_COMMAND|SETUP_COMMAND|actions\/checkout@|command: checkout\n/.test(text);
@@ -60,7 +65,7 @@ for (const [name, refusals] of Object.entries(REFUSALS)) {
 
     it('refuses each mode between the two, and accepts both', () => {
       assert.deepEqual(refusedBy(entry, context({})), [], 'GitHub secrets only');
-      assert.deepEqual(refusedBy(entry, context({ ...AWS, ...APPS, ...TASK })), [], 'AWS with split roles');
+      assert.deepEqual(refusedBy(entry, context({ ...AWS, ...APPS, ...TASK, ...MEMORY })), [], 'AWS with split roles');
       assert.deepEqual(refusedBy(entry, context(AWS)), refusals, 'one role');
       if (refusals.includes(NO_TASK)) assert.deepEqual(refusedBy(entry, context({ ...AWS, ...APPS })), [NO_TASK], 'no task role');
     });
@@ -97,8 +102,9 @@ for (const [name, refusals] of Object.entries(REFUSALS)) {
       for (const refusal of refusals) {
         const step = stepsOf(entry).find((item) => nameOf(item) === refusal);
         const message = /reason = '(.+)';/.exec(step)?.[1] ?? /echo '::error::(.+)'/.exec(step)?.[1];
-        assert.match(message, refusal === SINGLE ? /aws-role-to-assume needs app-role-to-assume/ : /task-role-to-assume is required/);
-        assert.match(message, /Migrating from v3 in the v4\.0\.0 CHANGELOG/);
+        assert.match(message, MESSAGES[refusal]);
+        // The competitor watch never had a single role mode to migrate from.
+        if (refusal !== NO_MEMORY) assert.match(message, /Migrating from v3 in the v4\.0\.0 CHANGELOG/);
         if (WITH_CHECK.includes(name)) continue;
         const run = spawnSync('bash', ['-e', '-c', step.slice(step.indexOf('run: |\n') + 7)], { encoding: 'utf8' });
         assert.deepEqual([run.status, run.stdout.startsWith('::error::')], [1, true]);

@@ -51,13 +51,17 @@ Concurrency and the issue body:
 ## Generate
 
 `social-content-generate.yml` runs one job per platform. Each job installs Node.js 24, ffmpeg and Piper TTS (`video`,
-always for YouTube; image cards render in Docker), restores the `.cache/image-cards` and `.cache/video-shorts` cache,
-and runs the platform agent through `ai-harness` in `generate` mode with the skills `social-content-plan copy-guard
+always for YouTube; image cards render in Docker) and downloads the media programs again in every run: these jobs hold
+credentials, and a job of another workflow on the same branch could have written a shared cache. It then runs the platform agent through `ai-harness` in `generate` mode with the skills `social-content-plan copy-guard
 image-cards social-review` (plus `video-shorts`, and `extra-skills`). The agent uploads to Drive under
 `<drive root>/<Platform>/<YYYY-MM-DD HH-mm>/<date>/` (one folder per run, with a `README.md` schedule) and opens the
 issue. The agent step has `continue-on-error`: a deterministic step
 then opens the issue for each batch the agent wrote in this run that no open issue tracks, only after the copy guard
-and validation pass. The job fails when the agent failed and left no batch, or when a batch cannot be opened.
+and validation pass. The job fails when the agent failed and left no batch, when the batch's `copy-guard.json` (written by
+ai-skills versions that correct copy in the same run) says every item failed or the agent stopped while correcting, or
+when a batch cannot be opened. When only some items failed, the others go to review. A `copy-guard.json` that did not
+pass is ignored for a batch already in review and, without a manifest, when the run left another batch in review. With an approval channel, Slack is
+told why a job failed ([Failure notice](#failure-notice)).
 
 ```yaml
 # .github/workflows/social-content.yml
@@ -128,6 +132,274 @@ or `secrets-id` keys); `ANTHROPIC_API_KEY`
 or `CLAUDE_CODE_OAUTH_TOKEN` for `claude`, `OPEN_AI_TOKEN` for an `openai/` OpenCode model; optional
 `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_API_KEY` (public music folder), `AZURE_SPEECH_KEY` (when the profile narrates with
 the `azure` TTS engine; Piper needs no key), `SLACK_BOT_TOKEN` ([Slack](#slack)), and `AGENT_APP_PRIVATE_KEY`.
+
+### Social memory
+
+When the profile sets `social_memory` (a Drive folder of the ai-skills scripts), a generation also uses it. Callers need
+no new permission, input, or secret:
+
+- Before the agent, a step downloads the last competitive brief and the learnings to where the planner reads them. With
+  no `social_memory`, a `skills-ref` older than v2.1.0, or a failed read, the agent plans without them; the generation
+  never fails because of it.
+- After every platform, the job `Record New Ideas` records the new ideas of the batches in review. The platform jobs
+  run at the same time and the memory takes one writer at a time, so they only hand over their manifests (artifacts
+  kept one day). A failure there is a warning and never changes the result of the generation.
+
+The memory is written by the weekly workflows below; [Weekly order](#weekly-order) says when to run each.
+
+## Competitor watch
+
+`social-competitor-watch.yml` runs the `social-competitor-watch` agent once a week and saves what it learned to the
+social memory in Drive. It commits nothing and opens no pull request or issue. The agent reads public content that
+anyone can write, so it never shares a job with the Drive or Slack credentials:
+
+| Job | Credentials | What it does |
+|---|---|---|
+| `Read Social Memory` | Drive | Pulls the competitor registry and hands it over as an artifact. |
+| `Watch Competitors` | model token and the optional read keys | Runs the agent. Hands over `latest.json`, `latest-memory.json`, and `competitors.json`, and nothing else. |
+| `Save Social Memory` | Drive | Checks out the repository and fetches the skills again, takes those three files by name (regular files, up to 5 MB each, JSON of the expected shape, built in this run), then runs `record`, `rebuild`, and `push`. Each one runs even when another failed. |
+| `Notify Slack` | Slack | Optional: the summary, and why the run failed. |
+
+A source whose key is missing is skipped and listed in the summary; that is not a failure. A memory write that did not
+happen fails the job. The artifact of the agent is kept seven days, so a failed `Save Social Memory` can run again
+(**Re-run failed jobs**) without the agent.
+
+When the saved registry cannot be read, the run goes on: the brief is still useful, but its discoveries are not saved
+(the memory keeps its registry, and `push` fails), and the next run recovers. The run stops before the agent when it could
+never be saved: no `social_memory` in the profile, an invalid profile, a `skills-ref` older than v2.1.0, or refused Drive
+credentials.
+
+```yaml
+# .github/workflows/social-competitor-watch.yml
+name: Social Competitor Watch
+
+on:
+  schedule:
+    - cron: "0 8 * * 5" # Friday, hours before the generation
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  watch:
+    uses: fbrissi/github-actions/.github/workflows/social-competitor-watch.yml@v4
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      slack-insights-channel: C0123456789
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+      META_AD_LIBRARY_TOKEN: ${{ secrets.META_AD_LIBRARY_TOKEN }}
+      GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
+      GOOGLE_DRIVE_REFRESH_TOKEN: ${{ secrets.GOOGLE_DRIVE_REFRESH_TOKEN }}
+      SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+```
+
+| Input | Default | Description |
+|---|---|---|
+| `profile` | `docs/ai/social-content.md` | Profile with `competitor_watch` and `social_memory` in its `## Parameters`, and an Allowed claims section. |
+| `instructions` | `""` | Extra instructions for this run. |
+| `skills-ref` | `v2` | fbrissi/ai-skills tag or SHA, v2.1.0 or newer. |
+| `harness`, `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort` | variables | See [Variables](../configuration.md#variables); the stage is `SOCIAL_COMPETITOR_WATCH`. |
+| `timeout-minutes` / `job-timeout-minutes` | `60` / `80` | Agent and agent job timeouts. |
+| `google-drive-client-id` | `GOOGLE_DRIVE_CLIENT_ID` variable, then secret | Google OAuth client ID of the Drive app. |
+| `instagram-user-id` | `INSTAGRAM_USER_ID` variable | Your own professional account ID, which reads the public data of others with `INSTAGRAM_DISCOVERY_TOKEN`. |
+| `slack-insights-channel` | `SLACK_INSIGHTS_CHANNEL` variable | Slack channel ID of the summary and the failure notice; empty turns both off. |
+| `environment` | `""` | Environment of the agent's job: only the model token and the read keys. Required with `aws-role-to-assume`. |
+| `memory-environment` | `""` | Environment of the other jobs: the Drive and Slack credentials. |
+| `runs-on` | `CI_RUNNER_SOCIAL_COMPETITOR_WATCH`, then `CI_RUNNER`, then `ubuntu-latest` | Runner label. |
+| `aws-role-to-assume`, `aws-region`, `secrets-id`, `secrets-map` | `""` (`us-east-1`) | Role and secret of the agent's job, with only the model token and the read keys. |
+| `memory-role-to-assume`, `memory-secrets-id`, `memory-secrets-map` | `""` | Role and secret of the other jobs, with the Drive and Slack keys. Required with `aws-role-to-assume`, and different from its role and secret. |
+
+Secrets: `GOOGLE_DRIVE_CLIENT_SECRET` and `GOOGLE_DRIVE_REFRESH_TOKEN` (required, as GitHub secrets or `memory-secrets-id`
+keys), `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` for `claude`, `OPEN_AI_TOKEN` for an `openai/` OpenCode model;
+optional `GOOGLE_DRIVE_CLIENT_ID` and `SLACK_BOT_TOKEN`, and the read keys `BRAVE_SEARCH_API_KEY`, `META_AD_LIBRARY_TOKEN`,
+`INSTAGRAM_DISCOVERY_TOKEN`, `YOUTUBE_API_KEY`, and `X_BEARER_TOKEN`. Pass keys that can only read: never the publishing
+tokens. Threads has no read-only key, so it is always skipped.
+
+With AWS, any step of the agent's job can read everything its role can read, and can ask for a role of any other workflow
+whose trust policy accepts the job. The run is refused without `memory-role-to-assume`, without `environment` or
+`memory-environment`, and when the two roles, secrets, or environments are the same. The policies are yours to check, for
+**every** role that reads Drive, Slack, App, or publishing keys, of this and the other workflows
+([Trust policies](#trust-policies)): none may trust the environment of the agent's job, a `ref:` subject, or
+`repo:<owner>/<repo>:*`. Without an `environment` the subject of the agent's job is `ref:refs/heads/<branch>`, so set one
+also when this workflow uses only GitHub secrets but another role in the account trusts the repository. Use GitHub-hosted or ephemeral runners,
+so nothing the agent left on a machine is there when the next job runs. Artifacts of a public repository can be downloaded by
+anyone signed in to GitHub, including the registry and the brief.
+
+The summary has only names, counts, and short plain text, without links, mentions, or formatting. They come from the brief
+as `push` checked it, never from what the agent wrote; when `push` did not check it, the message says so and shows only the
+skipped and failed sources:
+
+```text
+Competitor watch 2027-W01: 42 pieces from 6 competitors.
+Followed: Example One, Example Two, Example Three, Example Four, Example Five, Example Six
+New: Example Six
+Best patterns of the week:
+• Question in the first line, answer in the second (2.4x the usual result)
+• Screen recording under 20 seconds (1.8x the usual result, small sample)
+Skipped, no key: Meta Ad Library (META_AD_LIBRARY_TOKEN), Threads (needs the publishing token, never given to this workflow)
+Left out of the saved brief by its checks: 2 entries, listed in the run log
+Workflow run
+```
+
+A failed run posts fixed sentences only, as the [Failure notice](#failure-notice) does:
+
+```text
+Competitor watch failed
+• The competitor list was not saved: it lost more than half of the saved competitors, so the saved one was kept. If the loss is right, remove registry.json from the Drive memory and run the failed job again.
+Workflow run
+```
+
+## Results
+
+`social-results.yml` reads the results of our own published posts, 7 and 28 days after publication, and saves them to
+the social memory, so the next plan learns from them. It runs no agent, only reads from the platforms, and commits,
+comments, and publishes nothing. The posts come from the review issues, so it reads issues with `GITHUB_TOKEN`; the
+write access of the people who opened them is checked with the collaborator permission endpoint, which every token can
+read.
+
+It never refreshes or stores a platform token: the publishing jobs own the refresh tokens of LinkedIn, X, and YouTube, and
+this workflow does not take them. A platform without a usable access token is skipped and listed with what it needs.
+Such a partial run stays green. The run fails when the profile, the conversions file, or a manifest is invalid, when the
+issues or the memory could not be read or written, or when the learnings could not be rebuilt.
+
+```yaml
+# .github/workflows/social-results.yml
+name: Social Results
+
+on:
+  schedule:
+    - cron: "0 7 * * 5" # Friday, before the competitor watch and the generation
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  results:
+    uses: fbrissi/github-actions/.github/workflows/social-results.yml@v4
+    permissions:
+      contents: read
+      id-token: write
+      issues: read
+    with:
+      slack-insights-channel: C0123456789
+    secrets:
+      GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
+      GOOGLE_DRIVE_REFRESH_TOKEN: ${{ secrets.GOOGLE_DRIVE_REFRESH_TOKEN }}
+      FACEBOOK_PAGE_ACCESS_TOKEN: ${{ secrets.FACEBOOK_PAGE_ACCESS_TOKEN }}
+      YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+      THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+      SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+```
+
+| Input | Default | Description |
+|---|---|---|
+| `profile` | `docs/ai/social-content.md` | Profile; without `social_memory` the run reads nothing and ends green. |
+| `skills-ref` | `v2` | fbrissi/ai-skills tag or SHA, v2.1.0 or newer. |
+| `google-drive-client-id` | `GOOGLE_DRIVE_CLIENT_ID` variable, then secret | Google OAuth client ID of the Drive app. |
+| `facebook-page-id` | `FACEBOOK_PAGE_ID` variable | Facebook Page. |
+| `linkedin-organization-id` | `LINKEDIN_ORGANIZATION_ID` variable, then secret | LinkedIn Page. |
+| `slack-insights-channel` | `SLACK_INSIGHTS_CHANNEL` variable | Slack channel ID of the summary and the failure notice; empty turns both off. |
+| `environment` | `""` | Environment of the jobs. |
+| `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label. |
+| `aws-role-to-assume`, `aws-region`, `secrets-id`, `secrets-map` | `""` (`us-east-1`) | Role and secret with the keys below. No agent runs here, so the role of `social-content-publish.yml` fits, but only when it trusts just the environment of these jobs, never a `ref:` subject or `repo:<owner>/<repo>:*` ([Trust policies](#trust-policies)). |
+| `repo-secrets-id` | `""` | Secret with only this repository's keys: Drive and Slack. |
+| `threads-token-secret-id` | `""` | The secret where the publishing workflow keeps the renewed Threads token ([Tokens in AWS](#tokens-in-aws)); only read here. |
+
+| Platform | Secret | Needs |
+|---|---|---|
+| Facebook, Instagram | `FACEBOOK_PAGE_ACCESS_TOKEN` | `read_insights`, `pages_read_engagement`, `instagram_basic`, `instagram_manage_insights` |
+| YouTube | `YOUTUBE_API_KEY` | an API key with the YouTube Data API v3 |
+| LinkedIn | `LINKEDIN_ACCESS_TOKEN` | `rw_organization_admin`; a token lasts 60 days and is not renewed here |
+| X | `X_BEARER_TOKEN` | app-only bearer token. X charges for each post read, so it is off until the profile sets `social_results.paid_reads` to `["x"]` |
+| Threads | `THREADS_ACCESS_TOKEN` | `threads_basic`, `threads_manage_insights` |
+
+`GOOGLE_DRIVE_CLIENT_SECRET` and `GOOGLE_DRIVE_REFRESH_TOKEN` are required, as GitHub secrets or AWS keys;
+`GOOGLE_DRIVE_CLIENT_ID`, `LINKEDIN_ORGANIZATION_ID`, and `SLACK_BOT_TOKEN` are optional. The summary has only counts, item
+ids, and the names of what is missing:
+
+```text
+Results of our posts 2027-W01: 6 of 9 due readings stored.
+Skipped LinkedIn (2 posts): needs LINKEDIN_ACCESS_TOKEN, rw_organization_admin
+Failed, read again next week when still in time: 1 (facebook:month-end-reel)
+facebook:month-end-reel needs read_insights, pages_read_engagement
+Missed in the last 14 days, no longer readable: 1
+Learnings: 2 confirmed, 5 candidates, 1 expired
+Workflow run
+```
+
+## Trust policies
+
+With AWS, give each group of jobs its own GitHub environment and role, and let each role trust exactly one environment.
+Both weekly workflows, with the environments `social-watch` (the agent), `social-memory`, and `social-results`:
+
+| Role | Trusted subject | May read |
+|---|---|---|
+| `social-watch`, `aws-role-to-assume` of the competitor watch | `repo:<owner>/<repo>:environment:social-watch` | `secrets-id`: the model token and the read keys |
+| `social-memory`, `memory-role-to-assume` of the competitor watch | `repo:<owner>/<repo>:environment:social-memory` | `memory-secrets-id`: Drive and Slack |
+| `social-results`, `aws-role-to-assume` of the results | `repo:<owner>/<repo>:environment:social-results` | `secrets-id` of the results: Drive, Slack, and the platform tokens |
+
+The trust policy of the `social-results` role; the other two differ only in the environment name:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "Federated": "arn:aws:iam::<account>:oidc-provider/token.actions.githubusercontent.com" },
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "StringEquals": {
+          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+          "token.actions.githubusercontent.com:sub": "repo:<owner>/<repo>:environment:social-results"
+        }
+      }
+    }
+  ]
+}
+```
+
+A repository created, renamed, or transferred after July 15, 2026, or one that opted in, has the [immutable-ID form](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims) of the subject:
+`repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:social-results`. With the wrong form AWS refuses the role.
+
+Use `StringEquals`, never `StringLike` with a `*`, and limit the deployment branches of each environment to the default
+branch. To let the results use the role of the publishing workflow instead, pass the environment that role trusts as
+`environment`. Then pass the names to the callers:
+
+```yaml
+# Competitor watch
+with:
+  environment: social-watch
+  aws-role-to-assume: arn:aws:iam::<account>:role/social-watch
+  secrets-id: social/watch
+  memory-environment: social-memory
+  memory-role-to-assume: arn:aws:iam::<account>:role/social-memory
+  memory-secrets-id: social/memory
+```
+
+```yaml
+# Results
+with:
+  environment: social-results
+  aws-role-to-assume: arn:aws:iam::<account>:role/social-results
+  secrets-id: social/results
+```
+
+## Weekly order
+
+Run the results first, then the competitor watch, then the generation, each with enough time for the one before to finish (the results
+take minutes, the watch up to about two hours with the default limits). The generation reads what is saved at that
+moment: a run that is late or failed does not stop it, it plans with the last saved brief and learnings.
+
+Every job that writes the memory is in the concurrency group `fbrissi-social-memory-<owner>/<repo>`, so two of them never
+write at the same time. GitHub keeps one waiting job per group and a newer one cancels it, so do not start these workflows
+together. A whole competitor watch run also waits for the one before it: when a third run replaces it while it waits, GitHub
+cancels it before any job starts, so it sends no Slack notice. A caller must not use that group name itself: the run would wait for its own job. Two callers of one repository
+that use different profiles share the group.
 
 ## Adjust
 
@@ -524,12 +796,39 @@ and pass the channel **IDs** (`C0123456789`, not names; file uploads need the ID
 
 | Channel | Input / variable | Workflows | Messages |
 |---|---|---|---|
-| Approval | `slack-approval-channel` / `SLACK_APPROVAL_CHANNEL` | generate, adjust, publish | One message per review issue when a batch or a new `/adjust` revision is ready: platform, batch week, revision, item ids with captions, the review issue and Drive folder links, the commands, and the items' images and videos in the message itself ([media](#media-in-messages)). Approval stays on the issue; when `/aprove` succeeds, the message of that revision is edited to say who approved it. A hidden comment on the issue records the message. |
+| Approval | `slack-approval-channel` / `SLACK_APPROVAL_CHANNEL` | generate, adjust, publish | One message per review issue when a batch or a new `/adjust` revision is ready: platform, batch week, revision, item ids with captions, how many items failed the copy guard and were left out, the review issue and Drive folder links, the commands, and the items' images and videos in the message itself ([media](#media-in-messages)). Approval stays on the issue; when `/aprove` succeeds, the message of that revision is edited to say who approved it. A hidden comment on the issue records the message. Also one message when a generate job fails or opens no review issue ([Failure notice](#failure-notice)). |
 | Published | `slack-published-channel` / `SLACK_PUBLISHED_CHANNEL` | publish | One message per item when it goes live (platform, time, title or first line, post link, and its images and videos in the message), marked as an extra publication when `/publicar` published it outside its date; one when `/republicar` published it again (the new post and the original link); confirmed for natively scheduled items by the live check; one per item that fails, may be live (`unknown`), or did not go live an hour after its time; one for a run that failed without any item recording the error; one when X needs a new authorization; and the Threads token notices (refreshed but not saved, expiring within 7 days). |
+| Insights | `slack-insights-channel` / `SLACK_INSIGHTS_CHANNEL` | competitor watch, results | The summary of the week, and why a run failed ([Competitor watch](#competitor-watch), [Results](#results)). |
 | Manual | `slack-manual-channel` / `SLACK_MANUAL_CHANNEL` | publish | The ready-to-paste package of each due item of a platform in manual mode. |
 
-Slack errors on the approval and published channels only add a warning to the run; a failed manual hand-over fails
+Slack errors on the approval, published, and insights channels only add a warning to the run; a failed manual hand-over fails
 the run so the item is retried.
+
+### Failure notice
+
+With an approval channel and `SLACK_BOT_TOKEN`, each platform job of `social-content-generate.yml` that fails, or that
+succeeds without a review issue, posts one message:
+
+```text
+*YouTube: content generation failed* for the week of 2027-01-04.
+• The agent stopped at its time limit (90 minutes).
+• No batch was written, so no review issue was opened.
+Workflow run
+```
+
+The week is the dates of the batch that could not be opened, else `start`; without either the message says "the next
+week". The reasons are fixed sentences: AWS Secrets Manager, the settings check, the App token, the prompt inputs, or the
+preparation failed; the agent reached `timeout-minutes` or the Claude plan limit, or ended with an error; no batch was
+written; the copy guard rejected the batch or every item, or the agent stopped while correcting them (with up to five
+rule ids); the copy guard could not run, or left no valid check for the current copy; validation failed; the Drive credentials are
+missing or refused, or the upload failed; GitHub answered 401 (an expired token) or another error; or the job reached
+`job-timeout-minutes`. No log, error message, or agent text is sent, and a notice that cannot be sent never changes the
+result of the job.
+
+Not reported: a run cancelled before its time limit (by a person, or because the runner shut down), a job that never
+started or whose runner was lost, a failure of the `Plan Social Content` job (nothing ran for any platform), and a run
+whose `SLACK_BOT_TOKEN` cannot be read. After a job reaches its time limit GitHub gives its last steps five minutes, so
+that notice is best effort; keep `timeout-minutes` well under `job-timeout-minutes` so the agent stops first.
 
 ### Media in messages
 
@@ -547,4 +846,6 @@ downloaded from Drive (natively scheduled items confirmed live by the check carr
 
 All three workflows need `contents: read` and `issues: write` on the caller job. With a GitHub App
 (`agent-client-id` and `AGENT_APP_PRIVATE_KEY`, `Contents` read and `Issues` read and write) the comments and issues
-come from the App; without one, `GITHUB_TOKEN` writes them, whose comments trigger no further workflows.
+come from the App; without one, `GITHUB_TOKEN` writes them, whose comments trigger no further workflows. An App
+token lasts one hour, so Generate and Adjust create a second one after the agent: Generate to open a review issue the
+agent could not, Adjust to report the result, and both to send the review message. The agent itself keeps the first.

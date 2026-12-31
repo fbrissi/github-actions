@@ -32,12 +32,15 @@ import {
   runRepeats,
   summarize
 } from './social-content.mjs';
-import { eventMessage, findReviewMarker, manualMessage, reauthorizeMessage, reviewMarker, reviewMessage, runFailureMessage, slackFor, tokenExpiryMessage, tokenNotSavedMessage, transitions } from './slack.mjs';
+import { GUARD_REPORT, failureReasons, gateReason, guardCode, guardRules, parseContext, safeWeek, resultsReasons, uploadCode, watchReasons } from './failure.mjs';
+import { batchWeek, eventMessage, findReviewMarker, generateFailureMessage, manualMessage, reauthorizeMessage, resultsMessage, reviewMarker, reviewMessage, runFailureMessage, slackFor, tokenExpiryMessage, tokenNotSavedMessage, transitions, watchMessage, weeklyFailureMessage } from './slack.mjs';
+import { hasMemory, memoryExperiments, memoryPull, memoryWrite, resultsCollect, watchCollect, watchPull, watchRestore } from './weekly.mjs';
 
 const NAMES = ['command', 'platforms', 'platform', 'mode', 'start', 'profile', 'issue', 'comment-id', 'slash-command', 'label',
   'drive-root', 'instructions', 'manifest', 'before', 'log', 'outcome', 'save-outcome', 'save-reason', 'always-comment', 'before-revision', 'skills-dir', 'since',
   'agent-outcome', 'issues', 'run-mode', 'publishing', 'slack-approval-channel', 'slack-published-channel', 'slack-manual-channel', 'secret-outcome', 'threads-token-saved', 'threads-token-days-left',
-  'item', 'repeat', 'approve-command', 'publish-command', 'republish-command', 'slack-media-max-mb'];
+  'item', 'repeat', 'approve-command', 'publish-command', 'republish-command', 'slack-media-max-mb', 'failure-context',
+  'handoff-dir', 'summary', 'slack-insights-channel'];
 
 export const envName = (name) => `SOCIAL_${name.toUpperCase().replaceAll('-', '_')}`;
 
@@ -103,7 +106,10 @@ export function prompt(ctx) {
     driveRoot: ctx['drive-root'], instructions: ctx.instructions
   });
   if (result.errors.length) throw new Error(result.errors.join('\n'));
-  return { prompt: result.prompt, instructions: result.instructions };
+  const memory = hasMemory(ctx);
+  // Platform jobs run at the same time and the memory takes one writer at a time.
+  const instructions = memory && ctx.mode === 'generate' ? `${result.instructions}\nDo not run \`social-memory.mjs experiments\`: the workflow records the new ideas after the review issue is open.` : result.instructions;
+  return { prompt: result.prompt, instructions, memory: String(memory) };
 }
 
 /**
@@ -691,14 +697,17 @@ export function runNode(args, { cwd }) {
   return { code: child.status ?? 1, stdout: child.stdout ?? '', stderr: child.stderr ?? String(child.error ?? '') };
 }
 
-/** Manifests of one platform under the batches directory written at or after `since` (ms since the epoch). */
+/**
+ * Manifests of one platform under the batches directory written, or checked by the copy guard, at or after `since` (ms
+ * since the epoch). A guard that found no manifest leaves only its report.
+ */
 export function newManifests(root, batchesDir, platform, since) {
   const dir = join(root, batchesDir, platform);
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => join(dir, entry.name, 'manifest.json'))
-    .filter((path) => existsSync(path) && statSync(path).mtimeMs >= since)
+    .filter((path) => [path, join(dirname(path), GUARD_REPORT)].some((file) => existsSync(file) && statSync(file).mtimeMs >= since))
     .sort();
 }
 
@@ -731,7 +740,38 @@ async function ensureLabel(api, repo, label) {
  * Fallback after the generate agent: each batch it wrote in this run that no open issue tracks is opened for review
  * here, but only after the copy guard and the manifest validation pass, as the agent would have done.
  */
-export async function openReview(ctx, api, log, { run = runNode, now = Date.now() } = {}) {
+export async function openReview(ctx, api, log, options = {}) {
+  const found = { reasons: [], week: '', current: '' };
+  try {
+    return await openBatches(ctx, api, log, found, options);
+  } catch (error) {
+    // Read by notify-failure through the action outputs, which are also set when the step fails.
+    if (error.status) {
+      found.reasons.push({ code: error.status === 401 ? 'github-auth' : 'github' });
+      found.week ||= found.current;
+    }
+    throw Object.assign(error, { outputs: { failures: JSON.stringify(found.reasons), week: found.week } });
+  }
+}
+
+const GATE_MESSAGES = {
+  'copy-guard-all': 'every item failed the copy guard',
+  'copy-guard-correcting': 'the agent stopped before the copy guard passed',
+  'copy-guard-error': 'the copy guard could not run'
+};
+
+// Exit 4 of `review-batch.mjs` is its copy guard gate, not the step it stopped.
+const stepMessage = (code, step, output) => `${code === 'copy-guard-stale' ? 'the copy guard gate refused the batch' : step} (${tail(output)})`;
+
+function manifestWeek(manifest) {
+  try {
+    return safeWeek(batchWeek(manifest));
+  } catch {
+    return '';
+  }
+}
+
+async function openBatches(ctx, api, log, found, { run = runNode } = {}) {
   const platform = ctx.platform;
   if (!PLATFORM_NAMES[platform]) throw new Error(`Unknown platform '${platform}'.`);
   if (!isRepoPath(ctx.profile)) throw new Error(`profile must be a relative path inside the repository, got '${ctx.profile}'.`);
@@ -750,56 +790,90 @@ export async function openReview(ctx, api, log, { run = runNode, now = Date.now(
   }
   if (!isRepoPath(batchesDir)) throw new Error(`batches_dir must be a relative path inside the repository, got '${batchesDir}'.`);
 
-  const manifests = newManifests(ctx.cwd, batchesDir, platform, since);
-  if (!manifests.length) {
-    if (ctx['agent-outcome'] !== 'success') throw new Error(`The ${platform} agent failed and wrote no batch under ${batchesDir}/${platform}; nothing to open.`);
+  const gateOf = (path) => gateReason(readText(join(dirname(path), GUARD_REPORT)));
+  const written = newManifests(ctx.cwd, batchesDir, platform, since);
+  const manifests = written.filter((path) => existsSync(path));
+  // A report without a manifest matters only when it is all the run left, and did not pass.
+  const reports = written.filter((path) => !existsSync(path));
+  const orphans = reports.filter((path) => gateOf(path));
+  const ignoreReport = (path) => log.warning(`Ignored the copy guard report of ${dirname(path).slice(ctx.cwd.length + 1)}, which has no manifest: ${gateOf(path) ? GATE_MESSAGES[gateOf(path).code] : 'it reports no failure'}.`);
+  reports.filter((path) => !orphans.includes(path)).forEach(ignoreReport);
+  if (!manifests.length && !orphans.length) {
+    if (ctx['agent-outcome'] !== 'success') {
+      found.reasons.push({ code: 'no-batch' });
+      throw new Error(`The ${platform} agent failed and wrote no batch under ${batchesDir}/${platform}; nothing to open.`);
+    }
     log.notice(`No new ${platform} batch under ${batchesDir}/${platform}; nothing to open.`);
-    return { opened: '[]', tracked: '[]' };
+    return { opened: '[]', tracked: '[]', batches: '' };
   }
 
   const opened = [];
   const tracked = [];
   const failures = [];
+  const reviewed = [];
+  const failBatch = (path, reason, message) => {
+    failures.push(`${path}: ${message}`);
+    found.reasons.push(reason);
+    found.week ||= found.current;
+  };
   for (const path of manifests) {
     const relative = path.slice(ctx.cwd.length + 1);
     let manifest;
+    const fail = (reason, message) => failBatch(relative, reason, message);
+    found.current = '';
+    // The agent's exit code does not tell a batch its copy guard refused. Older ai-skills versions write no report.
+    const gate = gateOf(path);
     try {
       manifest = JSON.parse(readFileSync(path, 'utf8'));
+      found.current = manifestWeek(manifest);
     } catch (error) {
-      failures.push(`${relative}: unreadable manifest (${error.message})`);
+      if (gate) {
+        fail(gate, GATE_MESSAGES[gate.code]);
+        continue;
+      }
+      fail({ code: 'manifest' }, `unreadable manifest (${error.message})`);
       continue;
     }
     if (manifest.platform !== platform) {
-      failures.push(`${relative}: platform is ${manifest.platform}, expected ${platform}`);
+      fail({ code: 'manifest' }, `platform is ${manifest.platform}, expected ${platform}`);
       continue;
     }
     const existing = await trackingIssue(api, ctx.repo, ctx.label, manifest);
     if (existing) {
       tracked.push(existing);
+      reviewed.push(relative);
       log.info(`${manifest.batch_id} is tracked by #${existing}.`);
+      // `upload` refuses a batch its gate did not pass, so the report is not of the copy in review.
+      if (gate) log.warning(`Ignored the copy guard report of ${manifest.batch_id}, which is already in review: ${GATE_MESSAGES[gate.code]}.`);
+      continue;
+    }
+    if (gate) {
+      fail(gate, GATE_MESSAGES[gate.code]);
       continue;
     }
     log.warning(`The ${platform} agent did not open a review issue for ${manifest.batch_id}; opening it deterministically.`);
     const guard = run([script('copy-guard', 'copy-guard.mjs'), '--manifest', relative, '--profile', ctx.profile], options);
     if (guard.code !== 0) {
-      failures.push(`${relative}: the copy guard failed (${tail(guard.stdout || guard.stderr)})`);
+      fail({ code: guardCode(guard.stdout), rules: guardRules(guard.stdout) }, `the copy guard failed (${tail(guard.stdout || guard.stderr)})`);
       continue;
     }
     const valid = run([script('social-review', 'social-manifest.mjs'), 'validate', relative, '--profile', ctx.profile], options);
     if (valid.code !== 0) {
-      failures.push(`${relative}: validation failed (${tail(valid.stderr || valid.stdout)})`);
+      fail({ code: 'validation' }, `validation failed (${tail(valid.stderr || valid.stdout)})`);
       continue;
     }
     const uploadArgs = [script('social-review', 'review-batch.mjs'), 'upload', relative, '--profile', ctx.profile];
     if (ctx['drive-root']) uploadArgs.push('--root', ctx['drive-root']);
     const upload = run(uploadArgs, options);
     if (upload.code !== 0) {
-      failures.push(`${relative}: the Drive upload failed (${tail(upload.stderr || upload.stdout)})`);
+      const code = uploadCode(upload);
+      fail({ code }, stepMessage(code, code === 'upload' ? 'the upload failed' : 'the Drive upload failed', upload.stderr || upload.stdout));
       continue;
     }
     const body = run([script('social-review', 'review-batch.mjs'), 'issue-body', relative, '--profile', ctx.profile], options);
     if (body.code !== 0) {
-      failures.push(`${relative}: the issue body failed (${tail(body.stderr)})`);
+      const code = uploadCode(body, 'issue-body');
+      fail({ code }, stepMessage(code, 'the issue body failed', body.stderr));
       continue;
     }
     await ensureLabel(api, ctx.repo, ctx.label);
@@ -812,14 +886,80 @@ export async function openReview(ctx, api, log, { run = runNode, now = Date.now(
       ? run([script('social-review', 'review-batch.mjs'), 'issue-body', relative, '--profile', ctx.profile], options)
       : recorded;
     if (final.code !== 0) {
-      failures.push(`${relative}: opened #${created.number} but could not record it in the marker (${tail(final.stderr)})`);
+      fail({ code: 'issue-body' }, `opened #${created.number} but could not record it in the marker (${tail(final.stderr)})`);
       continue;
     }
     await api.request('PATCH', `/repos/${ctx.repo}/issues/${created.number}`, { body: final.stdout });
+    reviewed.push(relative);
     log.info(`Opened #${created.number} for ${manifest.batch_id}.`);
   }
+  if (!opened.length && !tracked.length) {
+    found.current = '';
+    for (const path of orphans) {
+      const gate = gateOf(path);
+      failBatch(dirname(path).slice(ctx.cwd.length + 1), gate, GATE_MESSAGES[gate.code]);
+    }
+  } else {
+    orphans.forEach(ignoreReport);
+  }
   if (failures.length) throw new Error(`Could not open every ${platform} review issue:\n${failures.join('\n')}`);
-  return { opened: JSON.stringify(opened), tracked: JSON.stringify(tracked) };
+  return { opened: JSON.stringify(opened), tracked: JSON.stringify(tracked), batches: reviewed.filter(isRepoPath).join('\n') };
+}
+
+/**
+ * Tells the approval channel why a generate job ended without a batch to review. Never fails, so the job keeps its own
+ * result; a run cancelled before the job time limit is only logged.
+ */
+export async function notifyFailure(ctx, log, { fetch = globalThis.fetch, now = Date.now() } = {}) {
+  const values = parseContext(ctx['failure-context']);
+  const reasons = failureReasons(values, { now });
+  if (!reasons.length) {
+    log.info('The run was cancelled before the job time limit; no failure notice.');
+    return { notified: 'false' };
+  }
+  const slack = slackFor(ctx.slackToken, ctx['slack-approval-channel'], { fetch });
+  if (!slack) {
+    log.info('Slack failure notice is off: SLACK_BOT_TOKEN or the approval channel is not set.');
+    return { notified: 'false' };
+  }
+  try {
+    await slack.post(generateFailureMessage({ platform: ctx.platform, failed: values['job-status'] !== 'success', week: safeWeek(values.week) || safeWeek(ctx.start), reasons, runUrl: ctx.runUrl }));
+    return { notified: 'true' };
+  } catch (error) {
+    log.warning(`Slack failure notice failed: ${error.message}`);
+    return { notified: 'false' };
+  }
+}
+
+const WEEKLY = {
+  'competitor-watch': { name: 'Competitor watch', reasons: watchReasons, message: watchMessage },
+  results: { name: 'Results of our posts', reasons: resultsReasons, message: resultsMessage }
+};
+
+/** Sends why a weekly workflow (`mode`) failed, if it did, and its summary. Never fails, so the run keeps its result. */
+export async function notifyWeekly(ctx, log, { fetch = globalThis.fetch } = {}) {
+  if (!Object.hasOwn(WEEKLY, ctx.mode)) throw new Error(`'mode' must be ${Object.keys(WEEKLY).join(' or ')}, got '${ctx.mode}'.`);
+  const slack = slackFor(ctx.slackToken, ctx['slack-insights-channel'], { fetch });
+  if (!slack) {
+    log.info('Slack notifications are off: SLACK_BOT_TOKEN or the insights channel is not set.');
+    return { notified: 'false' };
+  }
+  const { name, reasons: reasonsOf, message } = WEEKLY[ctx.mode];
+  const values = parseContext(ctx['failure-context']);
+  const reasons = reasonsOf(values);
+  const messages = [];
+  if (reasons.length) messages.push(() => weeklyFailureMessage({ name, reasons, runUrl: ctx.runUrl }));
+  if (ctx.summary) messages.push(() => message(JSON.parse(ctx.summary), { runUrl: ctx.runUrl, registryRead: values['registry-read'] !== 'false', leftOut: /^[1-9]\d{0,3}$/.test(values['left-out'] ?? '') ? Number(values['left-out']) : 0 }));
+  let sent = 0;
+  for (const text of messages) {
+    try {
+      await slack.post(text(), { parse: 'none' });
+      sent += 1;
+    } catch (error) {
+      log.warning(`Slack ${ctx.mode} message failed: ${error.message}`);
+    }
+  }
+  return { notified: String(sent > 0) };
 }
 
 export const log = {
@@ -842,11 +982,26 @@ export async function main(env = process.env, api = null, options = {}) {
     'adjust-report': () => adjustReport(ctx, client),
     'open-review': () => openReview(ctx, client, log, options),
     'notify-review': () => notifyReview(ctx, client, log, options),
+    'notify-failure': () => notifyFailure(ctx, log, options),
+    'memory-pull': () => memoryPull(ctx, log, { run: runNode, ...options }),
+    'memory-experiments': () => memoryExperiments(ctx, log, { run: runNode, ...options }),
+    'watch-pull': () => watchPull(ctx, log, { run: runNode, ...options }),
+    'watch-collect': () => watchCollect(ctx, log),
+    'watch-restore': () => watchRestore(ctx, log),
+    'memory-write': () => memoryWrite(ctx, log, { run: runNode, ...options }),
+    'results-collect': () => resultsCollect(ctx, log, { run: runNode, ...options }),
+    'notify-weekly': () => notifyWeekly(ctx, log, options),
     'deliver-manual': () => deliverManual(ctx, log, options),
     confirm: () => confirm(ctx, log, options)
   };
   if (!commands[ctx.command]) throw new Error(`Unsupported command '${ctx.command}'. Use ${Object.keys(commands).join(', ')}.`);
-  const outputs = await commands[ctx.command]();
+  let outputs;
+  try {
+    outputs = await commands[ctx.command]();
+  } catch (error) {
+    writeOutputs(env, error.outputs ?? {});
+    throw error;
+  }
   writeOutputs(env, outputs);
   return outputs;
 }

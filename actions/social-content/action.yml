@@ -3,15 +3,16 @@ description: >-
   Deterministic steps of the social content workflows: fetch the ai-skills scripts at `skills-ref`, install the media
   tools, build the platform matrix and the agent prompt, gate /adjust and /aprove comments, find approved batches to
   publish or to confirm live, publish one approved item now or again, report publishing results, open a review issue when the generate agent did not, and
-  send the optional Slack notifications.
+  send the optional Slack notifications; for the weekly learning workflows, read and write the social memory, check
+  the files the competitor watch agent left, and collect the results of our posts.
 author: Filipe Bojikian Rissi
 
 inputs:
   command:
-    description: "`fetch-skills`, `setup-media-tools`, `matrix`, `prompt`, `gate`, `target`, `pending`, `publish`, `save-state`, `report`, `adjust-report`, `open-review`, `notify-review`, `rotate-secret`, or `secret-age`."
+    description: "`fetch-skills`, `setup-media-tools`, `matrix`, `prompt`, `gate`, `target`, `pending`, `publish`, `save-state`, `report`, `adjust-report`, `open-review`, `notify-review`, `notify-failure`, `memory-pull`, `memory-experiments`, `watch-pull`, `watch-collect`, `watch-restore`, `memory-write`, `results-collect`, `notify-weekly`, `rotate-secret`, or `secret-age`."
     required: true
   github-token:
-    description: GitHub token. `gate`, `publish`, `save-state`, `report`, `adjust-report`, `open-review`, and `notify-review` need `issues` write; `target` and `pending` need `issues` read; `rotate-secret` and `secret-age` need a GitHub App token with `secrets` write or read.
+    description: GitHub token. `gate`, `publish`, `save-state`, `report`, `adjust-report`, `open-review`, and `notify-review` need `issues` write; `target`, `pending`, and `results-collect` need `issues` read; `rotate-secret` and `secret-age` need a GitHub App token with `secrets` write or read.
     required: false
     default: ""
   skills:
@@ -31,7 +32,7 @@ inputs:
     required: false
     default: .rulesync/skills
   skills-dir:
-    description: Directory with the fetched skills (`publish`, `save-state`, `open-review`), the `skills-dir` output of `fetch-skills`.
+    description: Directory with the fetched skills (`publish`, `save-state`, `open-review`, `memory-pull`, `memory-experiments`, `watch-pull`, `memory-write`, `results-collect`), the `skills-dir` output of `fetch-skills`.
     required: false
     default: ""
   piper-tts-version:
@@ -43,15 +44,15 @@ inputs:
     required: false
     default: ""
   platform:
-    description: One platform (`prompt`, `pending`, `publish`, `open-review`).
+    description: One platform (`prompt`, `pending`, `publish`, `open-review`, `notify-failure`).
     required: false
     default: ""
   mode:
-    description: "`generate` or `adjust` (`prompt`); `adjust` also makes `gate` refuse an approved batch or one with a scheduled, published, or unknown item; `item` makes `gate` and `target` accept a closed issue and check `item` (approved batch, item rule); `approve`, `resume`, `sweep`, `confirm`, or `item` (`publish`); `confirm` also lets `target` accept a closed issue; `publish` or `approved` (`report`)."
+    description: "`generate` or `adjust` (`prompt`); `adjust` also makes `gate` refuse an approved batch or one with a scheduled, published, or unknown item; `item` makes `gate` and `target` accept a closed issue and check `item` (approved batch, item rule); `approve`, `resume`, `sweep`, `confirm`, or `item` (`publish`); `confirm` also lets `target` accept a closed issue; `publish` or `approved` (`report`); `record`, `rebuild`, or `push` (`memory-write`); `competitor-watch` or `results` (`notify-weekly`)."
     required: false
     default: ""
   start:
-    description: Optional first date of the batch, `YYYY-MM-DD` (`prompt` in generate mode).
+    description: Optional first date of the batch, `YYYY-MM-DD` (`prompt` in generate mode, `notify-failure`).
     required: false
     default: ""
   profile:
@@ -167,7 +168,7 @@ inputs:
     required: false
     default: ""
   slack-approval-channel:
-    description: Slack channel ID of the review messages (`notify-review`, and `report` to mark an approval). Empty turns them off. Needs `SLACK_BOT_TOKEN` in the step environment.
+    description: Slack channel ID of the review messages (`notify-review`, `notify-failure`, and `report` to mark an approval). Empty turns them off. Needs `SLACK_BOT_TOKEN` in the step environment.
     required: false
     default: ""
   slack-published-channel:
@@ -226,13 +227,38 @@ inputs:
     required: false
     default: ""
   since:
-    description: Epoch seconds or ISO time; only manifests written at or after it are opened (`open-review`).
+    description: Epoch seconds or ISO time; only manifests written (`open-review`), or briefs built (`watch-collect`, `watch-restore`, epoch seconds), at or after it count.
     required: false
     default: ""
   agent-outcome:
     description: Outcome of the generate agent step (`open-review`); a failure with no batch fails the step.
     required: false
     default: success
+  failure-context:
+    description: >-
+      `key=value` lines with the state of a generate job (`notify-failure`): `job-status`, `job-started` (epoch seconds),
+      `timeout-minutes`, `job-timeout-minutes`, the outcomes `settings`, `app-token`, `prompt`, `setup`, `agent`,
+      `scripts`, and `open`, `reviewed` (`true` when a review issue exists), `agent-failure` (the `failure` output of ai-harness), and the `failures` and `week` outputs of
+      `open-review` as `open-failures` and `week`. For `notify-weekly` with `mode`
+      `competitor-watch`: the job results `pull`, `watch`, and `save`, the outcomes `settings`, `setup`, and `agent`,
+      `agent-failure`, the `failures` outputs as `pull-failures`, `watch-failures`, `restore-failures`, `record-failures`,
+      `rebuild-failures`, and `push-failures`,
+      `registry-read` (the `pulled` output of `watch-pull`), `left-out` (the output of `memory-write`), `timeout-minutes`, and `job-timeout-minutes`; with
+      `results`: `collect` and `collect-failures`.
+    required: false
+    default: ""
+  handoff-dir:
+    description: Directory, outside the checkout, with files handed from one job to another. `watch-collect` writes the three JSON files of the competitor watch there and `watch-restore` checks them; `memory-experiments` reads each `manifest.json` in it.
+    required: false
+    default: ""
+  summary:
+    description: The `summary` output of `memory-write` or `results-collect` (`notify-weekly`). Empty sends no summary.
+    required: false
+    default: ""
+  slack-insights-channel:
+    description: Slack channel ID of the weekly learning messages (`notify-weekly`). Empty turns them off. Needs `SLACK_BOT_TOKEN` in the step environment.
+    required: false
+    default: ""
 
 outputs:
   skills-dir:
@@ -269,7 +295,7 @@ outputs:
     description: JSON array of the issues the generate agent opened itself (`open-review`).
     value: ${{ steps.run.outputs.tracked }}
   notified:
-    description: JSON array of the issues whose Slack review message was posted (`notify-review`).
+    description: JSON array of the issues whose Slack review message was posted (`notify-review`), or `true` or `false` (`notify-failure`, `notify-weekly`).
     value: ${{ steps.run.outputs.notified }}
   platforms:
     description: JSON array of platforms (`matrix`).
@@ -316,6 +342,33 @@ outputs:
   opened:
     description: JSON array of issues opened by the fallback (`open-review`).
     value: ${{ steps.run.outputs.opened }}
+  failures:
+    description: JSON array of the classified reasons of a failed `open-review`, `watch-pull`, `watch-collect`, `watch-restore`, `memory-write`, or `results-collect`, `[{"code", "rules"}]`; set only when it fails.
+    value: ${{ steps.run.outputs.failures }}
+  week:
+    description: Dates of the first batch a failed `open-review` could not open, empty when unknown; the ISO week of the brief (`watch-collect`).
+    value: ${{ steps.run.outputs.week }}
+  memory:
+    description: "`true` when the profile sets `social_memory` (`prompt`)."
+    value: ${{ steps.run.outputs.memory }}
+  output-dir:
+    description: "`competitor_watch.output_dir` of the profile (`watch-pull`)."
+    value: ${{ steps.run.outputs.output-dir }}
+  registry:
+    description: "`true` when `output-dir` holds a competitor registry (`watch-pull`)."
+    value: ${{ steps.run.outputs.registry }}
+  pulled:
+    description: "`true` when the social memory was read (`memory-pull`, `watch-pull`)."
+    value: ${{ steps.run.outputs.pulled }}
+  left-out:
+    description: How many warnings the checks of the saved brief gave, mostly entries left out of it (`memory-write` with `mode` `push`).
+    value: ${{ steps.run.outputs.left-out }}
+  batches:
+    description: Manifest paths of the batches in review, one per line (`open-review`).
+    value: ${{ steps.run.outputs.batches }}
+  summary:
+    description: JSON with the sanitized summary of the week (`memory-write` with `mode` `push`, from the brief it checked; `results-collect`), empty when there is none.
+    value: ${{ steps.run.outputs.summary }}
   platform:
     description: Platform of the review issue (`gate`, `target`).
     value: ${{ steps.run.outputs.platform }}
@@ -464,6 +517,7 @@ runs:
         SOCIAL_SKILLS_DIR: ${{ inputs.skills-dir }}
         SOCIAL_SINCE: ${{ inputs.since }}
         SOCIAL_AGENT_OUTCOME: ${{ inputs.agent-outcome }}
+        SOCIAL_FAILURE_CONTEXT: ${{ inputs.failure-context }}
         SOCIAL_ISSUES: ${{ inputs.issues }}
         SOCIAL_RUN_MODE: ${{ inputs.run-mode }}
         SOCIAL_PUBLISHING: ${{ inputs.publishing }}
@@ -478,6 +532,9 @@ runs:
         SOCIAL_PUBLISH_COMMAND: ${{ inputs.publish-command }}
         SOCIAL_REPUBLISH_COMMAND: ${{ inputs.republish-command }}
         SOCIAL_SLACK_MEDIA_MAX_MB: ${{ inputs.slack-media-max-mb }}
+        SOCIAL_HANDOFF_DIR: ${{ inputs.handoff-dir }}
+        SOCIAL_SUMMARY: ${{ inputs.summary }}
+        SOCIAL_SLACK_INSIGHTS_CHANNEL: ${{ inputs.slack-insights-channel }}
       run: node "$GITHUB_ACTION_PATH/main.mjs"
 
 branding:
