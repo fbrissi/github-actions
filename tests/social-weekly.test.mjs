@@ -138,6 +138,13 @@ describe('social-content-generate with a social memory', () => {
     const upload = steps[named(steps, 'Hand the reviewed batches to the memory job')];
     assert.match(upload, /continue-on-error: true/);
     assert.ok(named(steps, 'Open missing review issue') < steps.indexOf(upload));
+    // Every attempt: a second run of this job alone finds the batches of the first.
+    const pattern = /\n {10}pattern: (.+)/.exec(remember.block)[1];
+    const name = /\n {10}name: (social-content-batches-.+)/.exec(upload)[1];
+    const at = (run_id, run_attempt) => ({ github: { run_id, run_attempt }, matrix: { platform: 'x' } });
+    const found = (value) => value.startsWith(render(pattern, at('7', '2')).replace(/\*$/, ''));
+    assert.equal(found(render(name.replace('matrix.platform', 'github.platform'), { github: { run_id: '7', run_attempt: '1', platform: 'x' } })), true);
+    assert.equal(found(render(name.replace('matrix.platform', 'github.platform'), { github: { run_id: '77', run_attempt: '1', platform: 'x' } })), false);
   });
 });
 

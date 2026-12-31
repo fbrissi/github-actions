@@ -731,10 +731,11 @@ jobs:
           skills: social-content-plan
           skills-ref: ${{ inputs.skills-ref }}
 
+      # Of every attempt, so this job can run again alone; an idea already recorded is not recorded twice.
       - name: Download the reviewed batches
         uses: actions/download-artifact@v8
         with:
-          pattern: social-content-batches-${{ github.run_id }}-${{ github.run_attempt }}-*
+          pattern: social-content-batches-${{ github.run_id }}-*
           path: ${{ runner.temp }}/social-content-batches
 
       - name: Load secrets from AWS
