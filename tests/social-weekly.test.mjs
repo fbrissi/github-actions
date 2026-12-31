@@ -80,3 +80,37 @@ describe('social-competitor-watch', () => {
     for (const [name, job] of Object.entries(jobs)) for (const step of stepsOf(job)) assert.doesNotMatch(step.split(/\n {8}run: /)[1] ?? '', /\$\{\{/, name);
   });
 });
+
+describe('social-content-generate with a social memory', () => {
+  const jobs = jobsOf(readWorkflow('social-content-generate.yml'));
+  const steps = stepsOf(jobs.generate);
+
+  it('reads the memory before the agent without being able to fail the generation, and clears the keys first', () => {
+    const from = named(steps, 'Fetch memory scripts');
+    const read = named(steps, 'Read the social memory');
+    assert.ok(from < read && read < named(steps, 'Record start'));
+    assert.ok(steps[from].includes("if: ${{ steps.prompt.outputs.memory == 'true' }}"));
+    for (const step of steps.slice(from, read + 1)) {
+      assert.match(step, /continue-on-error: true\n {8}timeout-minutes: \d\n/);
+      assert.match(step, /steps\.(?:prompt\.outputs\.memory|memory-skills\.outcome)/);
+    }
+    assert.match(steps[read + 1], /name: Clear secrets from AWS\n {8}if: \$\{\{ always\(\)/);
+  });
+
+  it('records the new ideas after every platform, without the agent, as a best effort', () => {
+    const { remember, generate } = jobs;
+    const scope = (memory, result, cancelled = false) => ({ inputs: {}, vars: {}, cancelled, needs: { generate: { result, outputs: { memory } } } });
+    assert.equal(starts(remember, scope('true', 'success')), true);
+    assert.equal(starts(remember, scope('true', 'failure')), true);
+    assert.equal(starts(remember, scope('false', 'success')), false);
+    assert.equal(starts(remember, scope('', 'failure')), false);
+    assert.equal(starts(remember, scope('true', 'cancelled', true)), false);
+    assert.match(remember.block, /\n {4}continue-on-error: true\n/);
+    assert.ok(remember.block.includes(MEMORY_GROUP));
+    assert.doesNotMatch(remember.block, /ai-harness@/);
+    for (const [name, level] of Object.entries(remember.permissions)) assert.equal(generate.permissions[name], level, 'asks callers for nothing new');
+    const upload = steps[named(steps, 'Hand the reviewed batches to the memory job')];
+    assert.match(upload, /continue-on-error: true/);
+    assert.ok(named(steps, 'Open missing review issue') < steps.indexOf(upload));
+  });
+});

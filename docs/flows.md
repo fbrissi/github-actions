@@ -303,6 +303,8 @@ Details: [Suggestion and branch update command](workflows/branch-update.md#sugge
 flowchart LR
   cron["Weekly schedule"] --> gen["social-content-generate.yml<br/>one job per platform"]
   watch["social-competitor-watch.yml<br/>weekly, before the generation"] --> memory[("Social memory<br/>in Drive")]
+  memory -. "brief and learnings" .-> gen
+  gen -. "new ideas" .-> memory
   gen --> issue{"Review issue<br/>marketing-content label,<br/>batch header and manifest"}
   issue -->|"/adjust id: change"| adj["social-content-adjust.yml<br/>platform agent, new revision"]
   adj --> issue

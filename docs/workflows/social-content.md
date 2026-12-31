@@ -133,6 +133,20 @@ or `CLAUDE_CODE_OAUTH_TOKEN` for `claude`, `OPEN_AI_TOKEN` for an `openai/` Open
 `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_API_KEY` (public music folder), `AZURE_SPEECH_KEY` (when the profile narrates with
 the `azure` TTS engine; Piper needs no key), `SLACK_BOT_TOKEN` ([Slack](#slack)), and `AGENT_APP_PRIVATE_KEY`.
 
+### Social memory
+
+When the profile sets `social_memory` (a Drive folder of the ai-skills scripts), a generation also uses it. Callers need
+no new permission, input, or secret:
+
+- Before the agent, a step downloads the last competitive brief and the learnings to where the planner reads them. With
+  no `social_memory`, a `skills-ref` without the command, or a failed read, the agent plans without them; the generation
+  never fails because of it.
+- After every platform, the job `Record New Ideas` records the new ideas of the batches in review. The platform jobs
+  run at the same time and the memory takes one writer at a time, so they only hand over their manifests (artifacts
+  kept one day). A failure there is a warning and never changes the result of the generation.
+
+The memory is written by the weekly workflows below; [Weekly order](#weekly-order) says when to run each.
+
 ## Competitor watch
 
 `social-competitor-watch.yml` runs the `social-competitor-watch` agent once a week and saves what it learned to the
