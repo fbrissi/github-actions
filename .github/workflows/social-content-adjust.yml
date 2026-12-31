@@ -452,13 +452,25 @@ jobs:
             .cache/video-shorts
           key: ${{ steps.media-cache.outputs.cache-primary-key }}
 
+      # App tokens expire after one hour, which the agent can outlast. If this one cannot be created, the first is tried.
+      - name: Renew GitHub App token
+        id: review-token
+        if: ${{ !cancelled() && steps.gate.outputs.allowed == 'true' && steps.settings.outputs.app == 'true' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.agent-client-id || vars.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: write
+
       - name: Report adjust
         id: adjust-report
         if: ${{ !cancelled() && steps.gate.outputs.allowed == 'true' }}
         uses: fbrissi/github-actions/actions/social-content@v4
         with:
           command: adjust-report
-          github-token: ${{ steps.app-token.outputs.token || github.token }}
+          github-token: ${{ steps.review-token.outputs.token || steps.app-token.outputs.token || github.token }}
           issue: ${{ github.event.issue.number }}
           before-revision: ${{ steps.gate.outputs.revision }}
           outcome: ${{ steps.agent.outcome || 'failure' }}
@@ -490,7 +502,7 @@ jobs:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN || env.SLACK_BOT_TOKEN }}
         with:
           command: notify-review
-          github-token: ${{ steps.app-token.outputs.token || github.token }}
+          github-token: ${{ steps.review-token.outputs.token || steps.app-token.outputs.token || github.token }}
           issue: ${{ github.event.issue.number }}
           profile: ${{ inputs.profile }}
           slack-approval-channel: ${{ inputs.slack-approval-channel || vars.SLACK_APPROVAL_CHANNEL }}

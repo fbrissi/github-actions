@@ -550,8 +550,8 @@ The week is the dates of the batch that could not be opened, else `start`; witho
 week". The reasons are fixed sentences: AWS Secrets Manager, the settings check, the App token, the prompt inputs, or the
 preparation failed; the agent reached `timeout-minutes` or the Claude plan limit, or ended with an error; no batch was
 written; the copy guard rejected the batch or every item, or the agent stopped while correcting them (with up to five
-rule ids); validation failed; Drive refused its
-credentials or the upload failed; GitHub answered 401 (an expired token) or another error; or the job reached
+rule ids); the copy guard could not run, or left no valid check for the current copy; validation failed; the Drive credentials are
+missing or refused, or the upload failed; GitHub answered 401 (an expired token) or another error; or the job reached
 `job-timeout-minutes`. No log, error message, or agent text is sent, and a notice that cannot be sent never changes the
 result of the job.
 
@@ -577,5 +577,5 @@ downloaded from Drive (natively scheduled items confirmed live by the check carr
 All three workflows need `contents: read` and `issues: write` on the caller job. With a GitHub App
 (`agent-client-id` and `AGENT_APP_PRIVATE_KEY`, `Contents` read and `Issues` read and write) the comments and issues
 come from the App; without one, `GITHUB_TOKEN` writes them, whose comments trigger no further workflows. An App
-token lasts one hour, so Generate creates a second one after the agent, to open a review issue the agent could not and
-to send the review message; the agent itself keeps the first.
+token lasts one hour, so Generate and Adjust create a second one after the agent: Generate to open a review issue the
+agent could not, Adjust to report the result, and both to send the review message. The agent itself keeps the first.
