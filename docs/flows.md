@@ -302,6 +302,7 @@ Details: [Suggestion and branch update command](workflows/branch-update.md#sugge
 ```mermaid
 flowchart LR
   cron["Weekly schedule"] --> gen["social-content-generate.yml<br/>one job per platform"]
+  watch["social-competitor-watch.yml<br/>weekly, before the generation"] --> memory[("Social memory<br/>in Drive")]
   gen --> issue{"Review issue<br/>marketing-content label,<br/>batch header and manifest"}
   issue -->|"/adjust id: change"| adj["social-content-adjust.yml<br/>platform agent, new revision"]
   adj --> issue
@@ -316,7 +317,7 @@ flowchart LR
 
 The review issue body is the batch's durable state; adjust and approve runs of one issue share a concurrency group, and
 an approved or partly published batch can no longer be adjusted. Optional Slack messages follow the flow (review,
-published, and manual channels), and X runs save the rotated refresh token through a secrets-only GitHub App, or to its own AWS secret with `x-token-secret-id`. Details: [Social Content](workflows/social-content.md).
+published, and manual channels), and X runs save the rotated refresh token through a secrets-only GitHub App, or to its own AWS secret with `x-token-secret-id`. With `social_memory` in the profile, the generation plans with what the weekly competitor watch learned. Details: [Social Content](workflows/social-content.md).
 
 ## Release
 

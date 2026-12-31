@@ -1,8 +1,8 @@
 # social-content
 
 Deterministic steps of the social content workflows, with no AI involved. The reusable workflows
-[`social-content-generate.yml`](../../docs/workflows/social-content.md), `social-content-adjust.yml`, and
-`social-content-publish.yml` run it; call it directly only to build your own variant of them. The batch contract
+[`social-content-generate.yml`](../../docs/workflows/social-content.md), `social-content-adjust.yml`,
+`social-content-publish.yml`, and `social-competitor-watch.yml` run it; call it directly only to build your own variant of them. The batch contract
 (manifest, issue markers, state) belongs to the `fbrissi/ai-skills` social skills (`docs/social-content.md` there).
 
 | Command | Used by | What it does |
@@ -23,6 +23,13 @@ Deterministic steps of the social content workflows, with no AI involved. The re
 | `notify-review` | generate, adjust | Opt-in (`SLACK_BOT_TOKEN` and `slack-approval-channel`): for each issue in `issues` (or `issue`), posts the review message (platform, batch week, revision, captions, how many `failed_items` were left out, issue and Drive links, commands) with the items' images and videos (each item's media, else its `thumbnail`, from `<batches_dir>/<platform>/<batch_id>/`) in the message itself, and comments a hidden `social-content:slack-review` marker (channel, `ts`, attached file ids, items too large) on the issue. Media: `chat.postMessage`, then private uploads (`files.getUploadURLExternal` and `files.completeUploadExternal` without a channel), then `chat.update` with `file_ids` attaches up to 10 to the message, which stays the bot's own message so the approval can edit it; more files, or all when the attach fails (the private copies are deleted with `files.delete`), go to its thread. A file over `slack-media-max-mb` (default 50) is not uploaded: the message names its item with its Drive link. Scopes: `chat:write` and `files:write`. Slack errors only warn. Output `notified`. |
 | `open-review` | generate | Fallback after the agent: for each manifest under `<batches_dir>/<platform>/` written since `since` that no open issue tracks (by `review.issue_number` or by the header), runs the copy guard and validation, uploads to Drive, creates the label when missing, opens `<Platform>: <date> (<n> items)` with `label`, records it with `set-issue`, and rewrites the body. A batch that fails the guard or validation is never opened. When the batch has a `copy-guard.json` (`social-copy-guard-report/v1`) with `status` `failed` or `correcting`, or an `error`, it is not opened either and the command fails, whatever the agent outcome; without the file, or with `passed`, nothing changes. With no batch, it fails only when the agent failed. A failure also sets the outputs `failures` (JSON array of `{code, rules}`) and `week`. |
 | `notify-failure` | generate | Opt-in (`SLACK_BOT_TOKEN` and `slack-approval-channel`): posts why a generate job failed or opened no review issue, from the outcomes and codes in `failure-context`: the platform, the week, up to three fixed sentences (`failure.mjs`), and the run link. Copy guard rejections name up to five rule ids; no log, error message, or agent text is sent. A run cancelled before `job-timeout-minutes` is only logged. Slack errors only warn. Output `notified`. |
+| `memory-pull` | generate | Before the agent, when the profile sets `social_memory`: `social-memory.mjs pull --only brief,learnings`. Never fails. Output `pulled`. |
+| `memory-experiments` | generate | After the review issues: `social-memory.mjs experiments` for each `manifest.json` in `handoff-dir`. Only warns. |
+| `watch-pull` | competitor watch | `social-memory.mjs pull --only registry`. Fails when the run could never be saved (no `social_memory`, an invalid profile, an older skills version, refused Drive credentials); any other failed read is a warning with `pulled=false`. Outputs `output-dir`, `registry`, `pulled`. |
+| `watch-collect` | competitor watch | In the agent's job: copies `latest.json`, `latest-memory.json`, and `competitors.json` of this run (`since`) to `handoff-dir`, after checking type, size (5 MB each), and shape. |
+| `watch-restore` | competitor watch | In a job without the agent: makes the same checks on `handoff-dir`, copies the three files into a fresh checkout, and builds the sanitized `summary`. |
+| `memory-write` | competitor watch | One write, `mode`: `record`, `rebuild`, or `push`. A write that did not happen fails with a classified code in `failures`. |
+| `notify-weekly` | competitor watch | Opt-in (`SLACK_BOT_TOKEN` and `slack-insights-channel`): posts why the run failed, from the results and codes in `failure-context`, and the `summary`. A Slack error is only a warning. |
 
 ## Usage
 
@@ -40,7 +47,7 @@ Deterministic steps of the social content workflows, with no AI involved. The re
 
 `gate`, `publish`, `save-state`, `report`, `adjust-report`, and `open-review` need a token with `issues` write;
 `target` and `pending` need `issues` read. The collaborator permission endpoint needs only `metadata` read, which every
-token has. `publish` and `open-review` read the Drive, Facebook, Instagram, R2, YouTube, LinkedIn, X (`X_CLIENT_ID`, `X_CLIENT_SECRET`,
+token has. The `memory-*` commands and `watch-pull` read the three Drive variables. `publish` and `open-review` read the Drive, Facebook, Instagram, R2, YouTube, LinkedIn, X (`X_CLIENT_ID`, `X_CLIENT_SECRET`,
 `X_REFRESH_TOKEN`), Threads (`THREADS_ACCESS_TOKEN`, `THREADS_USER_ID`), and Slack (`SLACK_BOT_TOKEN`) variables listed in the
 [root README](../../docs/workflows/social-content.md) from the step environment; empty optional values are unset so the
 publishers use their defaults. Every script needs Node.js 22 or newer (installed when missing).

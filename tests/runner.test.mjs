@@ -33,6 +33,7 @@ const STAGE_RUNNERS = {
   'branch-update.yml': { '*': 'vars.CI_RUNNER_BRANCH_UPDATE' },
   'social-content-generate.yml': { '*': 'vars.CI_RUNNER_SOCIAL_CONTENT_GENERATE' },
   'social-content-adjust.yml': { '*': 'vars.CI_RUNNER_SOCIAL_CONTENT_ADJUST' },
+  'social-competitor-watch.yml': { '*': 'vars.CI_RUNNER_SOCIAL_COMPETITOR_WATCH' },
   'ai-task.yml': { task: TASK_VARIABLE, 'follow-up': TASK_VARIABLE },
 };
 

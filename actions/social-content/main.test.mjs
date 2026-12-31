@@ -516,7 +516,7 @@ describe('openReview', () => {
     ]);
     const { run, calls } = fakeRun();
     const result = await openReview(baseCtx(root), api, silent, { run });
-    assert.deepEqual(result, { opened: '[21]', tracked: '[]' });
+    assert.deepEqual(result, { opened: '[21]', tracked: '[]', batches: 'out/batches/youtube/2026-12-01-youtube/manifest.json' });
     const scripts = calls.map((args) => `${args[0].split('/').at(-1)} ${args[1]}`);
     assert.deepEqual(scripts, ['social-manifest.mjs config', 'copy-guard.mjs --manifest', 'social-manifest.mjs validate', 'review-batch.mjs upload', 'review-batch.mjs issue-body', 'review-batch.mjs set-issue', 'review-batch.mjs issue-body']);
     assert.deepEqual(calls[3].slice(-2), ['--root', 'Brand']);
@@ -531,7 +531,7 @@ describe('openReview', () => {
     write('youtube', '2026-12-01-youtube', { ...manifest, review: { issue_number: 30, revision: 1 } });
     const api = fakeApi([['GET', /\/issues\/30$/, { number: 30, state: 'open', body: header('youtube', '2026-12-01-youtube') }]]);
     const { run, calls } = fakeRun();
-    assert.deepEqual(await openReview(baseCtx(root), api, silent, { run }), { opened: '[]', tracked: '[30]' });
+    assert.deepEqual(await openReview(baseCtx(root), api, silent, { run }), { opened: '[]', tracked: '[30]', batches: 'out/batches/youtube/2026-12-01-youtube/manifest.json' });
     assert.equal(calls.length, 1);
   });
 
@@ -539,7 +539,7 @@ describe('openReview', () => {
     const { root, write } = workspace();
     write('youtube', '2026-12-01-youtube', manifest);
     const api = fakeApi([['GET', /\/issues\?state=open/, [{ number: 31, state: 'open', body: header('youtube', '2026-12-01-youtube') }]]]);
-    assert.deepEqual(await openReview(baseCtx(root), api, silent, { run: fakeRun().run }), { opened: '[]', tracked: '[31]' });
+    assert.deepEqual(await openReview(baseCtx(root), api, silent, { run: fakeRun().run }), { opened: '[]', tracked: '[31]', batches: 'out/batches/youtube/2026-12-01-youtube/manifest.json' });
   });
 
   it('opens one issue after the agent could not, and none when it runs again or the agent opened one unrecorded', async () => {
@@ -557,8 +557,8 @@ describe('openReview', () => {
     ]);
     const { run } = fakeRun({ 'review-batch.mjs issue-body': () => ({ code: 0, stdout: header('youtube', '2026-12-01-youtube'), stderr: '' }) });
     const ctx = baseCtx(root, { 'agent-outcome': 'failure' });
-    assert.deepEqual(await openReview(ctx, api, silent, { run }), { opened: '[21]', tracked: '[]' });
-    assert.deepEqual(await openReview(ctx, api, silent, { run }), { opened: '[]', tracked: '[21]' });
+    assert.deepEqual(await openReview(ctx, api, silent, { run }), { opened: '[21]', tracked: '[]', batches: 'out/batches/youtube/2026-12-01-youtube/manifest.json' });
+    assert.deepEqual(await openReview(ctx, api, silent, { run }), { opened: '[]', tracked: '[21]', batches: 'out/batches/youtube/2026-12-01-youtube/manifest.json' });
     assert.equal(issues.length, 1);
   });
 
@@ -574,7 +574,7 @@ describe('openReview', () => {
   it('fails when the agent failed and left no batch, and only notes it otherwise', async () => {
     const { root } = workspace();
     await assert.rejects(openReview(baseCtx(root, { 'agent-outcome': 'failure' }), fakeApi([]), silent, { run: fakeRun().run }), /agent failed and wrote no batch/);
-    assert.deepEqual(await openReview(baseCtx(root), fakeApi([]), silent, { run: fakeRun().run }), { opened: '[]', tracked: '[]' });
+    assert.deepEqual(await openReview(baseCtx(root), fakeApi([]), silent, { run: fakeRun().run }), { opened: '[]', tracked: '[]', batches: '' });
   });
 
   it('classifies each failure in its outputs, without the script output', async () => {
@@ -630,10 +630,10 @@ describe('openReview', () => {
       assert.match(result.outputs.week, /^2026-1/);
       assert.equal(api.calls.some((call) => call.method !== 'GET'), false);
       const reviewed = await open(status, [{ number: 31, state: 'open', body: header('youtube', '2026-12-01-youtube') }]);
-      assert.deepEqual(reviewed.result, { opened: '[]', tracked: '[31]' });
+      assert.deepEqual(reviewed.result, { opened: '[]', tracked: '[31]', batches: 'out/batches/youtube/2026-12-01-youtube/manifest.json' });
       assert.match(reviewed.warnings.join('\n'), /Ignored the copy guard report of 2026-12-01-youtube, which is already in review/);
     }
-    assert.deepEqual((await open('passed')).result, { opened: '[21]', tracked: '[]' });
+    assert.deepEqual((await open('passed')).result, { opened: '[21]', tracked: '[]', batches: 'out/batches/youtube/2026-12-01-youtube/manifest.json' });
   });
 
   it('reads the report of a guard that could not read the manifest, also when the manifest is missing', async () => {
@@ -662,10 +662,10 @@ describe('openReview', () => {
       return openReview(baseCtx(root, extra), api, silent, { run: fakeRun().run }).catch((error) => JSON.parse(error.outputs.failures).map(({ code }) => code));
     };
     assert.deepEqual(await open('correcting'), ['copy-guard-correcting']);
-    assert.deepEqual(await open('passed'), { opened: '[]', tracked: '[]' });
+    assert.deepEqual(await open('passed'), { opened: '[]', tracked: '[]', batches: '' });
     assert.deepEqual(await open('passed', { extra: { 'agent-outcome': 'failure' } }), ['no-batch']);
-    assert.deepEqual(await open('correcting', { issues: [] }), { opened: '[21]', tracked: '[]' });
-    assert.deepEqual(await open('failed', { issues: [{ number: 31, state: 'open', body: header('youtube', '2026-12-01-youtube') }] }), { opened: '[]', tracked: '[31]' });
+    assert.deepEqual(await open('correcting', { issues: [] }), { opened: '[21]', tracked: '[]', batches: 'out/batches/youtube/2026-12-01-youtube/manifest.json' });
+    assert.deepEqual(await open('failed', { issues: [{ number: 31, state: 'open', body: header('youtube', '2026-12-01-youtube') }] }), { opened: '[]', tracked: '[31]', batches: 'out/batches/youtube/2026-12-01-youtube/manifest.json' });
   });
 
   it('names the copy guard gate, not the upload, when the gate refused the batch', async () => {

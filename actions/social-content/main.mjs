@@ -32,13 +32,15 @@ import {
   runRepeats,
   summarize
 } from './social-content.mjs';
-import { GUARD_REPORT, failureReasons, gateReason, guardCode, guardRules, parseContext, safeWeek, uploadCode } from './failure.mjs';
-import { batchWeek, eventMessage, findReviewMarker, generateFailureMessage, manualMessage, reauthorizeMessage, reviewMarker, reviewMessage, runFailureMessage, slackFor, tokenExpiryMessage, tokenNotSavedMessage, transitions } from './slack.mjs';
+import { GUARD_REPORT, failureReasons, gateReason, guardCode, guardRules, parseContext, safeWeek, uploadCode, watchReasons } from './failure.mjs';
+import { batchWeek, eventMessage, findReviewMarker, generateFailureMessage, manualMessage, reauthorizeMessage, reviewMarker, reviewMessage, runFailureMessage, slackFor, tokenExpiryMessage, tokenNotSavedMessage, transitions, watchMessage, weeklyFailureMessage } from './slack.mjs';
+import { hasMemory, memoryExperiments, memoryPull, memoryWrite, watchCollect, watchPull, watchRestore } from './weekly.mjs';
 
 const NAMES = ['command', 'platforms', 'platform', 'mode', 'start', 'profile', 'issue', 'comment-id', 'slash-command', 'label',
   'drive-root', 'instructions', 'manifest', 'before', 'log', 'outcome', 'save-outcome', 'save-reason', 'always-comment', 'before-revision', 'skills-dir', 'since',
   'agent-outcome', 'issues', 'run-mode', 'publishing', 'slack-approval-channel', 'slack-published-channel', 'slack-manual-channel', 'secret-outcome', 'threads-token-saved', 'threads-token-days-left',
-  'item', 'repeat', 'approve-command', 'publish-command', 'republish-command', 'slack-media-max-mb', 'failure-context'];
+  'item', 'repeat', 'approve-command', 'publish-command', 'republish-command', 'slack-media-max-mb', 'failure-context',
+  'handoff-dir', 'summary', 'slack-insights-channel'];
 
 export const envName = (name) => `SOCIAL_${name.toUpperCase().replaceAll('-', '_')}`;
 
@@ -104,7 +106,10 @@ export function prompt(ctx) {
     driveRoot: ctx['drive-root'], instructions: ctx.instructions
   });
   if (result.errors.length) throw new Error(result.errors.join('\n'));
-  return { prompt: result.prompt, instructions: result.instructions };
+  const memory = hasMemory(ctx);
+  // Platform jobs run at the same time and the memory takes one writer at a time.
+  const instructions = memory && ctx.mode === 'generate' ? `${result.instructions}\nDo not run \`social-memory.mjs experiments\`: the workflow records the new ideas after the review issue is open.` : result.instructions;
+  return { prompt: result.prompt, instructions, memory: String(memory) };
 }
 
 /**
@@ -796,12 +801,13 @@ async function openBatches(ctx, api, log, found, { run = runNode } = {}) {
       throw new Error(`The ${platform} agent failed and wrote no batch under ${batchesDir}/${platform}; nothing to open.`);
     }
     log.notice(`No new ${platform} batch under ${batchesDir}/${platform}; nothing to open.`);
-    return { opened: '[]', tracked: '[]' };
+    return { opened: '[]', tracked: '[]', batches: '' };
   }
 
   const opened = [];
   const tracked = [];
   const failures = [];
+  const reviewed = [];
   const failBatch = (path, reason, message) => {
     failures.push(`${path}: ${message}`);
     found.reasons.push(reason);
@@ -832,6 +838,7 @@ async function openBatches(ctx, api, log, found, { run = runNode } = {}) {
     const existing = await trackingIssue(api, ctx.repo, ctx.label, manifest);
     if (existing) {
       tracked.push(existing);
+      reviewed.push(relative);
       log.info(`${manifest.batch_id} is tracked by #${existing}.`);
       // `upload` refuses a batch its gate did not pass, so the report is not of the copy in review.
       if (gate) log.warning(`Ignored the copy guard report of ${manifest.batch_id}, which is already in review: ${GATE_MESSAGES[gate.code]}.`);
@@ -880,6 +887,7 @@ async function openBatches(ctx, api, log, found, { run = runNode } = {}) {
       continue;
     }
     await api.request('PATCH', `/repos/${ctx.repo}/issues/${created.number}`, { body: final.stdout });
+    reviewed.push(relative);
     log.info(`Opened #${created.number} for ${manifest.batch_id}.`);
   }
   if (!opened.length && !tracked.length) {
@@ -890,7 +898,7 @@ async function openBatches(ctx, api, log, found, { run = runNode } = {}) {
     }
   }
   if (failures.length) throw new Error(`Could not open every ${platform} review issue:\n${failures.join('\n')}`);
-  return { opened: JSON.stringify(opened), tracked: JSON.stringify(tracked) };
+  return { opened: JSON.stringify(opened), tracked: JSON.stringify(tracked), batches: reviewed.filter(isRepoPath).join('\n') };
 }
 
 /**
@@ -918,6 +926,36 @@ export async function notifyFailure(ctx, log, { fetch = globalThis.fetch, now = 
   }
 }
 
+const WEEKLY = {
+  'competitor-watch': { name: 'Competitor watch', reasons: watchReasons, message: watchMessage }
+};
+
+/** Sends why a weekly workflow (`mode`) failed, if it did, and its summary. Never fails, so the run keeps its result. */
+export async function notifyWeekly(ctx, log, { fetch = globalThis.fetch } = {}) {
+  if (!Object.hasOwn(WEEKLY, ctx.mode)) throw new Error(`'mode' must be ${Object.keys(WEEKLY).join(' or ')}, got '${ctx.mode}'.`);
+  const slack = slackFor(ctx.slackToken, ctx['slack-insights-channel'], { fetch });
+  if (!slack) {
+    log.info('Slack notifications are off: SLACK_BOT_TOKEN or the insights channel is not set.');
+    return { notified: 'false' };
+  }
+  const { name, reasons: reasonsOf, message } = WEEKLY[ctx.mode];
+  const values = parseContext(ctx['failure-context']);
+  const reasons = reasonsOf(values);
+  const messages = [];
+  if (reasons.length) messages.push(() => weeklyFailureMessage({ name, reasons, runUrl: ctx.runUrl }));
+  if (ctx.summary) messages.push(() => message(JSON.parse(ctx.summary), { runUrl: ctx.runUrl, registryRead: values['registry-read'] !== 'false' }));
+  let sent = 0;
+  for (const text of messages) {
+    try {
+      await slack.post(text(), { parse: 'none' });
+      sent += 1;
+    } catch (error) {
+      log.warning(`Slack ${ctx.mode} message failed: ${error.message}`);
+    }
+  }
+  return { notified: String(sent > 0) };
+}
+
 export const log = {
   info: (message) => console.log(message),
   notice: (message) => console.log(`::notice::${String(message).replace(/\r?\n/g, ' ')}`),
@@ -939,6 +977,13 @@ export async function main(env = process.env, api = null, options = {}) {
     'open-review': () => openReview(ctx, client, log, options),
     'notify-review': () => notifyReview(ctx, client, log, options),
     'notify-failure': () => notifyFailure(ctx, log, options),
+    'memory-pull': () => memoryPull(ctx, log, { run: runNode, ...options }),
+    'memory-experiments': () => memoryExperiments(ctx, log, { run: runNode, ...options }),
+    'watch-pull': () => watchPull(ctx, log, { run: runNode, ...options }),
+    'watch-collect': () => watchCollect(ctx, log),
+    'watch-restore': () => watchRestore(ctx, log),
+    'memory-write': () => memoryWrite(ctx, log, { run: runNode, ...options }),
+    'notify-weekly': () => notifyWeekly(ctx, log, options),
     'deliver-manual': () => deliverManual(ctx, log, options),
     confirm: () => confirm(ctx, log, options)
   };

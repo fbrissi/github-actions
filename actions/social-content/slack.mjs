@@ -36,8 +36,9 @@ export function createSlack({ token, channel, fetch = globalThis.fetch, api = AP
 
   return {
     channel,
-    async post(text, { threadTs } = {}) {
-      const data = await call('chat.postMessage', { channel, text, thread_ts: threadTs, unfurl_links: false, unfurl_media: false });
+    /** With `parse: 'none'`, Slack links nothing by itself: only the links the message writes. */
+    async post(text, { threadTs, parse } = {}) {
+      const data = await call('chat.postMessage', { channel, text, thread_ts: threadTs, parse, unfurl_links: false, unfurl_media: false });
       return { channel: data.channel ?? channel, ts: data.ts };
     },
     /** Edits a message of the bot; `fileIds` (uploaded with `share: false`) are attached to the message itself. */
@@ -269,6 +270,46 @@ export function runFailureMessage({ platform, issueUrl, issueNumber, runUrl = ''
 export function generateFailureMessage({ platform, failed = true, week = '', reasons, runUrl = '' }) {
   const when = week ? `for the week of ${escape(week)}` : 'for the next week (no start date set)';
   const lines = [`*${escape(nameOf(platform))}: ${failed ? 'content generation failed' : 'no review issue opened'}* ${when}.`, ...reasons.map((reason) => `• ${escape(reason)}`)];
+  if (runUrl) lines.push(link(runUrl, 'Workflow run'));
+  return lines.join('\n');
+}
+
+/** Insights-channel notice of a weekly run that failed. `reasons` are the fixed sentences of failure.mjs. */
+export function weeklyFailureMessage({ name, reasons, runUrl = '' }) {
+  const lines = [`*${escape(name)} failed*`, ...reasons.map((reason) => `• ${escape(reason)}`)];
+  if (runUrl) lines.push(link(runUrl, 'Workflow run'));
+  return lines.join('\n');
+}
+
+const SOURCE_NAMES = {
+  meta_ads: ['Meta Ad Library', 'META_AD_LIBRARY_TOKEN'],
+  instagram: ['Instagram', 'INSTAGRAM_DISCOVERY_TOKEN'],
+  youtube: ['YouTube', 'YOUTUBE_API_KEY'],
+  x: ['X', 'X_BEARER_TOKEN'],
+  threads: ['Threads', 'needs the publishing token, never given to this workflow']
+};
+
+const count = (number, one, many) => `${number} ${number === 1 ? one : many}`;
+
+/** Insights-channel summary of a competitor watch, from `watchSummary` of weekly.mjs. */
+export function watchMessage(summary, { runUrl = '', registryRead = true } = {}) {
+  const { followed, added, patterns } = summary;
+  const more = ({ count: total, names }) => `${names.map(escape).join(', ')}${total > names.length ? ` and ${total - names.length} more` : ''}`;
+  const known = (sources) => sources.filter((name) => Object.hasOwn(SOURCE_NAMES, name)).map((name) => SOURCE_NAMES[name]);
+  const lines = [`*Competitor watch ${escape(summary.week)}*: ${count(summary.items, 'piece', 'pieces')} from ${count(followed.count, 'competitor', 'competitors')}.`];
+  if (followed.count) lines.push(`Followed: ${more(followed)}`);
+  // Without the saved list every competitor looks new.
+  lines.push(registryRead ? `New: ${added.count ? more(added) : 'none'}` : 'The saved competitor list could not be read: the discoveries of this run are not saved, and the next run recovers.');
+  if (patterns.length) {
+    const result = ({ lift, small }) => (lift === null ? '' : ` (${Math.round(lift * 10) / 10}x the usual result${small ? ', small sample' : ''})`);
+    lines.push('Best patterns of the week:', ...patterns.map((pattern) => `• ${escape(pattern.text)}${result(pattern)}`));
+  } else {
+    lines.push('No pattern above the usual results this week.');
+  }
+  const skipped = known(summary.skipped);
+  if (skipped.length) lines.push(`Skipped, no key: ${skipped.map(([name, key]) => `${name} (${key})`).join(', ')}`);
+  const failed = known(summary.failed);
+  if (failed.length) lines.push(`With errors: ${failed.map(([name]) => name).join(', ')}`);
   if (runUrl) lines.push(link(runUrl, 'Workflow run'));
   return lines.join('\n');
 }

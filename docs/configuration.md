@@ -44,13 +44,13 @@ The AI workflows (`code-review.yml`, `qa.yml`, `pr-fix.yml`, `merge-decision.yml
 | `JIRA_BASE_URL` | `ai-task.yml` | Jira base URL. |
 | `SENTRY_ORG`, `SENTRY_BASE_URL` | `ai-task.yml` | Sentry organization and base URL for the issue tasks. |
 | `GOOGLE_DRIVE_CLIENT_ID` | social content workflows | Google OAuth client ID of the Drive app. |
-| `FACEBOOK_PAGE_ID`, `FACEBOOK_GRAPH_VERSION`, `INSTAGRAM_USER_ID` | `social-content-publish.yml` | Facebook Page, Graph API version, Instagram account. |
+| `FACEBOOK_PAGE_ID`, `FACEBOOK_GRAPH_VERSION`, `INSTAGRAM_USER_ID` | `social-content-publish.yml`; the last two also `social-competitor-watch.yml` | Facebook Page, Graph API version, Instagram account. |
 | `YOUTUBE_CLIENT_ID`, `YOUTUBE_DAILY_UPLOAD_LIMIT` | `social-content-publish.yml` | YouTube OAuth client ID and upload limit. |
 | `R2_ACCOUNT_ID`, `R2_ENDPOINT`, `R2_BUCKET`, `R2_PUBLIC_BASE_URL` | `social-content-publish.yml` | Public bucket of the Instagram media, when not kept as secrets. |
 | `LINKEDIN_ORGANIZATION_ID`, `LINKEDIN_CLIENT_ID`, `LINKEDIN_API_VERSION`, `LINKEDIN_DAILY_CALLS` | `social-content-publish.yml` | LinkedIn Page, app client ID, API version, and daily call budget. |
 | `THREADS_USER_ID` | `social-content-publish.yml` | Threads user ID of the publishing account, when not kept as a secret. |
 | `SECRETS_APP_CLIENT_ID` | `social-content-publish.yml` | Client ID of the GitHub App with only Secrets read and write, which saves the rotated `X_REFRESH_TOKEN`. |
-| `SLACK_APPROVAL_CHANNEL`, `SLACK_PUBLISHED_CHANNEL`, `SLACK_MANUAL_CHANNEL` | social content workflows | Slack channel IDs of the optional notifications (with the `SLACK_BOT_TOKEN` secret). |
+| `SLACK_APPROVAL_CHANNEL`, `SLACK_PUBLISHED_CHANNEL`, `SLACK_MANUAL_CHANNEL`, `SLACK_INSIGHTS_CHANNEL` | social content workflows | Slack channel IDs of the optional notifications (with the `SLACK_BOT_TOKEN` secret). |
 
 ### Model per stage
 
@@ -75,6 +75,7 @@ falls back to the generic one, so nothing changes until a stage variable is set.
 | Complement | `ai-complement.yml` | `COMPLEMENT` |
 | Branch update safety review | `branch-update.yml` (also through `branch-update-command.yml`) | `BRANCH_UPDATE` |
 | Social content | `social-content-generate.yml`, `social-content-adjust.yml` | `SOCIAL_CONTENT_GENERATE`, `SOCIAL_CONTENT_ADJUST` |
+| Competitor watch | `social-competitor-watch.yml` | `SOCIAL_COMPETITOR_WATCH` |
 
 For example `CLAUDE_MODEL_MERGE_DECISION=claude-haiku-5-5` with `CLAUDE_MODEL=claude-opus-5-5` runs only the merge
 decision on Haiku. Callers that pass `claude-model: ${{ vars.CLAUDE_MODEL }}` explicitly bypass the stage variables;
@@ -124,6 +125,7 @@ keeps passing GitHub secrets; GitHub refuses to start the run otherwise. The
 | `terraform.yml` | `actions: read`, `checks: read`, `contents: read`, `id-token: write`, `pull-requests: write`, `statuses: write` |
 | `terraform-permissions.yml` | `contents: read`, `id-token: write` |
 | `social-content-generate.yml`, `social-content-adjust.yml`, `social-content-publish.yml` | `contents: read`, `id-token: write`, `issues: write` |
+| `social-competitor-watch.yml` | `contents: read`, `id-token: write` |
 
 ## Secrets from AWS Secrets Manager
 
@@ -237,6 +239,7 @@ JSON. Non-secret configuration (App client IDs, models, harness, URLs) stays in 
 | `ai-resume.yml`, `branch-sync.yml`, `branch-update-suggest.yml`, `quality-failure.yml` | `AGENT_APP_PRIVATE_KEY` |
 | `social-content-generate.yml`, `social-content-adjust.yml` | `AGENT_APP_PRIVATE_KEY`, `OPEN_AI_TOKEN`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN`, `GOOGLE_API_KEY`, `AZURE_SPEECH_KEY`, `SLACK_BOT_TOKEN` |
 | `social-content-publish.yml` | `AGENT_APP_PRIVATE_KEY`, `SECRETS_APP_PRIVATE_KEY`, `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN`, `FACEBOOK_PAGE_ACCESS_TOKEN`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_ACCOUNT_ID`, `R2_ENDPOINT`, `R2_BUCKET`, `R2_PUBLIC_BASE_URL`, `LINKEDIN_ORGANIZATION_ID`, `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET`, `LINKEDIN_REFRESH_TOKEN`, `X_CLIENT_ID`, `X_CLIENT_SECRET`, `X_REFRESH_TOKEN`, `THREADS_ACCESS_TOKEN`, `THREADS_USER_ID`, `SLACK_BOT_TOKEN` |
+| `social-competitor-watch.yml` | agent's job: `OPEN_AI_TOKEN`, `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `BRAVE_SEARCH_API_KEY`, `META_AD_LIBRARY_TOKEN`, `INSTAGRAM_DISCOVERY_TOKEN`, `YOUTUBE_API_KEY`, `X_BEARER_TOKEN`; other jobs, from `memory-secrets-id`: `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN`, `SLACK_BOT_TOKEN` |
 | `terraform-permissions.yml` | `CLOUDFLARE_API_TOKEN` |
 
 `X_REFRESH_TOKEN` and `THREADS_ACCESS_TOKEN` rotate: `social-content-publish.yml` saves the new value back to the
@@ -398,6 +401,7 @@ as an artifact.
 | `branch-update.yml`, `branch-update-command.yml` | The resolving agent's merge commit goes to `resolve-publish`, which runs `resolve-push` on it in a bare repository. |
 | `ai-task.yml`, `ai-complement.yml` | Their agents write to GitHub as they work (issues, milestones, branches, pull requests), which a later job cannot replay. Their agent jobs never read the apps secret: with AWS secrets, `task-role-to-assume` is required, and the agent's job mints its token from a task App key of its own ([below](#task-app-for-the-agents-that-write-task-role-to-assume)). Their other jobs use the apps role. |
 | `social-content-generate.yml`, `social-content-adjust.yml` | The agent's job reads only the models secret and never an App key from AWS: the review issue is opened with `GITHUB_TOKEN` (or a GitHub secret `AGENT_APP_PRIVATE_KEY`). |
+| `social-competitor-watch.yml` | No App key. Its second role is `memory-role-to-assume`, required with `aws-role-to-assume`, for the Drive and Slack keys ([Competitor watch](workflows/social-content.md#competitor-watch)). |
 | `ai-resume.yml`, `branch-sync.yml`, `branch-update-suggest.yml`, `quality-failure.yml`, `social-content-publish.yml` | Unchanged: they never run the agent or pull request code, and they take an `environment` input. To use the apps role and secret as their `aws-role-to-assume` and `secrets-id`, call them with `environment: <publish-environment>`, the only `sub` the apps role trusts. |
 | `terraform-permissions.yml` | Unchanged, and it has no `environment` input, so its `sub` is `ref:` or `pull_request`, which the apps role must never trust. Do not give it the apps role: it reads only `CLOUDFLARE_API_TOKEN` and checks out pull request code, so give it a role and secret of its own. |
 

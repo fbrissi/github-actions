@@ -1,4 +1,5 @@
-// Classifies why a platform job of social-content-generate failed, for the Slack failure notice. Only the codes below,
+// Classifies why a social content job failed (a platform job of social-content-generate, or a run of a weekly
+// learning workflow), for the Slack failure notices. Only the codes below,
 // numbers, dates, and copy guard rule ids leave this file: never a log line, an error message, or agent output.
 
 const REASONS = {
@@ -28,11 +29,25 @@ const REASONS = {
   github: () => 'GitHub refused a request when opening the review issue.',
   open: () => 'The review issue could not be opened.',
   'after-review': () => 'The review issue is open, but another step of the job failed.',
-  'job-timeout': ({ jobTimeoutMinutes }) => `The job stopped at its time limit${jobTimeoutMinutes ? ` (${jobTimeoutMinutes} minutes)` : ''}.`
+  'job-timeout': ({ jobTimeoutMinutes }) => `The job stopped at its time limit${jobTimeoutMinutes ? ` (${jobTimeoutMinutes} minutes)` : ''}.`,
+  profile: () => 'The social profile is missing or its settings are not valid.',
+  'no-brief': () => 'The agent finished without a competitive brief of this run.',
+  'watch-output': () => 'The files the agent left are not valid, so nothing was saved.',
+  'memory-setup': () => 'The memory job failed while preparing (settings, credentials, checkout, or scripts).',
+  'memory-off': () => 'The social profile sets no social_memory, which this workflow needs.',
+  'memory-unsupported': () => 'This version of the skills cannot read or save the Drive memory.',
+  'memory-read': () => 'The Drive memory could not be read.',
+  'memory-record': () => 'The week was not recorded in the Drive memory.',
+  'memory-rebuild': () => 'The learnings were not rebuilt in the Drive memory.',
+  'memory-incomplete': () => 'The learnings were not rebuilt: a weekly file in the Drive memory is damaged.',
+  'memory-push': () => 'The brief and the competitor list were not saved to the Drive memory.',
+  'memory-conflict': () => 'The Drive memory has a newer brief or a competitor list this run did not start from; it was kept, and the one of this run was not saved.',
+  'memory-stopped': () => 'The job that reads or saves the Drive memory was cancelled or reached its time limit.'
 };
 
 const AGENT_FAILURES = { timeout: 'agent-timeout', 'plan-limit': 'agent-plan-limit' };
 const MAX_REASONS = 3;
+const MAX_WEEKLY_REASONS = 4;
 const MAX_RULES = 5;
 const RULE = /^[a-z][a-z0-9-]{0,39}$/;
 // The job clock starts before its first step, which records `job-started`.
@@ -129,15 +144,44 @@ function reasonCodes(values, now) {
   return [...reasons, ...(open.length ? open : [{ code: 'open' }])];
 }
 
+/** Why a job without an agent did not succeed: `<name>` is its result, and `<step>-failures` what each step reported. */
+function memoryJob(values, name, steps = [name]) {
+  if (values[name] === 'cancelled') return [{ code: 'memory-stopped' }];
+  const found = steps.flatMap((step) => openReasons(values[`${step}-failures`]));
+  return found.length ? found : [{ code: 'memory-setup' }];
+}
+
+/** Reads the results of the three jobs of a watch run, in order: the first that did not succeed explains the run. */
+function watchCodes(values) {
+  if (values.pull !== 'success') return memoryJob(values, 'pull');
+  if (values.watch !== 'success') {
+    if (values.watch === 'cancelled' || values.agent === 'cancelled') return [{ code: 'job-timeout' }];
+    if (values.settings !== 'success') return [{ code: values.settings === 'failure' ? 'settings' : 'secrets' }];
+    if (values.setup !== 'success') return [{ code: 'setup' }];
+    if (values.agent === 'failure') return [{ code: AGENT_FAILURES[values['agent-failure']] ?? 'agent' }];
+    if (values.agent !== 'success') return [{ code: 'secrets' }];
+    const found = openReasons(values['watch-failures']);
+    return found.length ? found : [{ code: 'watch-output' }];
+  }
+  return values.save === 'success' ? [] : memoryJob(values, 'save', ['restore', 'record', 'rebuild', 'push']);
+}
+
 /**
  * The reasons to report as fixed sentences, or none when the run was cancelled by a person or the runner rather than by
  * the job time limit.
  */
 export function failureReasons(values, { now = Date.now() } = {}) {
+  return sentencesOf(reasonCodes(values, now), values);
+}
+
+/** The reasons a competitor watch run failed as fixed sentences, or none when every job succeeded. */
+export const watchReasons = (values) => sentencesOf(watchCodes(values), values, { fallback: REASONS['memory-setup'], max: MAX_WEEKLY_REASONS });
+
+function sentencesOf(codes, values, { fallback = REASONS.open, max = MAX_REASONS } = {}) {
   const minutes = (value) => (/^[1-9][0-9]{0,4}$/.test(String(value ?? '')) ? String(value) : '');
   const limits = { timeoutMinutes: minutes(values['timeout-minutes']), jobTimeoutMinutes: minutes(values['job-timeout-minutes']) };
-  const sentences = reasonCodes(values, now).map(({ code, rules }) => {
-    return (Object.hasOwn(REASONS, code) ? REASONS[code] : REASONS.open)({ ...limits, rules: ruleIds(list(rules)) });
+  const sentences = codes.map(({ code, rules }) => {
+    return (Object.hasOwn(REASONS, code) ? REASONS[code] : fallback)({ ...limits, rules: ruleIds(list(rules)) });
   });
-  return [...new Set(sentences)].slice(0, MAX_REASONS);
+  return [...new Set(sentences)].slice(0, max);
 }

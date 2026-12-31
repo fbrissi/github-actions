@@ -23,6 +23,7 @@ Reference for the reusable workflows and composite actions of this repository. S
 | `terraform.yml` | Terraform from pull requests: plan comments, `/apply`, S3 state and lock | [Terraform](workflows/terraform.md) |
 | `terraform-permissions.yml` | Fails when the Cloudflare Terraform token lacks a permission | [Terraform Permissions](workflows/terraform-permissions.md) |
 | `social-content-*.yml` | Generates, adjusts, and publishes social content batches | [Social Content](workflows/social-content.md) |
+| `social-competitor-watch.yml` | Watches competitors weekly and saves the brief and learnings to the social memory | [Social Content](workflows/social-content.md#competitor-watch) |
 | `nfse-watch.yml` | Watches every official NFS-e Nacional page and tracks each change in one issue per item for the `nfse-compliance` agent | [NFS-e Watch](workflows/nfse-watch.md) |
 
 ## Guides

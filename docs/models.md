@@ -26,6 +26,7 @@ differs from that.
 | `COMPLEMENT` | `claude-sonnet-5-5` | `medium` | Small follow-up changes requested in comments. |
 | `BRANCH_UPDATE` | `claude-sonnet-5-5` | `low` | Safety review of a branch sync diff; a narrow yes/no check. |
 | `SOCIAL_CONTENT_GENERATE`, `SOCIAL_CONTENT_ADJUST` | `claude-sonnet-5-5` | `medium` | Copywriting from a release note. |
+| `SOCIAL_COMPETITOR_WATCH` | `claude-sonnet-5-5` | `medium` | Reads public posts and writes one brief; the scripts rank the results. Not measured yet. |
 
 `ai-resume.yml` runs no agent. Caller-specific agents that call `ai-harness` directly use their workflow name as the
 stage (for example `INPI_RPI_WATCH`), or keep variables of their own (for example `NFSE_AGENT_CLAUDE_*`).
