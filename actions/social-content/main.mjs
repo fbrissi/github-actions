@@ -944,7 +944,7 @@ export async function notifyWeekly(ctx, log, { fetch = globalThis.fetch } = {}) 
   const reasons = reasonsOf(values);
   const messages = [];
   if (reasons.length) messages.push(() => weeklyFailureMessage({ name, reasons, runUrl: ctx.runUrl }));
-  if (ctx.summary) messages.push(() => message(JSON.parse(ctx.summary), { runUrl: ctx.runUrl, registryRead: values['registry-read'] !== 'false' }));
+  if (ctx.summary) messages.push(() => message(JSON.parse(ctx.summary), { runUrl: ctx.runUrl, registryRead: values['registry-read'] !== 'false', leftOut: /^[1-9]\d{0,3}$/.test(values['left-out'] ?? '') ? Number(values['left-out']) : 0 }));
   let sent = 0;
   for (const text of messages) {
     try {

@@ -243,7 +243,7 @@ inputs:
       `competitor-watch`: the job results `pull`, `watch`, and `save`, the outcomes `settings`, `setup`, and `agent`,
       `agent-failure`, the `failures` outputs as `pull-failures`, `watch-failures`, `restore-failures`, `record-failures`,
       `rebuild-failures`, and `push-failures`,
-      `registry-read` (the `pulled` output of `watch-pull`), `timeout-minutes`, and `job-timeout-minutes`; with
+      `registry-read` (the `pulled` output of `watch-pull`), `left-out` (the output of `memory-write`), `timeout-minutes`, and `job-timeout-minutes`; with
       `results`: `collect` and `collect-failures`.
     required: false
     default: ""
@@ -360,6 +360,9 @@ outputs:
   pulled:
     description: "`true` when the social memory was read (`memory-pull`, `watch-pull`)."
     value: ${{ steps.run.outputs.pulled }}
+  left-out:
+    description: How many warnings the checks of the saved brief gave, mostly entries left out of it (`memory-write` with `mode` `push`).
+    value: ${{ steps.run.outputs.left-out }}
   batches:
     description: Manifest paths of the batches in review, one per line (`open-review`).
     value: ${{ steps.run.outputs.batches }}

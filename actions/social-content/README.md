@@ -28,7 +28,7 @@ Deterministic steps of the social content workflows, with no AI involved. The re
 | `watch-pull` | competitor watch | `social-memory.mjs pull --only registry`. Fails when the run could never be saved (no `social_memory`, an invalid profile, an older skills version, refused Drive credentials); any other failed read is a warning with `pulled=false`. Outputs `output-dir`, `registry`, `pulled`. |
 | `watch-collect` | competitor watch | In the agent's job: copies `latest.json`, `latest-memory.json`, and `competitors.json` of this run (`since`) to `handoff-dir`, after checking type, size (5 MB each), and shape. |
 | `watch-restore` | competitor watch | In a job without the agent: makes the same checks on `handoff-dir`, copies the three files into a fresh checkout, and builds the sanitized `summary`. |
-| `memory-write` | competitor watch | One write, `mode`: `record`, `rebuild`, or `push`. A write that did not happen fails with a classified code in `failures`. |
+| `memory-write` | competitor watch | One write, `mode`: `record`, `rebuild`, or `push`. A write that did not happen fails with a classified code in `failures`; for `push`, one per part. Output `left-out` (`push`): warnings of the checks of the saved brief. |
 | `results-collect` | results | `collect-results.mjs` of the `social-results` skill, which records the memory itself. Exit 1 and 3 fail with a classified code in `failures`; a partial run is a warning. Output `summary`. |
 | `notify-weekly` | competitor watch, results | Opt-in (`SLACK_BOT_TOKEN` and `slack-insights-channel`): posts why the run of `mode` (`competitor-watch` or `results`) failed, from the results and codes in `failure-context`, and the `summary`. A Slack error is only a warning. |
 

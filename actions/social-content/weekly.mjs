@@ -40,22 +40,35 @@ function runMemory(ctx, run, args) {
   // An ai-skills version without the script, or without the command (exit 2: usage).
   if (!ctx['skills-dir'] || !script) return { ok: false, unsupported: true, status: '', error: 'the fetched skills have no social-memory.mjs' };
   const result = run([script, args[0], '--profile', ctx.profile, ...args.slice(1)], { cwd: ctx.cwd });
-  let status = '';
+  let report = {};
   try {
-    status = String(JSON.parse(result.stdout).status ?? '');
+    report = JSON.parse(result.stdout);
   } catch {
     // A usage or profile error prints no JSON.
   }
+  const status = String(report.status ?? '');
   // `pull` exits 0 also when the read failed.
-  return { ok: result.code === 0 && !['disabled', 'unavailable'].includes(status), unsupported: result.code === 2, status, result, error: tail(result.stderr || result.stdout) };
+  return { ok: result.code === 0 && !['disabled', 'unavailable'].includes(status), unsupported: result.code === 2, status, result, parts: isObject(report.parts) ? report.parts : {}, error: tail(result.stderr || result.stdout) };
 }
 
-function memoryCodes({ unsupported, status, result }, code) {
+/** What a push did not save, part by part. The reasons are read, never repeated: they can quote the files of the agent. */
+function partCodes({ brief, registry }) {
+  const kept = { unavailable: true, missing: true };
+  const codes = [];
+  if (brief?.status === 'conflict') codes.push('memory-brief-conflict');
+  else if (kept[brief?.status]) codes.push('memory-brief');
+  if (registry?.status === 'conflict') codes.push(/removes registry\.json/.test(registry.reason) ? 'memory-registry-loss' : 'memory-registry-conflict');
+  else if (kept[registry?.status]) codes.push('memory-registry');
+  return codes;
+}
+
+function memoryCodes({ unsupported, status, result, parts }, code) {
   if (unsupported) return ['memory-unsupported'];
   if (status === 'disabled') return ['memory-off'];
-  if (['incomplete', 'conflict'].includes(status)) return [`memory-${status}`];
+  if (status === 'incomplete') return ['memory-incomplete'];
   if (result.code === 1 && code !== 'memory-record') return ['profile'];
-  return uploadCode(result, '') === 'drive-auth' ? ['drive-auth', code] : [code];
+  const codes = code === 'memory-push' ? partCodes(parts) : [];
+  return [...(uploadCode(result, '') === 'drive-auth' ? ['drive-auth'] : []), ...(codes.length ? codes : [code])];
 }
 
 function pullParts(ctx, run, parts) {
@@ -203,9 +216,17 @@ export function watchRestore(ctx, log) {
 export function memoryWrite(ctx, log, { run }) {
   if (!['record', 'rebuild', 'push'].includes(ctx.mode)) throw new Error(`'mode' must be record, rebuild, or push, got '${ctx.mode}'.`);
   const done = runMemory(ctx, run, [ctx.mode]);
-  if (!done.ok) throw new WeeklyError(`The social memory was not updated by ${ctx.mode}: ${done.error}`, ...memoryCodes(done, `memory-${ctx.mode}`));
+  const warnings = list(done.parts?.brief?.warnings).filter((line) => typeof line === 'string');
+  // Positions of the entries left out of the brief, never their text.
+  for (const line of warnings) log.info(`Saved brief: ${line}`);
+  const outputs = ctx.mode === 'push' ? { 'left-out': String(warnings.length) } : {};
+  if (!done.ok) {
+    const error = new WeeklyError(`The social memory was not updated by ${ctx.mode}: ${done.error}`, ...memoryCodes(done, `memory-${ctx.mode}`));
+    Object.assign(error.outputs, outputs);
+    throw error;
+  }
   log.info(`Social memory, ${ctx.mode}: ${done.status}.`);
-  return {};
+  return outputs;
 }
 
 // ---------- our own results ----------

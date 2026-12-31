@@ -456,6 +456,7 @@ jobs:
       record-failures: ${{ steps.record.outputs.failures }}
       rebuild-failures: ${{ steps.rebuild.outputs.failures }}
       push-failures: ${{ steps.push.outputs.failures }}
+      left-out: ${{ steps.push.outputs.left-out }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -597,6 +598,7 @@ jobs:
             record-failures=${{ needs.save.outputs.record-failures }}
             rebuild-failures=${{ needs.save.outputs.rebuild-failures }}
             push-failures=${{ needs.save.outputs.push-failures }}
+            left-out=${{ needs.save.outputs.left-out }}
 
       - name: Clear secrets from AWS
         if: ${{ always() && inputs.memory-role-to-assume != '' && inputs.memory-secrets-id != '' }}

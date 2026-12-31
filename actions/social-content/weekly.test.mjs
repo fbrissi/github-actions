@@ -35,8 +35,8 @@ function fakeRun(answers = {}) {
   const calls = [];
   const run = (args, options) => {
     calls.push({ args: args.slice(1), options });
-    const { code = 0, status = 'ok', stderr = '' } = answers[args[1]] ?? {};
-    return { code, stdout: status ? JSON.stringify({ status }) : '', stderr };
+    const { code = 0, status = 'ok', stderr = '', parts } = answers[args[1]] ?? {};
+    return { code, stdout: status ? JSON.stringify({ status, parts }) : '', stderr };
   };
   return { calls, run };
 }
@@ -163,7 +163,7 @@ describe('memoryWrite', () => {
   it('runs one command on the profile', () => {
     for (const mode of ['record', 'rebuild', 'push']) {
       const { calls, run } = fakeRun();
-      assert.deepEqual(memoryWrite(repo().ctx({ mode }), recorder(), { run }), {});
+      assert.deepEqual(memoryWrite(repo().ctx({ mode }), recorder(), { run }), mode === 'push' ? { 'left-out': '0' } : {});
       assert.deepEqual(calls[0].args, [mode, '--profile', PROFILE]);
     }
     assert.throws(() => memoryWrite(repo().ctx({ mode: 'pull' }), recorder(), { run: fakeRun().run }), /'mode' must be/);
@@ -174,11 +174,28 @@ describe('memoryWrite', () => {
     fails('record', { code: 3, status: 'unavailable', stderr: 'Google API 500' }, ['memory-record']);
     fails('record', { code: 1, status: '' }, ['memory-record']);
     fails('rebuild', { code: 3, status: 'incomplete' }, ['memory-incomplete']);
-    fails('push', { code: 3, status: 'conflict' }, ['memory-conflict']);
+    fails('push', { code: 3, status: 'conflict' }, ['memory-push']);
+    const part = (status, reason = '') => ({ status, reason });
+    fails('push', { code: 3, status: 'conflict', parts: { brief: part('conflict'), registry: part('conflict', 'the local registry does not continue the one in the memory') } }, ['memory-brief-conflict', 'memory-registry-conflict']);
+    fails('push', { code: 3, status: 'conflict', parts: { brief: part('ok'), registry: part('conflict', 'If that is right, a person removes registry.json from the memory') } }, ['memory-registry-loss']);
+    fails('push', { code: 3, status: 'unavailable', parts: { brief: part('unavailable'), registry: part('missing') } }, ['memory-brief', 'memory-registry']);
     fails('push', { code: 3, status: 'missing' }, ['memory-push']);
     fails('push', { code: 3, status: 'unavailable', stderr: 'Google OAuth 400: invalid_grant' }, ['drive-auth', 'memory-push']);
     fails('push', { code: 2, status: '' }, ['memory-unsupported']);
     fails('push', { status: 'disabled' }, ['memory-off']);
+  });
+});
+
+describe('memoryWrite warnings', () => {
+  it('counts what the checks left out of the brief, also when the registry was not saved', () => {
+    const parts = { brief: { status: 'ok', warnings: ['pattern 2 left out', 'counter-angle 1 left out', 7] }, registry: { status: 'conflict' } };
+    const log = recorder();
+    assert.deepEqual(memoryWrite(repo().ctx({ mode: 'push' }), log, { run: fakeRun({ push: { parts: { brief: parts.brief } } }).run }), { 'left-out': '2' });
+    assert.equal(log.lines[0], 'info: Saved brief: pattern 2 left out');
+    assert.throws(() => memoryWrite(repo().ctx({ mode: 'push' }), recorder(), { run: fakeRun({ push: { code: 3, status: 'conflict', parts } }).run }), (error) => {
+      assert.equal(error.outputs['left-out'], '2');
+      return codes(['memory-registry-conflict'])(error);
+    });
   });
 });
 
@@ -257,11 +274,12 @@ describe('the competitor watch in Slack', () => {
   it('says when the saved competitor list could not be read, and reports every failed write before the summary', async () => {
     const { texts } = await send({
       'registry-read': 'false', save: 'failure', 'restore-failures': '', 'record-failures': '[{"code":"memory-record"}]',
-      'rebuild-failures': '[{"code":"memory-incomplete"}]', 'push-failures': '[{"code":"memory-conflict"}]'
+      'rebuild-failures': '[{"code":"memory-incomplete"}]', 'push-failures': '[{"code":"memory-registry-loss"}]', 'left-out': '2'
     }, { SOCIAL_SUMMARY: JSON.stringify(watchSummary(brief(), '2027-W01')) });
     assert.equal(texts.length, 2);
-    assert.match(texts[0], /^\*Competitor watch failed\*\n• The week was not recorded .*\n• .*damaged\.\n• .*newer brief or a competitor list.*\n</);
+    assert.match(texts[0], /^\*Competitor watch failed\*\n• The week was not recorded .*\n• .*damaged\.\n• .*remove registry\.json .*\n</);
     assert.match(texts[1], /discoveries of this run are not saved, and the next run recovers/);
+    assert.match(texts[1], /Left out of the saved brief by its checks: 2 entries, listed in the run log/);
     assert.match(texts[1], /No pattern above the usual results/);
   });
 
@@ -388,7 +406,7 @@ describe('the commands', () => {
     assert.equal((await main(env('watch-pull'), null, { run })).registry, 'true');
     assert.deepEqual(await main(env('watch-collect'), null, { run }), { week: '2027-W01' });
     assert.ok((await main(env('watch-restore'), null, { run })).summary);
-    assert.deepEqual(await main(env('memory-write', { SOCIAL_MODE: 'push' }), null, { run }), {});
+    assert.deepEqual(await main(env('memory-write', { SOCIAL_MODE: 'push' }), null, { run }), { 'left-out': '0' });
     assert.deepEqual(await main(env('memory-experiments'), null, { run }), { recorded: '0' });
     assert.deepEqual(await main(env('notify-weekly', { SOCIAL_MODE: 'competitor-watch' }), null, {}), { notified: 'false' });
   });

@@ -292,7 +292,7 @@ const SOURCE_NAMES = {
 const count = (number, one, many) => `${number} ${number === 1 ? one : many}`;
 
 /** Insights-channel summary of a competitor watch, from `watchSummary` of weekly.mjs. */
-export function watchMessage(summary, { runUrl = '', registryRead = true } = {}) {
+export function watchMessage(summary, { runUrl = '', registryRead = true, leftOut = 0 } = {}) {
   const { followed, added, patterns } = summary;
   const more = ({ count: total, names }) => `${names.map(escape).join(', ')}${total > names.length ? ` and ${total - names.length} more` : ''}`;
   const known = (sources) => sources.filter((name) => Object.hasOwn(SOURCE_NAMES, name)).map((name) => SOURCE_NAMES[name]);
@@ -309,6 +309,7 @@ export function watchMessage(summary, { runUrl = '', registryRead = true } = {})
   const skipped = known(summary.skipped);
   if (skipped.length) lines.push(`Skipped, no key: ${skipped.map(([name, key]) => `${name} (${key})`).join(', ')}`);
   const failed = known(summary.failed);
+  if (leftOut) lines.push(`Left out of the saved brief by its checks: ${count(leftOut, 'entry', 'entries')}, listed in the run log`);
   if (failed.length) lines.push(`With errors: ${failed.map(([name]) => name).join(', ')}`);
   if (runUrl) lines.push(link(runUrl, 'Workflow run'));
   return lines.join('\n');

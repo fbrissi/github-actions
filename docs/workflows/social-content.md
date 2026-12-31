@@ -236,6 +236,7 @@ Best patterns of the week:
 • Question in the first line, answer in the second (2.4x the usual result)
 • Screen recording under 20 seconds (1.8x the usual result, small sample)
 Skipped, no key: Meta Ad Library (META_AD_LIBRARY_TOKEN), Threads (needs the publishing token, never given to this workflow)
+Left out of the saved brief by its checks: 2 entries, listed in the run log
 Workflow run
 ```
 
@@ -243,7 +244,7 @@ A failed run posts fixed sentences only, as the [Failure notice](#failure-notice
 
 ```text
 Competitor watch failed
-• The Drive memory has a newer brief or a competitor list this run did not start from; it was kept, and the one of this run was not saved.
+• The competitor list was not saved: it lost more than half of the saved competitors, so the saved one was kept. If the loss is right, remove registry.json from the Drive memory and run the failed job again.
 Workflow run
 ```
 
