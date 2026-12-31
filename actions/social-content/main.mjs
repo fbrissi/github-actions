@@ -32,12 +32,13 @@ import {
   runRepeats,
   summarize
 } from './social-content.mjs';
-import { eventMessage, findReviewMarker, manualMessage, reauthorizeMessage, reviewMarker, reviewMessage, runFailureMessage, slackFor, tokenExpiryMessage, tokenNotSavedMessage, transitions } from './slack.mjs';
+import { GUARD_REPORT, driveCode, failureReasons, gateReason, guardRules, parseContext, safeWeek } from './failure.mjs';
+import { batchWeek, eventMessage, findReviewMarker, generateFailureMessage, manualMessage, reauthorizeMessage, reviewMarker, reviewMessage, runFailureMessage, slackFor, tokenExpiryMessage, tokenNotSavedMessage, transitions } from './slack.mjs';
 
 const NAMES = ['command', 'platforms', 'platform', 'mode', 'start', 'profile', 'issue', 'comment-id', 'slash-command', 'label',
   'drive-root', 'instructions', 'manifest', 'before', 'log', 'outcome', 'save-outcome', 'save-reason', 'always-comment', 'before-revision', 'skills-dir', 'since',
   'agent-outcome', 'issues', 'run-mode', 'publishing', 'slack-approval-channel', 'slack-published-channel', 'slack-manual-channel', 'secret-outcome', 'threads-token-saved', 'threads-token-days-left',
-  'item', 'repeat', 'approve-command', 'publish-command', 'republish-command', 'slack-media-max-mb'];
+  'item', 'repeat', 'approve-command', 'publish-command', 'republish-command', 'slack-media-max-mb', 'failure-context'];
 
 export const envName = (name) => `SOCIAL_${name.toUpperCase().replaceAll('-', '_')}`;
 
@@ -731,7 +732,26 @@ async function ensureLabel(api, repo, label) {
  * Fallback after the generate agent: each batch it wrote in this run that no open issue tracks is opened for review
  * here, but only after the copy guard and the manifest validation pass, as the agent would have done.
  */
-export async function openReview(ctx, api, log, { run = runNode, now = Date.now() } = {}) {
+export async function openReview(ctx, api, log, options = {}) {
+  const found = { reasons: [], week: '' };
+  try {
+    return await openBatches(ctx, api, log, found, options);
+  } catch (error) {
+    // Read by notify-failure through the action outputs, which are also set when the step fails.
+    if (error.status) found.reasons.push({ code: error.status === 401 ? 'github-auth' : 'github' });
+    throw Object.assign(error, { outputs: { failures: JSON.stringify(found.reasons), week: found.week } });
+  }
+}
+
+function manifestWeek(manifest) {
+  try {
+    return safeWeek(batchWeek(manifest));
+  } catch {
+    return '';
+  }
+}
+
+async function openBatches(ctx, api, log, found, { run = runNode } = {}) {
   const platform = ctx.platform;
   if (!PLATFORM_NAMES[platform]) throw new Error(`Unknown platform '${platform}'.`);
   if (!isRepoPath(ctx.profile)) throw new Error(`profile must be a relative path inside the repository, got '${ctx.profile}'.`);
@@ -752,7 +772,10 @@ export async function openReview(ctx, api, log, { run = runNode, now = Date.now(
 
   const manifests = newManifests(ctx.cwd, batchesDir, platform, since);
   if (!manifests.length) {
-    if (ctx['agent-outcome'] !== 'success') throw new Error(`The ${platform} agent failed and wrote no batch under ${batchesDir}/${platform}; nothing to open.`);
+    if (ctx['agent-outcome'] !== 'success') {
+      found.reasons.push({ code: 'no-batch' });
+      throw new Error(`The ${platform} agent failed and wrote no batch under ${batchesDir}/${platform}; nothing to open.`);
+    }
     log.notice(`No new ${platform} batch under ${batchesDir}/${platform}; nothing to open.`);
     return { opened: '[]', tracked: '[]' };
   }
@@ -763,14 +786,25 @@ export async function openReview(ctx, api, log, { run = runNode, now = Date.now(
   for (const path of manifests) {
     const relative = path.slice(ctx.cwd.length + 1);
     let manifest;
+    const fail = (reason, message) => {
+      failures.push(`${relative}: ${message}`);
+      found.reasons.push(reason);
+      found.week ||= manifestWeek(manifest);
+    };
     try {
       manifest = JSON.parse(readFileSync(path, 'utf8'));
     } catch (error) {
-      failures.push(`${relative}: unreadable manifest (${error.message})`);
+      fail({ code: 'manifest' }, `unreadable manifest (${error.message})`);
       continue;
     }
     if (manifest.platform !== platform) {
-      failures.push(`${relative}: platform is ${manifest.platform}, expected ${platform}`);
+      fail({ code: 'manifest' }, `platform is ${manifest.platform}, expected ${platform}`);
+      continue;
+    }
+    // The agent's exit code does not tell a batch its copy guard refused. Older ai-skills versions write no report.
+    const gate = gateReason(readText(join(dirname(path), GUARD_REPORT)), manifest);
+    if (gate) {
+      fail(gate, gate.code === 'copy-guard-all' ? 'every item failed the copy guard' : 'the agent stopped before the copy guard passed');
       continue;
     }
     const existing = await trackingIssue(api, ctx.repo, ctx.label, manifest);
@@ -782,24 +816,24 @@ export async function openReview(ctx, api, log, { run = runNode, now = Date.now(
     log.warning(`The ${platform} agent did not open a review issue for ${manifest.batch_id}; opening it deterministically.`);
     const guard = run([script('copy-guard', 'copy-guard.mjs'), '--manifest', relative, '--profile', ctx.profile], options);
     if (guard.code !== 0) {
-      failures.push(`${relative}: the copy guard failed (${tail(guard.stdout || guard.stderr)})`);
+      fail({ code: 'copy-guard', rules: guardRules(guard.stdout) }, `the copy guard failed (${tail(guard.stdout || guard.stderr)})`);
       continue;
     }
     const valid = run([script('social-review', 'social-manifest.mjs'), 'validate', relative, '--profile', ctx.profile], options);
     if (valid.code !== 0) {
-      failures.push(`${relative}: validation failed (${tail(valid.stderr || valid.stdout)})`);
+      fail({ code: 'validation' }, `validation failed (${tail(valid.stderr || valid.stdout)})`);
       continue;
     }
     const uploadArgs = [script('social-review', 'review-batch.mjs'), 'upload', relative, '--profile', ctx.profile];
     if (ctx['drive-root']) uploadArgs.push('--root', ctx['drive-root']);
     const upload = run(uploadArgs, options);
     if (upload.code !== 0) {
-      failures.push(`${relative}: the Drive upload failed (${tail(upload.stderr || upload.stdout)})`);
+      fail({ code: driveCode(upload.stderr || upload.stdout) }, `the Drive upload failed (${tail(upload.stderr || upload.stdout)})`);
       continue;
     }
     const body = run([script('social-review', 'review-batch.mjs'), 'issue-body', relative, '--profile', ctx.profile], options);
     if (body.code !== 0) {
-      failures.push(`${relative}: the issue body failed (${tail(body.stderr)})`);
+      fail({ code: 'issue-body' }, `the issue body failed (${tail(body.stderr)})`);
       continue;
     }
     await ensureLabel(api, ctx.repo, ctx.label);
@@ -812,7 +846,7 @@ export async function openReview(ctx, api, log, { run = runNode, now = Date.now(
       ? run([script('social-review', 'review-batch.mjs'), 'issue-body', relative, '--profile', ctx.profile], options)
       : recorded;
     if (final.code !== 0) {
-      failures.push(`${relative}: opened #${created.number} but could not record it in the marker (${tail(final.stderr)})`);
+      fail({ code: 'issue-body' }, `opened #${created.number} but could not record it in the marker (${tail(final.stderr)})`);
       continue;
     }
     await api.request('PATCH', `/repos/${ctx.repo}/issues/${created.number}`, { body: final.stdout });
@@ -820,6 +854,31 @@ export async function openReview(ctx, api, log, { run = runNode, now = Date.now(
   }
   if (failures.length) throw new Error(`Could not open every ${platform} review issue:\n${failures.join('\n')}`);
   return { opened: JSON.stringify(opened), tracked: JSON.stringify(tracked) };
+}
+
+/**
+ * Tells the approval channel why a generate job ended without a batch to review. Never fails, so the job keeps its own
+ * result; a run cancelled before the job time limit is only logged.
+ */
+export async function notifyFailure(ctx, log, { fetch = globalThis.fetch, now = Date.now() } = {}) {
+  const values = parseContext(ctx['failure-context']);
+  const reasons = failureReasons(values, { now });
+  if (!reasons.length) {
+    log.info('The run was cancelled before the job time limit; no failure notice.');
+    return { notified: 'false' };
+  }
+  const slack = slackFor(ctx.slackToken, ctx['slack-approval-channel'], { fetch });
+  if (!slack) {
+    log.info('Slack failure notice is off: SLACK_BOT_TOKEN or the approval channel is not set.');
+    return { notified: 'false' };
+  }
+  try {
+    await slack.post(generateFailureMessage({ platform: ctx.platform, failed: values['job-status'] !== 'success', week: safeWeek(values.week) || safeWeek(ctx.start), reasons, runUrl: ctx.runUrl }));
+    return { notified: 'true' };
+  } catch (error) {
+    log.warning(`Slack failure notice failed: ${error.message}`);
+    return { notified: 'false' };
+  }
 }
 
 export const log = {
@@ -842,11 +901,18 @@ export async function main(env = process.env, api = null, options = {}) {
     'adjust-report': () => adjustReport(ctx, client),
     'open-review': () => openReview(ctx, client, log, options),
     'notify-review': () => notifyReview(ctx, client, log, options),
+    'notify-failure': () => notifyFailure(ctx, log, options),
     'deliver-manual': () => deliverManual(ctx, log, options),
     confirm: () => confirm(ctx, log, options)
   };
   if (!commands[ctx.command]) throw new Error(`Unsupported command '${ctx.command}'. Use ${Object.keys(commands).join(', ')}.`);
-  const outputs = await commands[ctx.command]();
+  let outputs;
+  try {
+    outputs = await commands[ctx.command]();
+  } catch (error) {
+    writeOutputs(env, error.outputs ?? {});
+    throw error;
+  }
   writeOutputs(env, outputs);
   return outputs;
 }

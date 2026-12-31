@@ -1,6 +1,7 @@
 // Optional Slack notifications of the social content workflows: a small Web API client (bot token, `chat.postMessage`,
 // `chat.update` with `file_ids`, and the `files.getUploadURLExternal` / `files.completeUploadExternal` upload flow) and
 // the pure message builders. Scopes: `chat:write` and `files:write` only. The token never leaves the Authorization header and never appears in errors or logs.
+import { failedRules } from './failure.mjs';
 import { PLATFORM_NAMES, repeatChanges } from './social-content.mjs';
 
 export class SlackError extends Error {}
@@ -130,6 +131,11 @@ export function reviewMessage({ manifest, issueUrl, issueNumber, commands = {}, 
   if (folders.length) links.push(`Drive: ${folders.map((folder) => link(folder.url, folder.label)).join(', ')}`);
   lines.push(links.join(' | '));
   if (!approval) lines.push(`Approve with \`${escape(commands.approve ?? '/aprove')}\` or ask for changes with \`${escape(commands.adjust ?? '/adjust')} <id>: <change>\` on the issue.`);
+  const failed = Array.isArray(manifest?.failed_items) ? manifest.failed_items : [];
+  if (failed.length) {
+    const rules = failedRules(failed);
+    lines.push(`${failed.length} ${failed.length === 1 ? 'item was' : 'items were'} left out by the copy guard${rules.length ? ` (${rules.join(', ')})` : ''}; see the issue.`);
+  }
   const tooLarge = largeNote(manifest, large);
   if (tooLarge) lines.push(tooLarge);
   const head = lines.join('\n');
@@ -251,6 +257,18 @@ export function runFailureMessage({ platform, issueUrl, issueNumber, runUrl = ''
   const name = escape(nameOf(platform));
   const lines = [`*${name}: publishing run failed* for ${link(issueUrl, `issue #${issueNumber}`)}.`];
   if (detail) lines.push(quote(clip(detail, 500)));
+  if (runUrl) lines.push(link(runUrl, 'Workflow run'));
+  return lines.join('\n');
+}
+
+/**
+ * Approval-channel notice of a generate job that failed or opened no review issue. `reasons` are the fixed sentences of
+ * failure.mjs; `failed` is false for a job that succeeded without a batch; `week` is empty when neither the run nor a
+ * batch names a date.
+ */
+export function generateFailureMessage({ platform, failed = true, week = '', reasons, runUrl = '' }) {
+  const when = week ? `for the week of ${escape(week)}` : 'for the next week (no start date set)';
+  const lines = [`*${escape(nameOf(platform))}: ${failed ? 'content generation failed' : 'no review issue opened'}* ${when}.`, ...reasons.map((reason) => `• ${escape(reason)}`)];
   if (runUrl) lines.push(link(runUrl, 'Workflow run'));
   return lines.join('\n');
 }

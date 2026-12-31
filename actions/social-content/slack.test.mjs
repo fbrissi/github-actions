@@ -52,6 +52,21 @@ describe('Slack client', () => {
   });
 });
 
+describe('Slack review message of a partial batch', () => {
+  const failures = [{ rule: 'em-dash', reason: '<!here>', excerpt: 'quoted copy' }];
+  const text = (failed_items) => reviewMessage({ manifest: manifestOf({ failed_items }), issueUrl: 'https://github.com/octo/app/issues/7', issueNumber: 7 });
+
+  it('counts the items the copy guard left out, with rule ids only', () => {
+    assert.match(text([{ id: 'c', failures }]), /\n1 item was left out by the copy guard \(em-dash\); see the issue\.\n/);
+    assert.match(text([{ id: 'c' }, { id: 'd' }]), /\n2 items were left out by the copy guard; see the issue\.\n/);
+    assert.doesNotMatch(text([{ id: 'c', failures }]), /<!here>|quoted copy/);
+  });
+
+  it('is unchanged without failed items', () => {
+    for (const value of [undefined, [], 'x']) assert.doesNotMatch(text(value), /left out/);
+  });
+});
+
 describe('Slack messages', () => {
   const manifest = manifestOf({
     platform: 'instagram',

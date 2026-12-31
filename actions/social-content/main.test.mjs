@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { adjustReport, confirm, deliverManual, envName, gate, issueList, main, matrix, newManifests, notifyReview, openReview, pending, prompt, readContext, report, saveState, target } from './main.mjs';
+import { adjustReport, confirm, deliverManual, envName, gate, issueList, main, matrix, newManifests, notifyFailure, notifyReview, openReview, pending, prompt, readContext, report, saveState, target } from './main.mjs';
 import { bodyOf, fakeSlack, header, manifestOf, marker } from './test-helpers.mjs';
 
 const REPO = 'octo/app';
@@ -557,6 +557,65 @@ describe('openReview', () => {
     assert.deepEqual(await openReview(baseCtx(root), fakeApi([]), silent, { run: fakeRun().run }), { opened: '[]', tracked: '[]' });
   });
 
+  it('classifies each failure in its outputs, without the script output', async () => {
+    const failureOf = async (overrides, { routes = [['GET', /\/issues\?state=open/, []]], data = manifest, extra = {} } = {}) => {
+      const { root, write } = workspace();
+      if (data !== null) write('youtube', '2026-12-01-youtube', data);
+      const error = await openReview(baseCtx(root, extra), fakeApi(routes), silent, { run: fakeRun(overrides).run }).then(() => assert.fail('opened'), (failure) => failure);
+      return { ...error.outputs, failures: JSON.parse(error.outputs.failures) };
+    };
+    const answer = (code, stdout, stderr = '') => () => ({ code, stdout, stderr });
+    const week = '2026-11-30 to 2026-12-02';
+    const dated = { ...manifest, publication_date: '2026-11-30' };
+    const guard = answer(1, 'ERROR a.text: em-dash "one — two" (rewrite)\nWARN a.text: vague-benefit "x" (y)\nERROR b.alt:my card.png: relative-day "hoje" (z)\n');
+    assert.deepEqual(await failureOf({ 'copy-guard.mjs --manifest': guard }, { data: dated }), { failures: [{ code: 'copy-guard', rules: ['em-dash', 'relative-day'] }], week });
+    assert.deepEqual((await failureOf({ 'social-manifest.mjs validate': answer(1, '', 'bad') })).failures, [{ code: 'validation' }]);
+    assert.deepEqual((await failureOf({ 'review-batch.mjs upload': answer(1, '', 'Google OAuth 400: invalid_grant') })).failures, [{ code: 'drive-auth' }]);
+    assert.deepEqual((await failureOf({ 'review-batch.mjs upload': answer(1, '', 'Drive upload 503') })).failures, [{ code: 'drive' }]);
+    assert.deepEqual((await failureOf({ 'review-batch.mjs issue-body': answer(1, '', 'x') })).failures, [{ code: 'issue-body' }]);
+    assert.deepEqual((await failureOf({}, { data: { ...manifest, platform: 'x' } })).failures, [{ code: 'manifest' }]);
+    assert.deepEqual(await failureOf({}, { data: { platform: 'x', items: {}, publication_date: '<!channel>' } }), { failures: [{ code: 'manifest' }], week: '' });
+    assert.deepEqual((await failureOf({}, { data: null, extra: { 'agent-outcome': 'failure' } })).failures, [{ code: 'no-batch' }]);
+    const refused = (status) => [['GET', /\/issues\?state=open/, () => { throw Object.assign(new Error('refused'), { status }); }]];
+    assert.deepEqual((await failureOf({}, { routes: refused(401) })).failures, [{ code: 'github-auth' }]);
+    assert.deepEqual((await failureOf({}, { routes: refused(403) })).failures, [{ code: 'github' }]);
+
+    const recorded = [['GET', /\/issues\?state=open/, []], ['GET', /\/labels\//, {}], ['POST', /\/issues$/, { number: 21, html_url: 'https://github.com/octo/app/issues/21' }]];
+    assert.deepEqual((await failureOf({ 'review-batch.mjs set-issue': answer(1, '', 'x') }, { routes: recorded })).failures, [{ code: 'issue-body' }]);
+    const { root, write } = workspace();
+    writeFileSync(write('youtube', 'broken', {}), '{');
+    await assert.rejects(openReview(baseCtx(root), fakeApi([]), silent, { run: fakeRun().run }), (error) => error.outputs.failures === '[{"code":"manifest"}]');
+  });
+
+  it('fails on a copy guard report that did not pass, whatever the agent outcome, and opens a partial batch', async () => {
+    const failed_items = [{ id: 'c', failures: [{ rule: 'em-dash', reason: 'r', excerpt: 'e' }] }];
+    const open = async (status, tracked = []) => {
+      const { root, write } = workspace();
+      const path = write('youtube', '2026-12-01-youtube', { ...manifest, items: status === 'failed' ? [] : manifest.items, failed_items });
+      writeFileSync(path.replace('manifest.json', 'copy-guard.json'), JSON.stringify({ schema: 'social-copy-guard-report/v1', status, batch_id: manifest.batch_id, rejected: [], failed_items }));
+      const api = fakeApi([['GET', /\/issues\?state=open/, tracked], ['GET', /\/labels\//, {}], ['POST', /\/issues$/, { number: 21, html_url: 'https://github.com/octo/app/issues/21' }], ['PATCH', /\/issues\/21$/, {}]]);
+      const result = await openReview(baseCtx(root), api, silent, { run: fakeRun().run }).catch((error) => error);
+      return { result, api };
+    };
+    for (const [status, code] of [['failed', 'copy-guard-all'], ['correcting', 'copy-guard-correcting']]) {
+      const { result, api } = await open(status, [{ number: 31, state: 'open', body: header('youtube', '2026-12-01-youtube') }]);
+      assert.ok(result instanceof Error, status);
+      assert.deepEqual(JSON.parse(result.outputs.failures), [{ code, rules: ['em-dash'] }]);
+      assert.match(result.outputs.week, /^2026-1/);
+      assert.equal(api.calls.length, 0);
+    }
+    assert.deepEqual((await open('passed')).result, { opened: '[21]', tracked: '[]' });
+  });
+
+  it('writes the classified failure to GITHUB_OUTPUT and still fails', async () => {
+    const { root } = workspace();
+    const output = join(root, 'output');
+    const env = { GITHUB_OUTPUT: output, GITHUB_WORKSPACE: root, GITHUB_REPOSITORY: REPO, SOCIAL_COMMAND: 'open-review', SOCIAL_PLATFORM: 'youtube', SOCIAL_SKILLS_DIR: '/skills', SOCIAL_SINCE: '1000', SOCIAL_AGENT_OUTCOME: 'failure' };
+    await assert.rejects(main(env, fakeApi([]), { run: fakeRun().run }), /wrote no batch/);
+    assert.equal(readFileSync(output, 'utf8'), 'failures=[{"code":"no-batch"}]\nweek=\n');
+    await assert.rejects(main({ ...env, SOCIAL_COMMAND: 'matrix', SOCIAL_PLATFORMS: 'nope' }, fakeApi([])));
+  });
+
   it('rejects an unsafe batches directory from the profile', async () => {
     const { root } = workspace();
     const { run } = fakeRun({ 'social-manifest.mjs config': () => ({ code: 0, stdout: '../outside\n', stderr: '' }) });
@@ -855,6 +914,59 @@ describe('Slack notifications', () => {
 
   it('parses issue lists in any form', () => {
     assert.deepEqual(issueList('[7,9] [] #12 7'), [7, 9, 12]);
+  });
+});
+
+describe('notifyFailure', () => {
+  const context = (values = {}) => Object.entries({
+    'job-status': 'failure', 'timeout-minutes': '90', settings: 'success', 'app-token': 'skipped', prompt: 'success', setup: 'success',
+    agent: 'failure', 'agent-failure': 'timeout', scripts: 'success', open: 'failure', 'open-failures': '[{"code":"no-batch"}]', week: '', ...values
+  }).map(([name, value]) => `${name}=${value}`).join('\n');
+  const ctx = (values, extra = {}, env = { SLACK_BOT_TOKEN: 'xoxb-test-token' }) => ctxFor({ platform: 'youtube', 'slack-approval-channel': 'C2', 'failure-context': context(values), ...extra }, env);
+
+  it('posts the platform, the week, the reasons, and the run link', async () => {
+    const slack = fakeSlack();
+    assert.deepEqual(await notifyFailure(ctx({}, { start: '2027-01-04' }), silent, { fetch: slack.fetch }), { notified: 'true' });
+    assert.equal(slack.calls.length, 1);
+    assert.equal(slack.calls[0].body.channel, 'C2');
+    assert.equal(slack.calls[0].body.text, [
+      '*YouTube: content generation failed* for the week of 2027-01-04.',
+      '• The agent stopped at its time limit (90 minutes).',
+      '• No batch was written, so no review issue was opened.',
+      '<https://github.com/octo/app/actions/runs/99|Workflow run>'
+    ].join('\n'));
+  });
+
+  it('prefers the week of the batch and says when no date is known', async () => {
+    const slack = fakeSlack();
+    await notifyFailure(ctx({ week: '2027-01-05 to 2027-01-08' }, { start: '2027-01-04' }), silent, { fetch: slack.fetch });
+    await notifyFailure(ctx({ week: '<!here>' }, { start: '<!channel>' }), silent, { fetch: slack.fetch });
+    assert.match(slack.calls[0].body.text, /for the week of 2027-01-05 to 2027-01-08\.\n/);
+    assert.match(slack.calls[1].body.text, /failed\* for the next week \(no start date set\)\.\n/);
+    assert.doesNotMatch(slack.calls[1].body.text, /<!/);
+  });
+
+  it('does not call a green job without a review issue a failure', async () => {
+    const slack = fakeSlack();
+    await notifyFailure(ctx({ 'job-status': 'success', agent: 'success', open: 'success', reviewed: 'false' }), silent, { fetch: slack.fetch });
+    assert.match(slack.calls[0].body.text, /^\*YouTube: no review issue opened\* .*\n• The agent finished without a new batch/);
+  });
+
+  it('sends nothing without the token or the channel, or for a run a person cancelled', async () => {
+    const slack = fakeSlack();
+    for (const off of [ctx({}, {}, {}), ctx({}, { 'slack-approval-channel': '' }), ctx({ 'job-status': 'cancelled' })]) {
+      assert.deepEqual(await notifyFailure(off, silent, { fetch: slack.fetch }), { notified: 'false' });
+    }
+    assert.equal(slack.calls.length, 0);
+  });
+
+  it('only warns when Slack fails', async () => {
+    const warnings = [];
+    const slack = fakeSlack({ 'chat.postMessage': { ok: false, error: 'not_in_channel' } });
+    const env = { SOCIAL_COMMAND: 'notify-failure', SOCIAL_PLATFORM: 'x', SOCIAL_SLACK_APPROVAL_CHANNEL: 'C2', SOCIAL_FAILURE_CONTEXT: context(), SLACK_BOT_TOKEN: 'xoxb-test-token' };
+    assert.deepEqual(await main(env, null, { fetch: slack.fetch }), { notified: 'false' });
+    assert.deepEqual(await notifyFailure(ctx(), { ...silent, warning: (message) => warnings.push(message) }, { fetch: slack.fetch }), { notified: 'false' });
+    assert.deepEqual(warnings, ['Slack failure notice failed: Slack chat.postMessage failed: not_in_channel']);
   });
 });
 
