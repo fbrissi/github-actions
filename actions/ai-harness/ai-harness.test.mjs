@@ -250,9 +250,16 @@ describe('run.sh', () => {
     assert.equal(claude('error'), 'failure=error\n');
     assert.equal(claude('stopped'), 'failure=error\n');
     assert.equal(failure('opencode', {}), '');
-    for (const [status, reason] of [[124, 'timeout'], [137, 'timeout'], [3, 'error']]) {
+    // The date stub moves the clock by `took` seconds between the start and the end of the run.
+    for (const [status, took, reason] of [[124, 0, 'timeout'], [137, 90, 'timeout'], [137, 59, 'error'], [3, 90, 'error']]) {
+      const clock = join(root, 'clock');
+      rmSync(clock, { force: true });
+      write(join(bin, 'date'), `#!/usr/bin/env bash\nif [ -e "${clock}" ]; then echo ${1000 + took}; else touch "${clock}"; echo 1000; fi\n`, 0o755);
       write(join(bin, 'opencode'), `#!/usr/bin/env bash\nexit ${status}\n`, 0o755);
-      assert.equal(failure('opencode', {}), `failure=${reason}\n`);
+      assert.equal(failure('opencode', { AI_TIMEOUT_MINUTES: '1' }), `failure=${reason}\n`, `${status} after ${took} s`);
+      rmSync(clock);
+      write(join(bin, 'claude'), `#!/usr/bin/env bash\ncat >/dev/null\nexit ${status}\n`, 0o755);
+      assert.equal(failure('claude', { ANTHROPIC_API_KEY: 'test', AI_TIMEOUT_MINUTES: '1' }), `failure=${reason}\n`, `claude ${status} after ${took} s`);
     }
     const result = run('run.sh', base('opencode'));
     assert.equal(result.status, 3, 'keeps the exit status without GITHUB_OUTPUT');

@@ -61,12 +61,13 @@ if [ -n "$agent" ] && ! [[ "$agent" =~ ^[A-Za-z0-9_.:-]+$ ]]; then
   exit 1
 fi
 
-# The `failure` output: timeout(1) exits 124, or 137 after --kill-after.
+# The `failure` output. timeout(1) exits 124, or 137 after --kill-after; a run killed for lack of memory also gives 137,
+# but before the time limit.
 report_failure() {
-  local reason="$1" status="${2:-}"
-  case "$status" in
-    124 | 137) reason=timeout ;;
-  esac
+  local reason="$1" status="${2:-}" elapsed="${3:-0}"
+  if [ "$status" = 124 ] || { [ "$status" = 137 ] && [ "$elapsed" -ge $((timeout_minutes * 60)) ]; }; then
+    reason=timeout
+  fi
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
     echo "failure=$reason" >> "$GITHUB_OUTPUT"
   fi
@@ -116,12 +117,14 @@ case "$AI_HARNESS" in
     fi
     command+=("$AI_PROMPT")
     status=0
+    started="$(date +%s)"
     timeout --foreground --kill-after=30s "${timeout_minutes}m" "${command[@]}" 2>&1 | tee "$AI_OUTPUT_FILE" || status=$?
+    elapsed=$(($(date +%s) - started))
     if [ -n "$opened_files" ]; then
       node "$opened_files_script" opencode "$session_title" "$export_dir" "$opened_files" || true
     fi
     if [ "$status" -ne 0 ]; then
-      report_failure error "$status"
+      report_failure error "$status" "$elapsed"
     fi
     exit "$status"
     ;;
@@ -210,10 +213,12 @@ case "$AI_HARNESS" in
       status=0
       # stdout (the JSON result) goes to a file; stderr streams to the log as it comes (a killed step still shows it)
       # and is kept for the result check. With pipefail the status is the CLI's (or timeout's) when it fails.
+      started="$(date +%s)"
       printf '%s' "$AI_PROMPT" |
         env -u "$unset_other" timeout --foreground --kill-after=30s "${timeout_minutes}m" "${command[@]}" 2>&1 >"$run_file" |
         tee "$stderr_file" >&2 ||
         status=$?
+      elapsed=$(($(date +%s) - started))
       if [ -n "$opened_files" ]; then
         # Leaves in stdout_file what `--output-format json` would have printed. After a fallback the list is of the last
         # attempt only, the one that gave the answer.
@@ -234,7 +239,7 @@ case "$AI_HARNESS" in
         report_failure plan-limit
       else
         summary_rows+=("| $((index + 1)) | \`${credential}\` | failed |")
-        report_failure error "$status"
+        report_failure error "$status" "$elapsed"
       fi
       write_summary
       exit "$result_status"
