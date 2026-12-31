@@ -51,8 +51,8 @@ Concurrency and the issue body:
 ## Generate
 
 `social-content-generate.yml` runs one job per platform. Each job installs Node.js 24, ffmpeg and Piper TTS (`video`,
-always for YouTube; image cards render in Docker), restores the `.cache/image-cards` and `.cache/video-shorts` cache,
-and runs the platform agent through `ai-harness` in `generate` mode with the skills `social-content-plan copy-guard
+always for YouTube; image cards render in Docker) and downloads the media programs again in every run: these jobs hold
+credentials, and a job of another workflow on the same branch could have written a shared cache. It then runs the platform agent through `ai-harness` in `generate` mode with the skills `social-content-plan copy-guard
 image-cards social-review` (plus `video-shorts`, and `extra-skills`). The agent uploads to Drive under
 `<drive root>/<Platform>/<YYYY-MM-DD HH-mm>/<date>/` (one folder per run, with a `README.md` schedule) and opens the
 issue. The agent step has `continue-on-error`: a deterministic step

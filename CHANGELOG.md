@@ -37,6 +37,9 @@ generation plans with what they learned. Existing callers need no change.
 - **`social-content-generate.yml`** reads the optional `copy-guard.json` of a batch: `failed`, `correcting`, or a guard that
   could not run fails the job and opens no review issue. The Slack review message says how many items the copy guard left
   out. A batch already in review is never failed by a later report.
+- **`social-content-generate.yml`** and **`social-content-adjust.yml`** no longer use the Actions cache for the media tools:
+  every workflow on the branch shares it, and one of them now runs an agent that reads public pages. Each run downloads
+  Playwright, the Piper voice, and Remotion again, which takes some minutes.
 
 ### Fixed
 

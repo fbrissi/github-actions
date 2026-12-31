@@ -369,16 +369,6 @@ jobs:
         with:
           command: setup-media-tools
 
-      # Playwright image, playwright-core, the Piper voice, and the Remotion studio are downloaded on the first run.
-      - name: Restore media cache
-        id: media-cache
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            .cache/image-cards
-            .cache/video-shorts
-          key: social-content-media-${{ runner.os }}-${{ runner.arch }}-${{ inputs.skills-ref }}-${{ steps.settings.outputs.video }}
-
       # Only for a profile with social_memory, and nothing here can fail the generation: without the brief and the
       # learnings the agent plans as before.
       - name: Fetch memory scripts
@@ -506,15 +496,6 @@ jobs:
             echo 'GOOGLE_DRIVE_REFRESH_TOKEN='
             echo 'OPEN_AI_TOKEN='
           } >> "$GITHUB_ENV"
-
-      - name: Save media cache
-        if: ${{ steps.agent.outcome == 'success' && steps.media-cache.outputs.cache-hit != 'true' && hashFiles('.cache/image-cards/**', '.cache/video-shorts/**') != '' }}
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            .cache/image-cards
-            .cache/video-shorts
-          key: ${{ steps.media-cache.outputs.cache-primary-key }}
 
       - name: Fetch review scripts
         id: skills

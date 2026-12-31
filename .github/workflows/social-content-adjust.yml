@@ -368,16 +368,6 @@ jobs:
         with:
           command: setup-media-tools
 
-      - name: Restore media cache
-        id: media-cache
-        if: ${{ steps.gate.outputs.allowed == 'true' }}
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            .cache/image-cards
-            .cache/video-shorts
-          key: social-content-media-${{ runner.os }}-${{ runner.arch }}-${{ inputs.skills-ref }}-${{ steps.agent-settings.outputs.video }}
-
       - name: Load secrets from AWS
         if: ${{ success() && (steps.gate.outputs.allowed == 'true') && inputs.aws-role-to-assume != '' && inputs.secrets-id != '' }}
         uses: fbrissi/github-actions/actions/aws-secrets@v4
@@ -442,15 +432,6 @@ jobs:
             echo 'GOOGLE_DRIVE_REFRESH_TOKEN='
             echo 'OPEN_AI_TOKEN='
           } >> "$GITHUB_ENV"
-
-      - name: Save media cache
-        if: ${{ steps.agent.outcome == 'success' && steps.media-cache.outputs.cache-hit != 'true' && hashFiles('.cache/image-cards/**', '.cache/video-shorts/**') != '' }}
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            .cache/image-cards
-            .cache/video-shorts
-          key: ${{ steps.media-cache.outputs.cache-primary-key }}
 
       # App tokens expire after one hour, which the agent can outlast. If this one cannot be created, the first is tried.
       - name: Renew GitHub App token

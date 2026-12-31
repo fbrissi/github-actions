@@ -148,6 +148,15 @@ describe('social-content-generate with a social memory', () => {
   });
 });
 
+describe('jobs with credentials', () => {
+  it('restore no cache, which the agent of the competitor watch could have written', () => {
+    for (const name of ['adjust', 'competitor-watch', 'generate', 'publish', 'results']) {
+      const file = name === 'competitor-watch' || name === 'results' ? `social-${name}.yml` : `social-content-${name}.yml`;
+      assert.doesNotMatch(readWorkflow(file), /actions\/cache|\n\s+cache: /, file);
+    }
+  });
+});
+
 describe('social-results', () => {
   const text = readWorkflow('social-results.yml');
   const jobs = jobsOf(text);
