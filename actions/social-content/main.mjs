@@ -793,8 +793,11 @@ async function openBatches(ctx, api, log, found, { run = runNode } = {}) {
   const gateOf = (path) => gateReason(readText(join(dirname(path), GUARD_REPORT)));
   const written = newManifests(ctx.cwd, batchesDir, platform, since);
   const manifests = written.filter((path) => existsSync(path));
-  // A report without a manifest matters only when it is all the run left.
-  const orphans = written.filter((path) => !existsSync(path) && gateOf(path));
+  // A report without a manifest matters only when it is all the run left, and did not pass.
+  const reports = written.filter((path) => !existsSync(path));
+  const orphans = reports.filter((path) => gateOf(path));
+  const ignoreReport = (path) => log.warning(`Ignored the copy guard report of ${dirname(path).slice(ctx.cwd.length + 1)}, which has no manifest: ${gateOf(path) ? GATE_MESSAGES[gateOf(path).code] : 'it reports no failure'}.`);
+  reports.filter((path) => !orphans.includes(path)).forEach(ignoreReport);
   if (!manifests.length && !orphans.length) {
     if (ctx['agent-outcome'] !== 'success') {
       found.reasons.push({ code: 'no-batch' });
@@ -896,6 +899,8 @@ async function openBatches(ctx, api, log, found, { run = runNode } = {}) {
       const gate = gateOf(path);
       failBatch(dirname(path).slice(ctx.cwd.length + 1), gate, GATE_MESSAGES[gate.code]);
     }
+  } else {
+    orphans.forEach(ignoreReport);
   }
   if (failures.length) throw new Error(`Could not open every ${platform} review issue:\n${failures.join('\n')}`);
   return { opened: JSON.stringify(opened), tracked: JSON.stringify(tracked), batches: reviewed.filter(isRepoPath).join('\n') };

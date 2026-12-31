@@ -651,21 +651,29 @@ describe('openReview', () => {
     }
   });
 
-  it('fails on a report without a manifest only when the run left no other batch, and ignores one that passed', async () => {
+  it('fails on a report without a manifest only when the run left no other batch, and warns about each one it ignores', async () => {
+    let warnings;
     const open = async (status, { issues = null, extra = {} } = {}) => {
+      warnings = [];
       const { root, write } = workspace();
       const orphan = write('youtube', 'orphan', manifest);
       rmSync(orphan);
       writeFileSync(orphan.replace('manifest.json', 'copy-guard.json'), JSON.stringify({ schema: 'social-copy-guard-report/v1', status, batch_id: null, rejected: [], failed_items: [] }));
       if (issues) write('youtube', '2026-12-01-youtube', manifest);
       const api = fakeApi([['GET', /\/issues\?state=open/, issues ?? []], ['GET', /\/labels\//, {}], ['POST', /\/issues$/, { number: 21, html_url: 'https://github.com/octo/app/issues/21' }], ['PATCH', /\/issues\/21$/, {}]]);
-      return openReview(baseCtx(root, extra), api, silent, { run: fakeRun().run }).catch((error) => JSON.parse(error.outputs.failures).map(({ code }) => code));
+      return openReview(baseCtx(root, extra), api, { ...silent, warning: (message) => warnings.push(message) }, { run: fakeRun().run }).catch((error) => JSON.parse(error.outputs.failures).map(({ code }) => code));
     };
+    const ignored = () => warnings.filter((message) => /^Ignored the copy guard report of out\/batches\/youtube\/orphan, which has no manifest: /.test(message)).length;
     assert.deepEqual(await open('correcting'), ['copy-guard-correcting']);
+    assert.equal(ignored(), 0, 'reported as the failure');
     assert.deepEqual(await open('passed'), { opened: '[]', tracked: '[]', batches: '' });
+    assert.equal(ignored(), 1);
     assert.deepEqual(await open('passed', { extra: { 'agent-outcome': 'failure' } }), ['no-batch']);
+    assert.equal(ignored(), 1);
     assert.deepEqual(await open('correcting', { issues: [] }), { opened: '[21]', tracked: '[]', batches: 'out/batches/youtube/2026-12-01-youtube/manifest.json' });
+    assert.equal(ignored(), 1);
     assert.deepEqual(await open('failed', { issues: [{ number: 31, state: 'open', body: header('youtube', '2026-12-01-youtube') }] }), { opened: '[]', tracked: '[31]', batches: 'out/batches/youtube/2026-12-01-youtube/manifest.json' });
+    assert.equal(ignored(), 1);
   });
 
   it('names the copy guard gate, not the upload, when the gate refused the batch', async () => {
