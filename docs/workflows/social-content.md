@@ -207,11 +207,11 @@ jobs:
 | `google-drive-client-id` | `GOOGLE_DRIVE_CLIENT_ID` variable, then secret | Google OAuth client ID of the Drive app. |
 | `instagram-user-id` | `INSTAGRAM_USER_ID` variable | Your own professional account ID, which reads the public data of others with `INSTAGRAM_DISCOVERY_TOKEN`. |
 | `slack-insights-channel` | `SLACK_INSIGHTS_CHANNEL` variable | Slack channel ID of the summary and the failure notice; empty turns both off. |
-| `environment` | `""` | Environment of the agent's job: only the model token and the read keys. |
+| `environment` | `""` | Environment of the agent's job: only the model token and the read keys. Required with `aws-role-to-assume`. |
 | `memory-environment` | `""` | Environment of the other jobs: the Drive and Slack credentials. |
 | `runs-on` | `CI_RUNNER_SOCIAL_COMPETITOR_WATCH`, then `CI_RUNNER`, then `ubuntu-latest` | Runner label. |
 | `aws-role-to-assume`, `aws-region`, `secrets-id`, `secrets-map` | `""` (`us-east-1`) | Role and secret of the agent's job, with only the model token and the read keys. |
-| `memory-role-to-assume`, `memory-secrets-id`, `memory-secrets-map` | `""` | Role and secret of the other jobs, with the Drive and Slack keys. Required with `aws-role-to-assume`. |
+| `memory-role-to-assume`, `memory-secrets-id`, `memory-secrets-map` | `""` | Role and secret of the other jobs, with the Drive and Slack keys. Required with `aws-role-to-assume`, and different from its role and secret. |
 
 Secrets: `GOOGLE_DRIVE_CLIENT_SECRET` and `GOOGLE_DRIVE_REFRESH_TOKEN` (required, as GitHub secrets or `memory-secrets-id`
 keys), `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` for `claude`, `OPEN_AI_TOKEN` for an `openai/` OpenCode model;
@@ -219,10 +219,13 @@ optional `GOOGLE_DRIVE_CLIENT_ID` and `SLACK_BOT_TOKEN`, and the read keys `BRAV
 `INSTAGRAM_DISCOVERY_TOKEN`, `YOUTUBE_API_KEY`, and `X_BEARER_TOKEN`. Pass keys that can only read: never the publishing
 tokens. Threads has no read-only key, so it is always skipped.
 
-With AWS, any step of the agent's job can read everything its role can read. So `memory-role-to-assume` is required, its
-trust policy must accept only `repo:<owner>/<repo>:environment:<memory-environment>`, `memory-environment` must be set and
-differ from `environment`, and the role of the agent's job must not read `memory-secrets-id`. The run is refused without the
-second role or with one environment; the policies themselves are yours to check. Use GitHub-hosted or ephemeral runners,
+With AWS, any step of the agent's job can read everything its role can read, and can ask for a role of any other workflow
+whose trust policy accepts the job. The run is refused without `memory-role-to-assume`, without `environment` or
+`memory-environment`, and when the two roles, secrets, or environments are the same. The policies are yours to check, for
+**every** role that reads Drive, Slack, App, or publishing keys, of this and the other workflows
+([Trust policies](#trust-policies)): none may trust the environment of the agent's job, a `ref:` subject, or
+`repo:<owner>/<repo>:*`. Without an `environment` the subject of the agent's job is `ref:refs/heads/<branch>`, so set one
+also when this workflow uses only GitHub secrets but another role in the account trusts the repository. Use GitHub-hosted or ephemeral runners,
 so nothing the agent left on a machine is there when the next job runs. Artifacts of a public repository can be downloaded by
 anyone signed in to GitHub, including the registry and the brief.
 
@@ -302,7 +305,7 @@ jobs:
 | `slack-insights-channel` | `SLACK_INSIGHTS_CHANNEL` variable | Slack channel ID of the summary and the failure notice; empty turns both off. |
 | `environment` | `""` | Environment of the jobs. |
 | `runs-on` | `CI_RUNNER`, then `ubuntu-latest` | Runner label. |
-| `aws-role-to-assume`, `aws-region`, `secrets-id`, `secrets-map` | `""` (`us-east-1`) | Role and secret with the keys below. No agent runs here, so the role of `social-content-publish.yml` fits. |
+| `aws-role-to-assume`, `aws-region`, `secrets-id`, `secrets-map` | `""` (`us-east-1`) | Role and secret with the keys below. No agent runs here, so the role of `social-content-publish.yml` fits, but only when it trusts just the environment of these jobs, never a `ref:` subject or `repo:<owner>/<repo>:*` ([Trust policies](#trust-policies)). |
 | `repo-secrets-id` | `""` | Secret with only this repository's keys: Drive and Slack. |
 | `threads-token-secret-id` | `""` | The secret where the publishing workflow keeps the renewed Threads token ([Tokens in AWS](#tokens-in-aws)); only read here. |
 
@@ -326,6 +329,61 @@ facebook:month-end-reel needs read_insights, pages_read_engagement
 Missed in the last 14 days, no longer readable: 1
 Learnings: 2 confirmed, 5 candidates, 1 expired
 Workflow run
+```
+
+## Trust policies
+
+With AWS, give each group of jobs its own GitHub environment and role, and let each role trust exactly one environment.
+Both weekly workflows, with the environments `social-watch` (the agent), `social-memory`, and `social-results`:
+
+| Role | Trusted subject | May read |
+|---|---|---|
+| `social-watch`, `aws-role-to-assume` of the competitor watch | `repo:<owner>/<repo>:environment:social-watch` | `secrets-id`: the model token and the read keys |
+| `social-memory`, `memory-role-to-assume` of the competitor watch | `repo:<owner>/<repo>:environment:social-memory` | `memory-secrets-id`: Drive and Slack |
+| `social-results`, `aws-role-to-assume` of the results | `repo:<owner>/<repo>:environment:social-results` | `secrets-id` of the results: Drive, Slack, and the platform tokens |
+
+The trust policy of the `social-results` role; the other two differ only in the environment name:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "Federated": "arn:aws:iam::<account>:oidc-provider/token.actions.githubusercontent.com" },
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "StringEquals": {
+          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+          "token.actions.githubusercontent.com:sub": "repo:<owner>/<repo>:environment:social-results"
+        }
+      }
+    }
+  ]
+}
+```
+
+Use `StringEquals`, never `StringLike` with a `*`, and limit the deployment branches of each environment to the default
+branch. To let the results use the role of the publishing workflow instead, pass the environment that role trusts as
+`environment`. Then pass the names to the callers:
+
+```yaml
+# Competitor watch
+with:
+  environment: social-watch
+  aws-role-to-assume: arn:aws:iam::<account>:role/social-watch
+  secrets-id: social/watch
+  memory-environment: social-memory
+  memory-role-to-assume: arn:aws:iam::<account>:role/social-memory
+  memory-secrets-id: social/memory
+```
+
+```yaml
+# Results
+with:
+  environment: social-results
+  aws-role-to-assume: arn:aws:iam::<account>:role/social-results
+  secrets-id: social/results
 ```
 
 ## Weekly order

@@ -46,7 +46,7 @@ on:
       aws-role-to-assume:
         description: >-
           AWS IAM role ARN assumed through GitHub OIDC to read the secrets below. No agent runs in this workflow, so the role
-          of `social-content-publish.yml` is safe here. Empty uses only GitHub secrets.
+          of `social-content-publish.yml` fits, when its trust policy accepts only the environment of these jobs. Empty uses only GitHub secrets.
         required: false
         type: string
         default: ""

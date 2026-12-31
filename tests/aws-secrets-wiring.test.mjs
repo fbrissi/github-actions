@@ -606,6 +606,20 @@ describe('environment guards', { skip: !modernBash && 'needs bash 4 or newer' },
     assert.equal(guard(WATCH, script, { MEMORY_ENVIRONMENT: '', AGENT_ENVIRONMENT: '' }).status, 1);
     assert.equal(guard(WATCH, script, { MEMORY_ENVIRONMENT: 'Social-Watch', AGENT_ENVIRONMENT: 'social-watch' }).status, 1);
   });
+  it('the competitor watch refuses an agent role without its own environment, role, and secret', () => {
+    const script = stepScript(readFileSync(join(dir, WATCH), 'utf8'), 'Check the agent role');
+    const env = { AGENT_ENVIRONMENT: 'social-watch', AGENT_ROLE: 'watch', MEMORY_ROLE: 'memory', AGENT_SECRETS_ID: 'watch', MEMORY_SECRETS_ID: 'memory' };
+    const refuse = (change, message) => {
+      const run = guard(WATCH, script, { ...env, ...change });
+      assert.equal(run.status, 1);
+      assert.match(run.stdout, message);
+    };
+    assert.equal(guard(WATCH, script, env).status, 0);
+    assert.equal(guard(WATCH, script, { ...env, AGENT_SECRETS_ID: '', MEMORY_SECRETS_ID: '' }).status, 0);
+    refuse({ AGENT_ENVIRONMENT: '' }, /environment must be set/);
+    refuse({ MEMORY_ROLE: 'watch' }, /memory-role-to-assume must differ/);
+    refuse({ MEMORY_SECRETS_ID: 'watch' }, /memory-secrets-id must differ/);
+  });
   it('code-review refuses an empty publish-environment or the agent environment', () => {
     const script = stepScript(readFileSync(join(dir, 'code-review.yml'), 'utf8'), 'Check the publish environment');
     assert.equal(guard('code-review', script, { PUBLISH_ENVIRONMENT: 'ai-publish', AGENT_ENVIRONMENT: 'code-review' }).status, 0);

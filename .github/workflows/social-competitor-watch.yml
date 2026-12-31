@@ -69,7 +69,7 @@ on:
         type: string
         default: ""
       environment:
-        description: GitHub environment of the agent's job. Keep only the model token and the read keys there, never the Drive or Slack credentials. Empty runs without one.
+        description: GitHub environment of the agent's job. Keep only the model token and the read keys there, never the Drive or Slack credentials. Required with `aws-role-to-assume`; set it whenever an AWS role trusts a branch of this repository. Empty runs without one.
         required: false
         type: string
         default: ""
@@ -87,7 +87,7 @@ on:
         description: >-
           AWS IAM role ARN the agent's job assumes through GitHub OIDC to read `secrets-id`. The agent runs in that job, so
           the role must read nothing but the model token and the read keys: never `memory-secrets-id`. Needs
-          `memory-role-to-assume`. Empty uses only GitHub secrets.
+          `environment` and a different `memory-role-to-assume`. Empty uses only GitHub secrets.
         required: false
         type: string
         default: ""
@@ -208,6 +208,29 @@ jobs:
         run: |
           if [ -z "$MEMORY_ENVIRONMENT" ] || [ "${MEMORY_ENVIRONMENT,,}" = "${AGENT_ENVIRONMENT,,}" ]; then
             echo '::error::With memory-role-to-assume, memory-environment must be set and differ from environment: the role that reads the Drive credentials must trust only an environment the agent never runs in.'
+            exit 1
+          fi
+
+      # Without an environment the OIDC subject of the agent's job is the branch, which the roles of other jobs may trust.
+      - name: Check the agent role
+        if: ${{ inputs.aws-role-to-assume != '' }}
+        env:
+          AGENT_ENVIRONMENT: ${{ inputs.environment }}
+          AGENT_ROLE: ${{ inputs.aws-role-to-assume }}
+          MEMORY_ROLE: ${{ inputs.memory-role-to-assume }}
+          AGENT_SECRETS_ID: ${{ inputs.secrets-id }}
+          MEMORY_SECRETS_ID: ${{ inputs.memory-secrets-id }}
+        run: |
+          if [ -z "$AGENT_ENVIRONMENT" ]; then
+            echo '::error::With aws-role-to-assume, environment must be set: without it the agent job gets an OIDC token for the branch, which roles that read other credentials may trust.'
+            exit 1
+          fi
+          if [ "$MEMORY_ROLE" = "$AGENT_ROLE" ]; then
+            echo '::error::memory-role-to-assume must differ from aws-role-to-assume: the role of the agent job must not read the Drive and Slack credentials.'
+            exit 1
+          fi
+          if [ -n "$MEMORY_SECRETS_ID" ] && [ "$MEMORY_SECRETS_ID" = "$AGENT_SECRETS_ID" ]; then
+            echo '::error::memory-secrets-id must differ from secrets-id: the agent job can read everything in secrets-id.'
             exit 1
           fi
 

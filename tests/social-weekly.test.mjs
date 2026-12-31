@@ -29,6 +29,13 @@ describe('social-competitor-watch', () => {
     assert.deepEqual([secretsOf(jobs.pull.block), secretsOf(jobs.save.block), secretsOf(jobs.notify.block)], [DRIVE, DRIVE, ['SLACK_BOT_TOKEN']]);
   });
 
+  it('checks the roles and environments before anything else, with any AWS role', () => {
+    const names = stepsOf(jobs.pull).map((step) => /name: (.+)/.exec(step)?.[1]);
+    assert.deepEqual(names.slice(0, 3), ['Refuse AWS secrets without a memory role', 'Check the memory environment', 'Check the agent role']);
+    assert.ok(stepsOf(jobs.pull)[2].includes("if: ${{ inputs.aws-role-to-assume != '' }}"));
+    assert.deepEqual(jobs.watch.needs, ['pull']);
+  });
+
   it('gives the jobs with the Drive credentials their own checkout and scripts, and checks the files before any credential', () => {
     for (const name of ['pull', 'save']) {
       const steps = stepsOf(jobs[name]);
