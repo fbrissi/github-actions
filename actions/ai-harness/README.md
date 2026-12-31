@@ -240,5 +240,6 @@ The agent can run `rtk bypass <command>` to get the raw output. When rtk cannot 
 |---|---|
 | `harness` | The resolved harness. |
 | `output-file` | File that holds the harness output, for verification steps. |
+| `failure` | Why a failed run failed: `timeout` (it reached `timeout-minutes`), `plan-limit` (the claude.ai plan usage limit, with no fallback), or `error`. Empty after a success or when the run did not start. Set also when the step fails, so a later step can read it. |
 | `opened-files-file` | JSON file with the repository-relative paths the agent opened, `<output-file>.opened-files.json`. Empty unless `opened-files` is `true`. |
 | `rtk-gain-file` | File with `rtk gain --all --format json` for the run (aggregate token counts only). Empty when rtk did not run. |

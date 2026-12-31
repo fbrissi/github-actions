@@ -61,6 +61,17 @@ if [ -n "$agent" ] && ! [[ "$agent" =~ ^[A-Za-z0-9_.:-]+$ ]]; then
   exit 1
 fi
 
+# The `failure` output: timeout(1) exits 124, or 137 after --kill-after.
+report_failure() {
+  local reason="$1" status="${2:-}"
+  case "$status" in
+    124 | 137) reason=timeout ;;
+  esac
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    echo "failure=$reason" >> "$GITHUB_OUTPUT"
+  fi
+}
+
 case "$AI_HARNESS" in
   opencode)
     command=(opencode run --thinking --dangerously-skip-permissions)
@@ -108,6 +119,9 @@ case "$AI_HARNESS" in
     timeout --foreground --kill-after=30s "${timeout_minutes}m" "${command[@]}" 2>&1 | tee "$AI_OUTPUT_FILE" || status=$?
     if [ -n "$opened_files" ]; then
       node "$opened_files_script" opencode "$session_title" "$export_dir" "$opened_files" || true
+    fi
+    if [ "$status" -ne 0 ]; then
+      report_failure error "$status"
     fi
     exit "$status"
     ;;
@@ -217,8 +231,10 @@ case "$AI_HARNESS" in
         summary_rows+=("| $((index + 1)) | \`${credential}\` | success |")
       elif node "$result_script" --plan-limit "$stdout_file" "$stderr_file" "$status"; then
         summary_rows+=("| $((index + 1)) | \`${credential}\` | plan usage limit reached, no fallback |")
+        report_failure plan-limit
       else
         summary_rows+=("| $((index + 1)) | \`${credential}\` | failed |")
+        report_failure error "$status"
       fi
       write_summary
       exit "$result_status"
