@@ -14,7 +14,7 @@ on:
         type: string
         default: ""
       skills-ref:
-        description: Tag or commit SHA of fbrissi/ai-skills whose `social-memory.mjs` has the `pull` and `push` commands.
+        description: Tag or commit SHA of fbrissi/ai-skills, v2.1.0 or newer.
         required: false
         type: string
         default: v2

@@ -9,7 +9,7 @@ on:
         type: string
         default: docs/ai/social-content.md
       skills-ref:
-        description: Tag or commit SHA of fbrissi/ai-skills with the `social-results` skill.
+        description: Tag or commit SHA of fbrissi/ai-skills, v2.1.0 or newer.
         required: false
         type: string
         default: v2

@@ -139,7 +139,7 @@ When the profile sets `social_memory` (a Drive folder of the ai-skills scripts),
 no new permission, input, or secret:
 
 - Before the agent, a step downloads the last competitive brief and the learnings to where the planner reads them. With
-  no `social_memory`, a `skills-ref` without the command, or a failed read, the agent plans without them; the generation
+  no `social_memory`, a `skills-ref` older than v2.1.0, or a failed read, the agent plans without them; the generation
   never fails because of it.
 - After every platform, the job `Record New Ideas` records the new ideas of the batches in review. The platform jobs
   run at the same time and the memory takes one writer at a time, so they only hand over their manifests (artifacts
@@ -166,7 +166,7 @@ happen fails the job. The artifact of the agent is kept seven days, so a failed 
 
 When the saved registry cannot be read, the run goes on: the brief is still useful, but its discoveries are not saved
 (the memory keeps its registry, and `push` fails), and the next run recovers. The run stops before the agent when it could
-never be saved: no `social_memory` in the profile, an invalid profile, a `skills-ref` without the commands, or refused Drive
+never be saved: no `social_memory` in the profile, an invalid profile, a `skills-ref` older than v2.1.0, or refused Drive
 credentials.
 
 ```yaml
@@ -201,7 +201,7 @@ jobs:
 |---|---|---|
 | `profile` | `docs/ai/social-content.md` | Profile with `competitor_watch` and `social_memory` in its `## Parameters`, and an Allowed claims section. |
 | `instructions` | `""` | Extra instructions for this run. |
-| `skills-ref` | `v2` | fbrissi/ai-skills tag or SHA whose `social-memory.mjs` has the `pull` and `push` commands. |
+| `skills-ref` | `v2` | fbrissi/ai-skills tag or SHA, v2.1.0 or newer. |
 | `harness`, `opencode-model`, `opencode-variant`, `claude-model`, `claude-effort` | variables | See [Variables](../configuration.md#variables); the stage is `SOCIAL_COMPETITOR_WATCH`. |
 | `timeout-minutes` / `job-timeout-minutes` | `60` / `80` | Agent and agent job timeouts. |
 | `google-drive-client-id` | `GOOGLE_DRIVE_CLIENT_ID` variable, then secret | Google OAuth client ID of the Drive app. |
@@ -298,7 +298,7 @@ jobs:
 | Input | Default | Description |
 |---|---|---|
 | `profile` | `docs/ai/social-content.md` | Profile; without `social_memory` the run reads nothing and ends green. |
-| `skills-ref` | `v2` | fbrissi/ai-skills tag or SHA with the `social-results` skill. |
+| `skills-ref` | `v2` | fbrissi/ai-skills tag or SHA, v2.1.0 or newer. |
 | `google-drive-client-id` | `GOOGLE_DRIVE_CLIENT_ID` variable, then secret | Google OAuth client ID of the Drive app. |
 | `facebook-page-id` | `FACEBOOK_PAGE_ID` variable | Facebook Page. |
 | `linkedin-organization-id` | `LINKEDIN_ORGANIZATION_ID` variable, then secret | LinkedIn Page. |
@@ -394,7 +394,8 @@ moment: a run that is late or failed does not stop it, it plans with the last sa
 
 Every job that writes the memory is in the concurrency group `fbrissi-social-memory-<owner>/<repo>`, so two of them never
 write at the same time. GitHub keeps one waiting job per group and a newer one cancels it, so do not start these workflows
-together. A caller must not use that group name itself: the run would wait for its own job. Two callers of one repository
+together. A whole competitor watch run also waits for the one before it: when a third run replaces it while it waits, GitHub
+cancels it before any job starts, so it sends no Slack notice. A caller must not use that group name itself: the run would wait for its own job. Two callers of one repository
 that use different profiles share the group.
 
 ## Adjust
