@@ -497,6 +497,7 @@ jobs:
     outputs:
       agent: ${{ steps.task.outputs.agent }}
       milestone: ${{ steps.task.outputs.milestone }}
+      app_slug: ${{ steps.app-token.outputs.app-slug }}
       dispatch-requests: ${{ steps.dispatch-requests.outputs.artifact-id != '' && format('ai-task-dispatch-requests-{0}-{1}', github.run_id, github.run_attempt) || '' }}
     steps:
       # With app-role-to-assume, the apps role must trust an environment the agent's jobs never run in.
@@ -900,3 +901,5 @@ jobs:
           jira-base-url: ${{ inputs.jira-base-url || vars.JIRA_BASE_URL }}
           # Only this App's own handoffs are edited when blocked sub-issues join their parent's handoff.
           bot-login: ${{ steps.app-token.outputs.app-slug }}[bot]
+          # The agent creates issues with the task App.
+          issue-author-login: ${{ needs.task.outputs.app_slug != '' && format('{0}[bot]', needs.task.outputs.app_slug) || '' }}

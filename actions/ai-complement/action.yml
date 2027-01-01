@@ -55,6 +55,10 @@ inputs:
     description: Multiline `stage=workflow file` overrides of the stage callers `finish` may dispatch (defaults as in `ai-delivery`).
     required: false
     default: ""
+  issue-author-login:
+    description: Login of the App bot that creates the agent's issues, for example `my-task-agent[bot]` (`finish`). Empty means the App that posted the reply.
+    required: false
+    default: ""
 
 outputs:
   action:
@@ -115,6 +119,7 @@ runs:
         AI_COMPLEMENT_DIRTY: ${{ inputs.dirty }}
         AI_COMPLEMENT_OUTPUT: ${{ inputs.output }}
         AI_COMPLEMENT_STAGE_WORKFLOWS: ${{ inputs.stage-workflows }}
+        AI_COMPLEMENT_ISSUE_AUTHOR_LOGIN: ${{ inputs.issue-author-login }}
       run: node "$GITHUB_ACTION_PATH/main.mjs"
 
 branding:

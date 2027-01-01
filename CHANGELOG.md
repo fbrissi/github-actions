@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v4.1.1
+
+### Fixed
+
+- **`ai-complement.yml`**: with a separate task App (`task-role-to-assume`), the stage runs that the agent requests for the
+  issues it just created are dispatched again. The check expected the App that posts the reply as their author and ignored
+  every one.
+- **`ai-task.yml`**: with a separate task App, the issues that the agent creates, such as those of `issue-intake`, are added
+  to the GitHub Project again.
+- `ai-complement` and `ai-delivery` actions: optional input `issue-author-login`, the bot that creates the issues. Empty keeps
+  the previous check.
+
 ## v4.1.0
 
 Weekly social learning: two new reusable workflows read the results of our own posts and watch the competition, and the

@@ -86,7 +86,7 @@ stateDiagram-v2
   lines of the delivery profile (`profile`, default `docs/ai/delivery.md`) on the default branch. Status moves made
   through labels, by the follow-up or by an agent, then show on the board. Problems are warnings, never failures.
 - **Created issues on the Project.** With `project` set, the follow-up of every task also adds the issues the run
-  created, with or without a status label: issues opened since the run started by `bot-login` (without it, by any bot),
+  created, with or without a status label: issues opened since the run started by the task App, `issue-author-login` (without it, by `bot-login`, and without both, by any bot),
   such as refinement sub-issues outside the milestone and `issue-intake` issues, plus the issue of an `issue-resolve`
   run (so issues intake created before this was in place reach the board on their resolve). An issue with one status
   label gets its option; one without a status label gets the state its lifecycle maps to:

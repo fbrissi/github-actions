@@ -379,6 +379,7 @@ jobs:
       dirty: ${{ steps.collect.outputs.dirty }}
       bundle: ${{ steps.collect.outputs.bundle }}
       push_blocked: ${{ steps.collect.outputs.push_blocked }}
+      app_slug: ${{ steps.app-token.outputs.app-slug }}
     steps:
       # With app-role-to-assume, the apps role must trust an environment the agent's jobs never run in.
       - name: Check the publish environment
@@ -773,3 +774,5 @@ jobs:
           dirty: ${{ needs.complement.outputs.dirty }}
           output: ${{ needs.complement.outputs.output }}
           stage-workflows: ${{ inputs.stage-workflows }}
+          # The agent creates issues with the task App, not with the App that posted the reply.
+          issue-author-login: ${{ needs.complement.outputs.app_slug != '' && format('{0}[bot]', needs.complement.outputs.app_slug) || '' }}
