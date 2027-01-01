@@ -1523,6 +1523,18 @@ describe('followUp adds created issues to the Project', () => {
     assert.deepEqual(writes, { 17: 'Ready' });
   });
 
+  it('takes the issues of issue-author-login when it is not the bot that posts handoffs', async () => {
+    const api = fakeApi([
+      ['GET', /^\/repos\/octo\/app$/, { default_branch: 'main' }],
+      ['GET', /^\/repos\/octo\/app\/milestones\?state=all$/, []],
+      RUN,
+      created([made(17, ['ai:resolve']), made(18, ['ai:resolve'], { user: { login: 'other[bot]', type: 'Bot' } })])
+    ]);
+    const writes = board(api);
+    await followUp(ctxFor({ task: 'issue-intake', ...projectCtx, 'bot-login': 'Agent[bot]', 'issue-author-login': 'Other[bot]' }), api, silent);
+    assert.deepEqual(writes, { 18: 'Ready' });
+  });
+
   it('adds sub-issues a refinement created outside the loaded issues with their status label', async () => {
     const api = milestoneRepo({
       issues: [{ number: 4, labels: [label('status:needs-technical-refinement')] }],

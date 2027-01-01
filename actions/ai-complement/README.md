@@ -22,6 +22,7 @@ Deterministic steps of the `/ai-complement <request>` command, with no AI involv
 | `dispatch-stages`, `branch-prefixes` | `start` | Stages the agent may start, and head branch prefixes the agent's commits may be pushed to. |
 | `push-blocked` | `finish` | Why the agent job refused to push the commits. |
 | `stage-workflows` | `finish` | `stage=file` overrides of the stage callers (defaults as in [`ai-delivery`](../ai-delivery/README.md#stage-callers)). |
+| `issue-author-login` | `finish` | Bot of the App that creates the agent's issues (empty: the App that posted the reply). |
 
 ## Outputs (`start`)
 
@@ -44,7 +45,7 @@ ai-complement-dispatch: <stage> [issue=<n> | pr=<n>] [-- <note>]
   `merge-decision`, `code-review`, `qa`); the workflow is always its configured caller. `implement`, milestone-wide,
   and repository-wide stages are never dispatched.
 - `issue` must be the issue the command ran on, an issue the pull request closes, or an issue the agent created in
-  this run: open, not a pull request, written by the same App that posted the `working on it` reply and after it, and
+  this run: open, not a pull request, written by `issue-author-login` (empty: the App that posted the `working on it` reply) after that reply, and
   in the command's milestone (without a milestone, with none either), for example the sub-issues of a split. With one
   issue of the first two kinds it is the default; created issues are never the default. Pull request stages always get the pull request the command ran on.
 - The milestone comes from the issue and `requested_by` is the commenter. The run's `instructions` are the person's

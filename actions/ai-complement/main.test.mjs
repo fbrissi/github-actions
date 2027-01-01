@@ -251,6 +251,12 @@ describe('created issues', () => {
     assert.deepEqual(found, [{ number: 20, milestone: 'v1' }, { number: 21, milestone: 'v1' }]);
   });
 
+  it('accepts only the issues of the issue author when another App posted the reply', async () => {
+    const issues = { 20: issue(20, { user: { login: 'Task-App[bot]' } }), 21: issue(21), 22: issue(22, { user: { login: 'filipe' } }) };
+    const context = { ...ISSUE_CONTEXT, issueAuthorLogin: 'task-app[bot]' };
+    assert.deepEqual(await createdIssues(api(issues), REPO, context, lines(20, 21, 22), silent), [{ number: 20, milestone: 'v1' }]);
+  });
+
   it('rejects other authors, older issues, other milestones, closed issues, and pull requests', async () => {
     const issues = {
       30: issue(30, { user: { login: 'filipe' } }),
@@ -296,6 +302,18 @@ describe('created issues', () => {
       ['POST', /\/dispatches$/, {}]
     ]);
     await finish(ctxFor({ command: 'finish', context: JSON.stringify(ISSUE_CONTEXT), result: 'success', output: `${DISPATCH_PREFIX} technical-refinement issue=20` }), repo, silent);
+    const dispatch = repo.calls.find((call) => /dispatches$/.test(call.path));
+    assert.equal(dispatch.body.inputs.issue, '20');
+  });
+  it('dispatches an issue of the task App from finish', async () => {
+    const repo = fakeApi([
+      ['GET', /^\/repos\/octo\/app\/issues\/comments\/77$/, REPLY],
+      ['GET', /^\/repos\/octo\/app\/issues\/20$/, issue(20, { user: { login: 'task-app[bot]' } })],
+      ['PATCH', /^\/repos\/octo\/app\/issues\/comments\/77$/, {}],
+      ['POST', /\/reactions$/, {}],
+      ['POST', /\/dispatches$/, {}]
+    ]);
+    await finish(ctxFor({ command: 'finish', context: JSON.stringify(ISSUE_CONTEXT), result: 'success', 'issue-author-login': 'task-app[bot]', output: `${DISPATCH_PREFIX} technical-refinement issue=20` }), repo, silent);
     const dispatch = repo.calls.find((call) => /dispatches$/.test(call.path));
     assert.equal(dispatch.body.inputs.issue, '20');
   });

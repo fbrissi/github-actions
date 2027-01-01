@@ -27,7 +27,7 @@ export const STAGE_TARGETS = {
 export const DISPATCH_STAGES = Object.keys(STAGE_TARGETS);
 const MAX_REQUEST = 2000;
 const MAX_NOTE = 500;
-const NAMES = ['command', 'context', 'result', 'push-result', 'pushed-sha', 'push-blocked', 'commits', 'dirty', 'output', 'stage-workflows', 'dispatch-stages', 'branch-prefixes'];
+const NAMES = ['command', 'context', 'result', 'push-result', 'pushed-sha', 'push-blocked', 'commits', 'dirty', 'output', 'stage-workflows', 'issue-author-login', 'dispatch-stages', 'branch-prefixes'];
 
 export const envName = (name) => `AI_COMPLEMENT_${name.toUpperCase().replaceAll('-', '_')}`;
 
@@ -337,7 +337,7 @@ export function resolveDispatch(dispatch, context, workflows) {
 }
 
 // The issues among the requested dispatch targets that this run created: open issues (not pull requests) written by
-// the same App as the reply `start` posted, after that reply, and in the command's milestone (none without one). Anything
+// the agent's App (`issue-author-login`; without it, the App of the reply `start` posted), after that reply, and in the command's milestone (none without one). Anything
 // else stays outside the allow-list, so the agent can only send its own split of the request through the flow.
 export async function createdIssues(api, repo, context, dispatches, log) {
   const base = context.isPullRequest ? context.linkedIssues.map((issue) => issue.number) : [context.number];
@@ -350,7 +350,7 @@ export async function createdIssues(api, repo, context, dispatches, log) {
     log.warning(`Could not read the reply comment to check created issues: ${error.message}`);
     return [];
   }
-  const author = reply?.user?.login?.toLowerCase() ?? '';
+  const author = (context.issueAuthorLogin || reply?.user?.login || '').toLowerCase();
   const since = Date.parse(reply?.created_at ?? '');
   if (!author || Number.isNaN(since)) return [];
   const created = [];
@@ -414,7 +414,8 @@ export async function finish(ctx, api, log) {
     const skipped = [...parsed.errors.map((error) => `Ignored ${error}.`)];
     if (parsed.dispatches.length > MAX_DISPATCHES) skipped.push(`Ignored ${parsed.dispatches.length - MAX_DISPATCHES} dispatch line(s) over the limit of ${MAX_DISPATCHES}.`);
     const seen = new Set();
-    const allowed = { ...context, createdIssues: await createdIssues(api, repo, context, requested, log) };
+    const origin = { ...context, issueAuthorLogin: ctx['issue-author-login'] };
+    const allowed = { ...context, createdIssues: await createdIssues(api, repo, origin, requested, log) };
     for (const dispatch of requested) {
       const resolved = resolveDispatch(dispatch, allowed, workflows);
       if (resolved.error) {

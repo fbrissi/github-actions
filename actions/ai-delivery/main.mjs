@@ -64,7 +64,7 @@ const REFINEMENT_TASKS = ['business-refinement', 'technical-refinement', 'readin
 const NAMES = [
   'command', 'task', 'result', 'milestone', 'result-milestone', 'issue', 'pr', 'branch', 'base-branch', 'source',
   'milestone-template', 'requested-by', 'blocker', 'marker', 'status-labels', 'stage-workflows', 'max-auto-dispatches',
-  'max-send-backs', 'project', 'project-status-field', 'project-status-options', 'profile', 'chain', 'escalation-label', 'trusted-bots', 'bot-login', 'jira-base-url', 'required-approvals', 'resume-label-stages',
+  'max-send-backs', 'project', 'project-status-field', 'project-status-options', 'profile', 'chain', 'escalation-label', 'trusted-bots', 'bot-login', 'issue-author-login', 'jira-base-url', 'required-approvals', 'resume-label-stages',
   'request-file', 'request-id', 'implement-workflow', 'max-parallel', 'head-marker'
 ];
 
@@ -193,7 +193,7 @@ export async function syncProjectStatus(api, repo, config, issues, log) {
 const BOOKKEEPING_TITLE = new RegExp(`^Branch sync: | - (?:${TASKS.join('|')})$`);
 export const isBookkeepingIssue = (title = '') => BOOKKEEPING_TITLE.test(title);
 
-// Work issues created since this run started by the flow's App (`bot-login`; without it, any bot): refinement
+// Work issues created since this run started by the flow's App (`issue-author-login`, or `bot-login`; without both, any bot): refinement
 // sub-issues, intake issues, and the like. Pull requests and bookkeeping issues are left out.
 export async function createdIssues(api, repo, runId, botLogin = '') {
   if (!runId) return [];
@@ -593,7 +593,7 @@ export async function followUp(input, api, log) {
   if (config.project) {
     const added = [];
     try {
-      const candidates = await createdIssues(api, repo, ctx.runId, ctx['bot-login']);
+      const candidates = await createdIssues(api, repo, ctx.runId, ctx['issue-author-login'] || ctx['bot-login']);
       if (scopeIssue && ISSUE_TASKS.includes(ctx.task) && !isBookkeepingIssue(scopeIssue.title)) candidates.push(scopeIssue);
       const seen = new Set(finalStates.map((issue) => issue.number));
       for (const issue of candidates) {

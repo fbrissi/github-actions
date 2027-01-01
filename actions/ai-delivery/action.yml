@@ -121,7 +121,11 @@ inputs:
     required: false
     default: ""
   bot-login:
-    description: Login of the App bot that posts handoffs and creates the flow's issues, for example `my-agent[bot]`.
+    description: Login of the App bot that posts handoffs, for example `my-agent[bot]`. Also the author of the flow's issues when `issue-author-login` is empty.
+    required: false
+    default: ""
+  issue-author-login:
+    description: Login of the App bot that creates the flow's issues when it is not `bot-login`, for example `my-task-agent[bot]`.
     required: false
     default: ""
   jira-base-url:
@@ -209,6 +213,7 @@ runs:
         AI_DELIVERY_ESCALATION_LABEL: ${{ inputs.escalation-label }}
         AI_DELIVERY_TRUSTED_BOTS: ${{ inputs.trusted-bots }}
         AI_DELIVERY_BOT_LOGIN: ${{ inputs.bot-login }}
+        AI_DELIVERY_ISSUE_AUTHOR_LOGIN: ${{ inputs.issue-author-login }}
         AI_DELIVERY_JIRA_BASE_URL: ${{ inputs.jira-base-url }}
         AI_DELIVERY_REQUIRED_APPROVALS: ${{ inputs.required-approvals }}
         AI_DELIVERY_REQUEST_FILE: ${{ inputs.request-file }}
