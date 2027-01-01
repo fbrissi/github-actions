@@ -131,7 +131,8 @@ A handoff for the stage of the running workflow names that caller's own file (fr
 | `profile` | `docs/ai/delivery.md` | Delivery profile on the default branch read for the Project lines. |
 | `chain` | `true` | `follow-up` dispatches the next stage; `false` only hands off. |
 | `escalation-label` | `ai:needs-human` | Escalation label; a `pr-fix` resume removes it. |
-| `bot-login`, `trusted-bots` | `""` | `resume`: bot logins whose handoff comments may be resumed. `follow-up`: the only bots whose open handoffs it edits, when it adds sub-issues to a parent's handoff or resolves the handoffs of issues a refinement no longer leaves blocked (empty: any bot), and whose issues created during the run it adds to `project` (empty: any bot's). |
+| `bot-login`, `trusted-bots` | `""` | `resume`: bot logins whose handoff comments may be resumed. `follow-up`: the only bots whose open handoffs it edits, when it adds sub-issues to a parent's handoff or resolves the handoffs of issues a refinement no longer leaves blocked (empty: any bot). |
+| `issue-author-login` | `""` | `follow-up`: the bot whose issues created during the run it adds to `project` (empty: `bot-login`, and without both, any bot's). |
 | `jira-base-url` | `""` | Links the Jira ticket in business refinement handoffs. |
 | `required-approvals` | `1` | `request-review`: approvals the pull request needs. |
 | `resume-label-stages` | `""` | `resume`: `label=stage` lines, for example `nfse:aguardando-resposta=business-refinement`. On an issue with no open handoff and no named stage, `/ai-resume` resumes the stage of the label the issue has and removes that label; `status:needs-business-refinement`, `status:needs-technical-refinement`, and the blocked statuses always name their stage. Labels naming different stages are ambiguous and ask for the stage. |

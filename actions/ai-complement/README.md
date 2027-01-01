@@ -22,6 +22,7 @@ Deterministic steps of the `/ai-complement <request>` command, with no AI involv
 | `dispatch-stages`, `branch-prefixes` | `start` | Stages the agent may start, and head branch prefixes the agent's commits may be pushed to. |
 | `push-blocked` | `finish` | Why the agent job refused to push the commits. |
 | `stage-workflows` | `finish` | `stage=file` overrides of the stage callers (defaults as in [`ai-delivery`](../ai-delivery/README.md#stage-callers)). |
+| `issue-author-login` | `finish` | Bot of the App that creates the agent's issues (empty: the App that posted the reply). |
 
 ## Outputs (`start`)
 
