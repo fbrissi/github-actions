@@ -273,7 +273,7 @@ reviews the fork in a job with the model credentials, so review only pull reques
 | `dependency-source-paths` | `""` | Directories, one per line, that hold dependency sources, relative to the checkout or starting with `~/`. The agent is told which exist and which are unavailable. |
 | `dependency-cache-path` | `""` | Paths cached around `install-command` (for example `node_modules`). |
 | `dependency-cache-prefix` | `code-review-deps-v1` | Cache key prefix; the key is `<prefix>-<os>-<arch>-<hash>`. A quality workflow can pre-warm the same key. |
-| `dependency-cache-files` | `**/{package-lock.json,yarn.lock,pnpm-lock.yaml}` | Files hashed into the cache key. |
+| `dependency-cache-files` | `**/package-lock.json`, `**/yarn.lock`, and `**/pnpm-lock.yaml` | Files hashed into the cache key, one pattern per line; braces are not expanded. |
 | `save-dependency-cache` | `false` | Save the cache after installing the PR's dependencies. Keep it off and warm the same key from the default branch. |
 | `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC to read `secrets-id`; the caller job needs `id-token: write`. See [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager). |
 | `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |

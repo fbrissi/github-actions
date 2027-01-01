@@ -181,7 +181,10 @@ on:
         description: Glob whose files are hashed into the dependency cache key.
         required: false
         type: string
-        default: "**/{package-lock.json,yarn.lock,pnpm-lock.yaml}"
+        default: |
+          **/package-lock.json
+          **/yarn.lock
+          **/pnpm-lock.yaml
       save-dependency-cache:
         description: Save the dependency cache after installing the pull request's dependencies. Off by default, so a pull request can never write a cache that later runs restore.
         required: false

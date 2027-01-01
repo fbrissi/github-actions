@@ -130,7 +130,10 @@ on:
         description: Glob whose files are hashed into the dependency cache key.
         required: false
         type: string
-        default: "**/{package-lock.json,yarn.lock,pnpm-lock.yaml}"
+        default: |
+          **/package-lock.json
+          **/yarn.lock
+          **/pnpm-lock.yaml
       aws-role-to-assume:
         description: >-
           AWS IAM role ARN assumed through GitHub OIDC to read `secrets-id`. With `secrets-id`, each job that needs a

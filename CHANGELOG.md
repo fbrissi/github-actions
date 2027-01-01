@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release headings use the `## vMAJOR.MINOR.PATCH` form;
 merging a pull request that adds one tags the release and moves the major tag.
 
+## v4.1.2
+
+### Fixed
+
+- `code-review.yml`, `qa.yml`, `pr-fix.yml`, `ai-task.yml`, and `ai-complement.yml`: the default of `dependency-cache-files`
+  matched no file, because `hashFiles` does not expand braces. The cache key never changed with the lock files, so the agents
+  could read outdated dependencies. The default is now one pattern per line. A caller that passes its own braces must do the
+  same; the first run after the update misses the old cache.
+
 ## v4.1.1
 
 ### Fixed

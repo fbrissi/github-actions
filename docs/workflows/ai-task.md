@@ -56,7 +56,7 @@ Task parameters are the [`ai-task` action inputs](../../actions/ai-task/README.m
 | `install-command` | `""` | Dependency install command; empty skips it. A failure is retried twice, 15 seconds apart, before the job fails. |
 | `dependency-cache-path` | `""` | Paths cached around `install-command`. |
 | `dependency-cache-prefix` | `ai-task-deps-v1` | Cache key prefix; the key is `<prefix>-<os>-<arch>-<hash>`. |
-| `dependency-cache-files` | `**/{package-lock.json,yarn.lock,pnpm-lock.yaml}` | Files hashed into the cache key. |
+| `dependency-cache-files` | `**/package-lock.json`, `**/yarn.lock`, and `**/pnpm-lock.yaml` | Files hashed into the cache key, one pattern per line; braces are not expanded. |
 | `save-dependency-cache` | `false` | Save the cache after installing. |
 | `aws-role-to-assume` | `""` | IAM role ARN assumed through GitHub OIDC to read `secrets-id`; the caller job needs `id-token: write`. See [Secrets from AWS Secrets Manager](../configuration.md#secrets-from-aws-secrets-manager). |
 | `aws-region` | `us-east-1` | Region of the role session and of `secrets-id`. |
